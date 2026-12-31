@@ -2085,7 +2085,8 @@ public sealed class Simulation
         }
 
         if (destination.Owner != owner) return ShipmentRejection.WrongOwner;
-        if (!destination.IsComplete) return ShipmentRejection.DestinationNotUsable;
+        if (destination.Def.Key is not ("town" or "warehouse" or "depot" or "camp"))
+            return ShipmentRejection.DestinationNotUsable;
 
         if (source.IsExtractor)
         {
@@ -2094,8 +2095,6 @@ public sealed class Simulation
         }
         else
         {
-            if (destination.Def.Key is not ("town" or "warehouse" or "depot" or "camp"))
-                return ShipmentRejection.DestinationNotUsable;
             if (destination.Id == source.BuildingId)
                 return ShipmentRejection.SameEndpoint;
         }
@@ -2119,11 +2118,11 @@ public sealed class Simulation
 
     public bool IsValidShipmentDestination(Faction owner, RouteEndpoint source, Building destination)
     {
-        if (destination.Owner != owner || !destination.IsComplete) return false;
+        if (destination.Owner != owner) return false;
+        if (destination.Def.Key is not ("town" or "warehouse" or "depot" or "camp")) return false;
         if (source.IsExtractor)
             return destination.Def.Key is "town" or "warehouse";
-        return destination.Id != source.BuildingId &&
-               destination.Def.Key is "town" or "warehouse" or "depot" or "camp";
+        return destination.Id != source.BuildingId;
     }
 
     /// <summary>
@@ -2889,7 +2888,7 @@ public sealed class Simulation
         if (shipment.CargoType == ResourceType.Food)
         {
             Building? destination = GetBuilding(shipment.DestinationBuildingId);
-            if (destination is null) return;
+            if (destination is null || !destination.IsComplete) return;
             int retained = DeliveryRules.ApplyWaste(load, destination.Def.WastePermille);
             if (destination.FoodFreeCapacity < retained) return;
         }

@@ -447,8 +447,10 @@ public sealed class Stage3Tests
             Create(sim, RouteEndpoint.FromExtractor(farm.Id), depot!.Id)); // extractor -> depot is not allowed
         Assert.Equal(ShipmentRejection.SameEndpoint,
             Create(sim, RouteEndpoint.FromBuilding(town.Id), town.Id));
-        Assert.Equal(ShipmentRejection.DestinationNotUsable,
-            Create(sim, RouteEndpoint.FromBuilding(town.Id), depot.Id)); // under construction
+        // A route may be queued before a depot finishes construction; its wagon
+        // waits at the source until the destination becomes operational.
+        Assert.Equal(ShipmentRejection.None,
+            Create(sim, RouteEndpoint.FromBuilding(town.Id), depot.Id)); // under construction allowed
 
         // farm -> town is fine, but not with 0 or 4 wagons.
         Assert.Equal(ShipmentRejection.InvalidWagons,
@@ -466,15 +468,16 @@ public sealed class Stage3Tests
             out ShipmentRejection wrongOwner));
         Assert.Equal(ShipmentRejection.WrongOwner, wrongOwner);
 
-        // Pool limit: 3 + 2 wagons used, only 1 free, so a 3-wagon route is refused.
+        // Pool limit: the under-construction depot route already uses one wagon;
+        // the next routes use 3 + 2, exhausting the six-wagon pool.
         Assert.Equal(ShipmentRejection.None,
             Create(sim, RouteEndpoint.FromExtractor(farm.Id), town.Id, wagons: 3));
         Assert.Equal(ShipmentRejection.None,
             Create(sim, RouteEndpoint.FromExtractor(farm.Id), town.Id, wagons: 2));
-        Assert.Equal(5, sim.WagonsInUse(Faction.Player));
+        Assert.Equal(6, sim.WagonsInUse(Faction.Player));
         Assert.Equal(ShipmentRejection.NotEnoughWagons,
             Create(sim, RouteEndpoint.FromExtractor(farm.Id), town.Id, wagons: 3));
-        Assert.Equal(2, sim.Shipments.Count);
+        Assert.Equal(3, sim.Shipments.Count);
     }
 
     private static ShipmentRejection Create(

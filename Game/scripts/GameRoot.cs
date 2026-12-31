@@ -3962,6 +3962,8 @@ public sealed partial class GameRoot : Node2D
         Building? picked = null;
         float bestScore = 1f;
 
+        // Route destinations include buildings under construction; their wagons
+        // wait at the source until the destination becomes operational.
         foreach (Building building in ValidDestinationBuildings(_draft.Source))
         {
             float score = BuildingView.PickScore(_projection, building, mouse);

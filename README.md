@@ -559,7 +559,10 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 6. **Priority** decides which shipment loads first when stock is short; wagons
    still belong to the shipment that allocated them. Editing cannot exceed the
    shared pool; deleting or shrinking a shipment returns its wagons at once.
-   Destroyed wagons stay allocated and return to the same shipment after 15 s.
+   A route may be created while its destination building is under construction:
+   its wagon waits at the source until construction completes, then loads and
+   delivers normally. Destroyed wagons stay allocated and return to the same
+   shipment after 15 s.
 7. **Town/warehouse-to-supply shipments carry food only**; timber becomes
    spendable at a town or warehouse. Town/warehouse-to-town/warehouse food
    transfers are allowed; farms/lumber camps can only ship to towns/warehouses.
