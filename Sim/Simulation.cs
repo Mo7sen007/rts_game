@@ -381,7 +381,11 @@ public sealed class Simulation
         }
 
         foreach (Extractor extractor in _extractors)
+        {
+            if (extractor.TickConstruction())
+                Emit(SimEventKind.ExtractorCompleted, extractor.Owner, extractor.Def.Name, extractor.Position);
             extractor.Produce(Balance);
+        }
 
         foreach (Building building in _buildings)
         {
@@ -3650,6 +3654,92 @@ public sealed class Simulation
         return true;
     }
 
+    // ------------------------------------------------------------ extractors
+
+    /// <summary>
+    /// Describes placing a farm (grass only) or logging post (forest only)
+    /// without changing state. Returns null for an unknown extractor type.
+    /// </summary>
+    public ExtractorPreview? PreviewExtractor(string key, Hex target, Faction owner)
+    {
+        ExtractorDef? def = ResolveExtractorDef(key);
+        if (def is null) return null;
+
+        BuildRejection rejection = ValidateExtractorPlacement(def, target, owner);
+        return new ExtractorPreview(def, target, owner, rejection == BuildRejection.None, rejection);
+    }
+
+    public bool TryPlaceExtractor(
+        string key,
+        Hex target,
+        Faction owner,
+        out Extractor? extractor,
+        out BuildRejection rejection)
+    {
+        extractor = null;
+        ExtractorPreview? preview = PreviewExtractor(key, target, owner);
+        if (preview is null)
+        {
+            rejection = BuildRejection.UnknownType;
+            return false;
+        }
+
+        if (!preview.Legal)
+        {
+            rejection = preview.Rejection;
+            return false;
+        }
+
+        if (!GetEconomy(owner).TrySpendTimber(preview.TimberCost))
+        {
+            rejection = BuildRejection.NotEnoughTimber;
+            return false;
+        }
+
+        extractor = new Extractor(_nextExtractorId++, preview.Def, owner, target, complete: false);
+        _extractors.Add(extractor);
+        _extractorsById.Add(extractor.Id, extractor);
+        _extractorsByHex.Add(extractor.Position, extractor);
+        RefreshLogistics(networkChanged: false, emitAlerts: false);
+        rejection = BuildRejection.None;
+        return true;
+    }
+
+    private ExtractorDef? ResolveExtractorDef(string? key)
+    {
+        string normalized = (key ?? string.Empty).Trim().ToLowerInvariant();
+        string resolved = normalized switch
+        {
+            "farm" => "farm",
+            "lumber" or "lumber_camp" or "lumber_camp" or "logging_post" or "logging" => "lumber",
+            _ => normalized,
+        };
+        return Balance.Extractors.TryGetValue(resolved, out ExtractorDef? def) ? def : null;
+    }
+
+    private BuildRejection ValidateExtractorPlacement(
+        ExtractorDef def,
+        Hex target,
+        Faction owner)
+    {
+        if (!Map.Contains(target)) return BuildRejection.OutOfBounds;
+        TerrainDef? terrain = Map.TerrainAt(target);
+        if (terrain is null || !terrain.Passable) return BuildRejection.Impassable;
+
+        bool terrainOk = def.Resource == ResourceType.Food
+            ? terrain.Code == 'G'   // farms only on grass
+            : terrain.Code == 'F';  // logging posts only in forest
+        if (!terrainOk) return BuildRejection.TerrainMismatch;
+
+        if (BuildingAt(target) is not null) return BuildRejection.OccupiedByBuilding;
+        if (Map.SiteAt(target) is not null) return BuildRejection.OccupiedBySite;
+        if (ExtractorAt(target) is not null) return BuildRejection.OccupiedBySite;
+        if (_dropWagons.Any(d => d.Target == target)) return BuildRejection.PendingDrop;
+        if (_squads.Any(s => s.IsAlive && s.Position == target)) return BuildRejection.OccupiedBySquad;
+        if (!GetEconomy(owner).CanAfford(def.TimberCost)) return BuildRejection.NotEnoughTimber;
+        return BuildRejection.None;
+    }
+
     private BuildRejection ValidateBuildPlacement(
         BuildingDef def,
         Hex target,
@@ -3660,6 +3750,7 @@ public sealed class Simulation
         if (!Map.IsPassable(target)) return BuildRejection.Impassable;
         if (BuildingAt(target) is not null) return BuildRejection.OccupiedByBuilding;
         if (Map.SiteAt(target) is not null) return BuildRejection.OccupiedBySite;
+        if (ExtractorAt(target) is not null) return BuildRejection.OccupiedBySite;
         if (_dropWagons.Any(d => d.Target == target)) return BuildRejection.PendingDrop;
         if (_squads.Any(s => s.IsAlive && s.Position == target)) return BuildRejection.OccupiedBySquad;
         if (def.RequiresWarehouse && !HasCompletedWorkshopRequirement(owner))

@@ -8,6 +8,8 @@ public enum BuildTool
     Road,
     Route,
     SiegeWorkshop,
+    Farm,
+    LumberCamp,
 }
 
 /// <summary>Whether a toolbar tool can be chosen right now, with a short reason if not.</summary>
@@ -51,6 +53,10 @@ public static class BuildToolRules
                     : new ToolAvailability(false,
                         $"Need {def.TimberCost} timber (have {timber})");
             }
+            case BuildTool.Farm:
+                return CheckExtractor(sim, timber, "farm");
+            case BuildTool.LumberCamp:
+                return CheckExtractor(sim, timber, "lumber");
             default:
                 return new ToolAvailability(false, string.Empty);
         }
@@ -64,6 +70,15 @@ public static class BuildToolRules
         if (def.RequiresWarehouse && !HasCompletedWarehouse(sim, owner))
             return new ToolAvailability(false, "Requires a completed Warehouse");
 
+        return timber >= def.TimberCost
+            ? new ToolAvailability(true, string.Empty)
+            : new ToolAvailability(false, $"Need {def.TimberCost} timber (have {timber})");
+    }
+
+    private static ToolAvailability CheckExtractor(Simulation sim, int timber, string key)
+    {
+        if (!sim.Balance.Extractors.TryGetValue(key, out ExtractorDef? def))
+            return new ToolAvailability(false, string.Empty);
         return timber >= def.TimberCost
             ? new ToolAvailability(true, string.Empty)
             : new ToolAvailability(false, $"Need {def.TimberCost} timber (have {timber})");

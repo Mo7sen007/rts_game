@@ -15,6 +15,7 @@ public sealed partial class LogisticsView : Node2D
     private Simulation? _sim;
     private MapProjection? _projection;
     private DropPreview? _dropGhost;
+    private ExtractorPreview? _extractorGhost;
     private IReadOnlyList<int> _dropSources = System.Array.Empty<int>();
     private int _selectedDropSourceId;
 
@@ -28,6 +29,12 @@ public sealed partial class LogisticsView : Node2D
     public void SetDropGhost(DropPreview? preview)
     {
         _dropGhost = preview;
+        QueueRedraw();
+    }
+
+    public void SetExtractorGhost(ExtractorPreview? preview)
+    {
+        _extractorGhost = preview;
         QueueRedraw();
     }
 
@@ -57,6 +64,8 @@ public sealed partial class LogisticsView : Node2D
 
         if (_dropGhost is not null)
             DrawDropGhost(_dropGhost);
+        if (_extractorGhost is not null)
+            DrawExtractorGhost(_extractorGhost);
     }
 
     private bool ExtractorNeedsRoute(Extractor extractor)
@@ -72,6 +81,19 @@ public sealed partial class LogisticsView : Node2D
 
         Vector2 center = _projection.HexToScreen(extractor.Position, 0.12f);
 
+        if (!extractor.IsComplete)
+        {
+            TokenArt.DrawBar(
+                this,
+                new Vector2(center.X - 17f, center.Y + 26f),
+                34f,
+                5f,
+                extractor.ConstructionProgress,
+                TokenArt.Warning);
+            DrawNeedsRouteBadge(new Vector2(center.X, center.Y - 28f), ThemeDB.FallbackFont, "building");
+            return;
+        }
+
         TokenArt.DrawBar(
             this,
             new Vector2(center.X - 17f, center.Y + 26f),
@@ -84,9 +106,8 @@ public sealed partial class LogisticsView : Node2D
             DrawNeedsRouteBadge(new Vector2(center.X, center.Y - 28f), ThemeDB.FallbackFont);
     }
 
-    private void DrawNeedsRouteBadge(Vector2 badge, Font font)
+    private void DrawNeedsRouteBadge(Vector2 badge, Font font, string text = "needs route")
     {
-        const string text = "needs route";
         const int fontSize = 11;
         Vector2 size = font.GetStringSize(text, HorizontalAlignment.Left, -1, fontSize);
         float width = size.X + 12f;
@@ -174,6 +195,33 @@ public sealed partial class LogisticsView : Node2D
             Vector2 center = _projection.HexToScreen(wagon.Target, 0.10f);
             TokenArt.DrawDashedRoundedSquare(this, center, 17f, 6f, TokenArt.Gold, 2.6f);
             TokenArt.DrawSupplyCrate(this, center - new Vector2(0f, 2f), 8f, TokenArt.Gold, incoming: true);
+        }
+    }
+
+    private void DrawExtractorGhost(ExtractorPreview preview)
+    {
+        if (_projection is null) return;
+
+        Color color = preview.Legal ? TokenArt.Good : TokenArt.Danger;
+        Vector2 center = _projection.HexToScreen(preview.Position, 0.10f);
+        Vector2[] polygon = _projection.HexPolygonScreen(preview.Position, 0.06f, 0.02f);
+        DrawColoredPolygon(polygon,
+            new Color(color.R, color.G, color.B, preview.Legal ? 0.18f : 0.22f));
+        var closed = new Vector2[7];
+        polygon.CopyTo(closed, 0);
+        closed[6] = closed[0];
+        DrawPolyline(closed, color, 2.6f, true);
+
+        if (preview.Def.Resource == ResourceType.Food)
+            TokenArt.DrawFoodIcon(this, center, 9f, TokenArt.FoodIconColor);
+        else
+            TokenArt.DrawTimberIcon(this, center, 8f, TokenArt.TimberIconColor);
+
+        if (!preview.Legal)
+        {
+            float arm = 10f;
+            DrawLine(center + new Vector2(-arm, -arm), center + new Vector2(arm, arm), TokenArt.Danger, 3f, true);
+            DrawLine(center + new Vector2(-arm, arm), center + new Vector2(arm, -arm), TokenArt.Danger, 3f, true);
         }
     }
 

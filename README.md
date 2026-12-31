@@ -72,7 +72,9 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | Town card | Recruit units, cancel the last order, or set a rally point |
 | `R` | Retreat selected squads to the nearest friendly building |
 | Hover a battle banner | Explanation of why one side is winning |
-| `1` – `6` | Toolbar: Warehouse, Depot, Drop point, Road, Route, Siege Workshop |
+| `1` – `8` | Toolbar: Warehouse, Depot, Drop point, Road, Route, Siege Workshop, Farm, Logging post |
+| Farm (`7`) | Place on a grass hex (40 timber, 20 s) to grow food production |
+| Logging post (`8`) | Place on a forest hex (40 timber, 20 s) to grow timber production |
 | Drop point (`3`) | Click a town/warehouse/depot source (gold ring), then a target hex |
 | Road tool (`4`) | Drag along hex edges to build or repair a road; release to order it |
 | Shift + drag / left-click | Build several roads / buildings in a row |
@@ -340,6 +342,12 @@ edge-triggered per situation:
 - **Economy:** town starts with **300** food (capacity 800) and you start with
   **200** timber. New buildings start empty. Farms make 120 food/min, lumber
   camps 90 timber/min into 120-cap buffers that start at 60.
+- **New production:** farms and logging posts can be built mid-game. A **farm**
+  (`7`) goes only on **grass**; a **logging post** (`8`) goes only on **forest**.
+  Each costs **40 timber** and takes **20 s**, starts with an empty buffer (map
+  sites still start at 60), and then works exactly like a map farm/lumber camp —
+  create a shipment from it to a town/warehouse to haul the output. The ghost
+  and tooltip name the required terrain.
 - **Drop points:** `3` opens drop mode. Click one of your completed **towns,
   warehouses or depots** with at least 40 food (gold rings) to choose the
   origin, then click a target hex (click another gold ring to change origin).
@@ -390,7 +398,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-164 xUnit tests cover balance loading and validation, hex rules and A* (squad
+170 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, full vs effective coverage, per-faction lost/linked
 precedence, edge-squad support across band changes, drop-point micro-fields,
@@ -632,3 +640,8 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
     points and guards. Combat tactics, raids, siege/capture are Step 2; the
     headless runner, report and F4 overlay are Step 3. Spawning falls back to a
     friendly building hex when every adjacent hex is built on.
+36. **New extractors:** farms go only on **grass**, logging posts only on
+    **forest** (40 timber, 20 s each, empty buffer at completion). Map sites
+    keep their starting buffer of 60. A hex with an extractor cannot also hold
+    a building, and vice versa. The AI does not place extractors yet; Step 2
+    tactics/economy can adopt them.

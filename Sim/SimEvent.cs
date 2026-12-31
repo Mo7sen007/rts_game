@@ -22,6 +22,7 @@ public enum SimEventKind
     RecruitQueued,
     RecruitCompleted,
     RecruitCancelled,
+    ExtractorCompleted,
 }
 
 public sealed record SimEvent(

@@ -77,6 +77,12 @@ public sealed partial class GameRoot : Node2D
     private int _lastPreviewTimber = -1;
     private List<ToolbarItemSpec>? _toolbarSpecs;
 
+    // Extractor placement (farm / logging post)
+    private ExtractorDef? _extractorDef;
+    private ExtractorPreview? _extractorPreview;
+    private Hex? _extractorHover;
+    private int _lastExtractorTimber = -1;
+
     private bool _dropMode;
     private int _dropSourceId;
     private readonly List<int> _dropSourceIds = new();
@@ -244,7 +250,13 @@ public sealed partial class GameRoot : Node2D
 
         string debugBuild = OS.GetEnvironment("BP_DEBUG_BUILD");
         if (!string.IsNullOrWhiteSpace(debugBuild))
-            EnterBuildMode(debugBuild);
+        {
+            string normalized = debugBuild.Trim().ToLowerInvariant();
+            if (normalized is "farm" or "lumber" or "lumber_camp" or "logging_post")
+                EnterExtractorMode(normalized);
+            else
+                EnterBuildMode(debugBuild);
+        }
 
         string debugHover = OS.GetEnvironment("BP_DEBUG_HOVER");
         if (!string.IsNullOrWhiteSpace(debugHover))
@@ -392,6 +404,8 @@ public sealed partial class GameRoot : Node2D
 
         if (_buildDef is not null)
             UpdateBuildPreview();
+        else if (_extractorDef is not null)
+            UpdateExtractorPreview();
         else if (_dropMode)
             UpdateDropPreview();
         else if (_roadMode)
@@ -641,9 +655,9 @@ public sealed partial class GameRoot : Node2D
 
     // ------------------------------------------------------------- hover / tooltip
 
-    private bool IsAnyModal => _buildDef is not null || _dropMode || _roadMode || _draft is not null || _guardMode || _rallyMode;
+    private bool IsAnyModal => _buildDef is not null || _extractorDef is not null || _dropMode || _roadMode || _draft is not null || _guardMode || _rallyMode;
 
-    private bool IsPlacementMode => _buildDef is not null || _dropMode;
+    private bool IsPlacementMode => _buildDef is not null || _extractorDef is not null || _dropMode;
 
     private void UpdateHover()
     {
@@ -884,12 +898,25 @@ public sealed partial class GameRoot : Node2D
         if (extractor is not null)
         {
             details.Append($"\n{OwnerLabel(extractor.Owner)} {extractor.Def.Name}");
-            details.Append($"  ·  {ResourceLabel(extractor.Def.Resource)} ");
-            details.Append($"{extractor.Buffer}/{extractor.Def.BufferCapacity}");
-            details.Append($"  ·  {extractor.Def.ProductionPerMinute}/min");
-            bool hasRoute = _sim.Shipments.Any(s => s.Source.IsExtractor && s.Source.ExtractorId == extractor.Id);
-            if (!hasRoute)
-                details.Append("  ·  needs route");
+            if (!extractor.IsComplete)
+            {
+                string displayName = extractor.Def.Resource == ResourceType.Food
+                    ? extractor.Def.Name
+                    : "Logging post";
+                details.Append($"\nUnder construction  ·  {displayName} starts empty");
+                double seconds = extractor.ConstructionRemainingTicks /
+                                 (double)_sim.Balance.TicksPerSecond;
+                details.Append($"  ·  {seconds:0.0}s left");
+            }
+            else
+            {
+                details.Append($"  ·  {ResourceLabel(extractor.Def.Resource)} ");
+                details.Append($"{extractor.Buffer}/{extractor.Def.BufferCapacity}");
+                details.Append($"  ·  {extractor.Def.ProductionPerMinute}/min");
+                bool hasRoute = _sim.Shipments.Any(s => s.Source.IsExtractor && s.Source.ExtractorId == extractor.Id);
+                if (!hasRoute)
+                    details.Append("  ·  needs route");
+            }
         }
 
         if (site is not null && building is null && extractor is null)
@@ -1200,6 +1227,16 @@ public sealed partial class GameRoot : Node2D
                     GetViewport().SetInputAsHandled();
                     return;
 
+                case Key.Key7:
+                    OnToolbarSelected(6);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Key8:
+                    OnToolbarSelected(7);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
                 case Key.U:
                     TryUpgradeHoveredBuilding();
                     GetViewport().SetInputAsHandled();
@@ -1303,6 +1340,11 @@ public sealed partial class GameRoot : Node2D
         if (_rallyMode)
         {
             PlaceRallyPointAtMouse();
+            return;
+        }
+        if (_extractorDef is not null)
+        {
+            PlaceExtractorAtMouse(shift);
             return;
         }
         if (_dropMode)
@@ -2377,6 +2419,12 @@ public sealed partial class GameRoot : Node2D
         _supplyView?.SetGhost(null);
         _buildingView?.SetGhost(null);
 
+        _extractorDef = null;
+        _extractorHover = null;
+        _extractorPreview = null;
+        _lastExtractorTimber = -1;
+        _logisticsView?.SetExtractorGhost(null);
+
         _dropMode = false;
         _dropSourceId = 0;
         _dropSourceIds.Clear();
@@ -2436,6 +2484,7 @@ public sealed partial class GameRoot : Node2D
         {
             if (_dropMode) return "drop_point";
             if (_buildDef is not null) return _buildDef.Key;
+            if (_extractorDef is not null) return _extractorDef.Key;
             if (_roadMode) return "road";
             if (_draft is { EditingShipmentId: 0 }) return "route";
             return null;
@@ -2479,6 +2528,17 @@ public sealed partial class GameRoot : Node2D
                 $"{workshop.TimberCost} timber · {FormatBuildTime(workshop)} · needs Warehouse"));
         }
 
+        foreach (string key in new[] { "farm", "lumber" })
+        {
+            if (!balance.Extractors.TryGetValue(key, out ExtractorDef? extractorDef))
+                continue;
+            string terrain = extractorDef.Resource == ResourceType.Food ? "Grass only" : "Forest only";
+            string name = extractorDef.Resource == ResourceType.Food ? extractorDef.Name : "Logging post";
+            specs.Add(new ToolbarItemSpec(
+                key, (hotkey++).ToString(), name,
+                $"{extractorDef.TimberCost} timber · {FormatTicks(extractorDef.BuildTicks)} · {terrain}"));
+        }
+
         return specs;
     }
 
@@ -2492,6 +2552,8 @@ public sealed partial class GameRoot : Node2D
             "warehouse" => BuildTool.Warehouse,
             "depot" => BuildTool.Depot,
             "siege_workshop" => BuildTool.SiegeWorkshop,
+            "farm" => BuildTool.Farm,
+            "lumber" => BuildTool.LumberCamp,
             "drop_point" => BuildTool.DropPoint,
             "road" => BuildTool.Road,
             "route" => BuildTool.Route,
@@ -2535,6 +2597,18 @@ public sealed partial class GameRoot : Node2D
 
         switch (key)
         {
+            case "farm":
+            case "lumber":
+            {
+                if (!CanUseTool(key, out string reason))
+                {
+                    ShowNotice(reason, NoticeColor);
+                    return;
+                }
+                EnterExtractorMode(key);
+                return;
+            }
+
             case "warehouse":
             case "depot":
             case "siege_workshop":
@@ -2654,6 +2728,187 @@ public sealed partial class GameRoot : Node2D
         RefreshToolbar();
         RefreshSelectionPanel();
         RefreshHoverPanel();
+    }
+
+    // -------------------------------------------------------- extractor tool
+
+    private void EnterExtractorMode(string key)
+    {
+        if (_sim is null || _hud is null || _logisticsView is null) return;
+
+        string normalized = key.Trim().ToLowerInvariant() switch
+        {
+            "logging_post" or "lumber_camp" => "lumber",
+            var k => k,
+        };
+        if (!_sim.Balance.Extractors.TryGetValue(normalized, out ExtractorDef? def))
+        {
+            ShowNotice("That extractor is not available.", NoticeColor);
+            return;
+        }
+
+        CancelAllModes();
+        _extractorDef = def;
+        _lastToolKey = def.Key;
+        SetSelection(new HashSet<int>());
+
+        UpdateExtractorPreview();
+        UpdateExtractorInfo();
+        RefreshToolbar();
+        string terrain = def.Resource == ResourceType.Food ? "Grass" : "Forest";
+        ShowNotice($"{def.Name} mode · {terrain} hexes only", ConfirmColor, 1.4);
+    }
+
+    private void UpdateExtractorPreview()
+    {
+        if (_sim is null || _projection is null || _hud is null || _extractorDef is null)
+            return;
+
+        if (_hud.IsPointerOverHud(GetViewport().GetMousePosition()))
+        {
+            ClearExtractorGhost();
+            return;
+        }
+
+        Hex coord = _projection.ScreenToHex(GetViewport().GetMousePosition());
+        if (!_sim.Map.Contains(coord))
+        {
+            ClearExtractorGhost();
+            return;
+        }
+
+        int timber = _sim.GetEconomy(Faction.Player).Timber;
+        if (_extractorHover == coord &&
+            _extractorPreview is not null &&
+            _extractorPreview.Def.Key == _extractorDef.Key &&
+            _lastExtractorTimber == timber)
+            return;
+
+        _extractorHover = coord;
+        _lastExtractorTimber = timber;
+        _extractorPreview = _sim.PreviewExtractor(_extractorDef.Key, coord, Faction.Player);
+        _logisticsView?.SetExtractorGhost(_extractorPreview);
+        UpdateExtractorInfo();
+    }
+
+    private void ClearExtractorGhost()
+    {
+        _extractorHover = null;
+        _extractorPreview = null;
+        _lastExtractorTimber = -1;
+        _logisticsView?.SetExtractorGhost(null);
+        UpdateExtractorInfo();
+    }
+
+    private void PlaceExtractorAtMouse(bool keepActive)
+    {
+        if (_sim is null || _extractorDef is null) return;
+        if (IsPointerOverHud()) return;
+
+        UpdateExtractorPreview();
+        if (_extractorPreview is null) return;
+
+        if (!_extractorPreview.Legal)
+        {
+            ShowNotice(ExtractorRejectionText(_extractorPreview.Rejection, _extractorDef), NoticeColor);
+            return;
+        }
+
+        if (!_sim.TryPlaceExtractor(
+                _extractorDef.Key,
+                _extractorPreview.Position,
+                Faction.Player,
+                out Extractor? extractor,
+                out BuildRejection rejection))
+        {
+            ShowNotice(ExtractorRejectionText(rejection, _extractorDef), NoticeColor);
+            return;
+        }
+
+        ShowNotice(
+            $"{extractor!.Def.Name} under construction · {FormatTicks(extractor.Def.BuildTicks)}",
+            ConfirmColor,
+            2.2);
+        RefreshTopBar();
+        RefreshToolbar();
+
+        bool canAffordAnother = _sim.GetEconomy(Faction.Player).Timber >= extractor.Def.TimberCost;
+        if (keepActive && canAffordAnother)
+        {
+            _lastExtractorTimber = -1;
+            _extractorHover = null;
+            _extractorPreview = null;
+            UpdateExtractorPreview();
+            return;
+        }
+
+        if (keepActive)
+            ShowNotice($"Not enough timber for another {extractor.Def.Name} (need {extractor.Def.TimberCost}).", NoticeColor, 2.2);
+
+        ExitPlacementMode();
+    }
+
+    private void UpdateExtractorInfo()
+    {
+        if (_hud is null) return;
+        if (_sim is null || _extractorDef is null)
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        if (IsPointerOverHud())
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        string terrain = _extractorDef.Resource == ResourceType.Food ? "grass" : "forest";
+        string titleOnly = _extractorDef.Resource == ResourceType.Food
+            ? _extractorDef.Name
+            : "Logging post";
+        string title = $"{titleOnly}  ·  {_extractorDef.TimberCost} timber  ·  {FormatTicks(_extractorDef.BuildTicks)}";
+
+        if (_extractorPreview is null)
+        {
+            _hud.SetTooltip(title, $"Place on {terrain} to produce {ResourceLabel(_extractorDef.Resource)}.", BuildWarnColor);
+            return;
+        }
+
+        if (!_extractorPreview.Legal)
+        {
+            _hud.SetTooltip(title, ExtractorRejectionText(_extractorPreview.Rejection, _extractorDef), TokenArt.Danger);
+            return;
+        }
+
+        _hud.SetTooltip(
+            title,
+            $"Produces {ResourceLabel(_extractorDef.Resource)} · {_extractorDef.ProductionPerMinute}/min · buffer {_extractorDef.BufferCapacity}\n" +
+            $"Auto-starts empty after construction\n" +
+            "Left-click to place  ·  Shift-click for several\n" +
+            "Esc / right-click cancels",
+            BuildWarnColor);
+    }
+
+    private string ExtractorRejectionText(BuildRejection rejection, ExtractorDef def)
+    {
+        int timber = _sim?.GetEconomy(Faction.Player).Timber ?? 0;
+        string terrain = def.Resource == ResourceType.Food ? "grass" : "forest";
+        return rejection switch
+        {
+            BuildRejection.None => "Ready to place.",
+            BuildRejection.UnknownType => "Unknown extractor.",
+            BuildRejection.OutOfBounds => "Outside the map.",
+            BuildRejection.Impassable => "Cannot build on water.",
+            BuildRejection.TerrainMismatch => $"Needs a {terrain} hex.",
+            BuildRejection.OccupiedByBuilding => "A building already occupies that hex.",
+            BuildRejection.OccupiedBySite => "A site or extractor already occupies that hex.",
+            BuildRejection.OccupiedBySquad => "A squad is standing there.",
+            BuildRejection.PendingDrop => "A drop is already heading to that hex.",
+            BuildRejection.NotEnoughTimber =>
+                $"Not enough timber (need {def.TimberCost}, have {timber}).",
+            _ => "Cannot build there.",
+        };
     }
 
     private void EnterDropMode()
@@ -3167,6 +3422,7 @@ public sealed partial class GameRoot : Node2D
             BuildRejection.PendingDrop => "A drop is already heading to that hex.",
             BuildRejection.NotEnoughTimber =>
                 $"Not enough timber (need {def.TimberCost}, have {timber}).",
+            BuildRejection.TerrainMismatch => "Wrong terrain for that.",
             BuildRejection.RequiresWarehouse => "Requires a completed Warehouse.",
             _ => "Cannot build there.",
         };

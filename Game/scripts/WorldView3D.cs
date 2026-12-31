@@ -38,7 +38,7 @@ public sealed partial class WorldView3D : Node3D
     private string _occupancySignature = string.Empty;
 
     private readonly Dictionary<int, BuildingVisual> _buildings = new();
-    private readonly Dictionary<int, Node3D> _extractors = new();
+    private readonly Dictionary<int, (Node3D Root, Node3D Model)> _extractors = new();
     private readonly Dictionary<int, WagonVisual> _wagons = new();
     private readonly Dictionary<int, WagonVisual> _dropWagons = new();
     private readonly Dictionary<HexEdge, RoadVisual> _roadVisuals = new();
@@ -571,7 +571,13 @@ public sealed partial class WorldView3D : Node3D
 
         foreach (Extractor extractor in _sim.Extractors)
         {
-            if (_extractors.ContainsKey(extractor.Id)) continue;
+            if (_extractors.TryGetValue(extractor.Id, out (Node3D Root, Node3D Model) existing))
+            {
+                float progress = extractor.IsComplete ? 1f : extractor.ConstructionProgress;
+                float scale = 0.55f + 0.45f * progress;
+                existing.Model.Scale = new Vector3(scale, scale * 0.8f + 0.2f * progress, scale);
+                continue;
+            }
 
             Vector2 xz = MapProjection.HexXZ(extractor.Position);
             var root = new Node3D
@@ -586,7 +592,7 @@ public sealed partial class WorldView3D : Node3D
             string modelName = extractor.Def.Key == "farm" ? "building-farm" : "dirt-lumber";
             Node instance = Scene(modelName).Instantiate();
             root.AddChild(instance);
-            _extractors[extractor.Id] = root;
+            _extractors[extractor.Id] = (root, (Node3D)instance);
         }
     }
 

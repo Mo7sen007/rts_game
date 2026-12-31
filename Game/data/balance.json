@@ -378,7 +378,9 @@
       "resource": "food",
       "productionPerMinute": 120,
       "bufferCapacity": 120,
-      "startingBuffer": 60
+      "startingBuffer": 60,
+      "timberCost": 40,
+      "buildTimeSeconds": 20
     },
     {
       "key": "lumber",
@@ -387,7 +389,9 @@
       "resource": "timber",
       "productionPerMinute": 90,
       "bufferCapacity": 120,
-      "startingBuffer": 60
+      "startingBuffer": 60,
+      "timberCost": 40,
+      "buildTimeSeconds": 20
     }
   ]
 }

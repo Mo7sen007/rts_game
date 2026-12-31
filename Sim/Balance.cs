@@ -89,6 +89,10 @@ public sealed class ExtractorDef
     public int ProductionPerMinute { get; }
     public int BufferCapacity { get; }
     public int StartingBuffer { get; }
+    /// <summary>Timber paid to place a new extractor of this type.</summary>
+    public int TimberCost { get; }
+    /// <summary>Construction time for a player/AI-placed extractor, in ticks.</summary>
+    public int BuildTicks { get; }
 
     internal ExtractorDef(
         string key,
@@ -97,7 +101,9 @@ public sealed class ExtractorDef
         ResourceType resource,
         int productionPerMinute,
         int bufferCapacity,
-        int startingBuffer)
+        int startingBuffer,
+        int timberCost,
+        int buildTicks)
     {
         Key = key;
         Letter = letter;
@@ -106,6 +112,8 @@ public sealed class ExtractorDef
         ProductionPerMinute = productionPerMinute;
         BufferCapacity = bufferCapacity;
         StartingBuffer = startingBuffer;
+        TimberCost = timberCost;
+        BuildTicks = buildTicks;
     }
 }
 
@@ -620,6 +628,9 @@ public sealed class Balance
             Require(e.BufferCapacity > 0, $"extractor '{key}' bufferCapacity must be positive.");
             Require(e.StartingBuffer >= 0 && e.StartingBuffer <= e.BufferCapacity,
                 $"extractor '{key}' startingBuffer must be between 0 and bufferCapacity.");
+            Require(e.TimberCost >= 0, $"extractor '{key}' timberCost must not be negative.");
+            Require(e.BuildTimeSeconds >= 0,
+                $"extractor '{key}' buildTimeSeconds must not be negative.");
 
             ResourceType resource = e.Resource.Trim().ToLowerInvariant() switch
             {
@@ -636,7 +647,9 @@ public sealed class Balance
                 resource,
                 e.ProductionPerMinute,
                 e.BufferCapacity,
-                e.StartingBuffer));
+                e.StartingBuffer,
+                e.TimberCost,
+                (int)((long)e.BuildTimeSeconds * ticksPerSecond)));
         }
 
         Require(extractors.ContainsKey("farm"), "extractor 'farm' is required.");
@@ -1172,6 +1185,8 @@ public sealed class Balance
         public int ProductionPerMinute { get; set; }
         public int BufferCapacity { get; set; }
         public int StartingBuffer { get; set; }
+        public int TimberCost { get; set; } = 40;
+        public int BuildTimeSeconds { get; set; } = 20;
     }
 
     private sealed class SquadDto
