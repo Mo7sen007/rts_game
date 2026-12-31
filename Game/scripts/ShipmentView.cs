@@ -16,23 +16,26 @@ public sealed record RouteDraftOverlay(
     Hex? ActiveWaypoint);
 
 /// <summary>
-/// Draws shipment routes as arrowed lines in team colours, warning badges with
-/// the reason for paused / blocked / starved routes, and the route draft
-/// (candidate endpoints, suggested path, waypoint handles).
+/// Draws shipment routes in screen space over the 3D map as arrowed lines in
+/// team colours, warning badges with the reason for paused / blocked / starved
+/// routes, and the route draft (candidate endpoints, suggested path, waypoint
+/// handles).
 /// </summary>
 public sealed partial class ShipmentView : Node2D
 {
+    public const float RouteLift = 0.16f;
+
     private Simulation? _sim;
-    private HexMapView? _mapView;
+    private MapProjection? _projection;
     private int _selectedShipmentId;
     private int _hoveredShipmentId;
     private HashSet<int> _focused = new();
     private RouteDraftOverlay? _draft;
 
-    public void Initialize(Simulation sim, HexMapView mapView)
+    public void Initialize(Simulation sim, MapProjection projection)
     {
         _sim = sim;
-        _mapView = mapView;
+        _projection = projection;
         QueueRedraw();
     }
 
@@ -70,7 +73,7 @@ public sealed partial class ShipmentView : Node2D
 
     public override void _Draw()
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
 
         DrawDraftHighlights();
 
@@ -88,9 +91,9 @@ public sealed partial class ShipmentView : Node2D
     {
         if (shipment.Path.Count == 0) return;
 
-        var points = new List<Vector2> { _mapView!.HexToWorld(shipment.SourcePosition) };
+        var points = new List<Vector2> { _projection!.HexToScreen(shipment.SourcePosition, RouteLift) };
         foreach (Hex hex in shipment.Path)
-            points.Add(_mapView.HexToWorld(hex));
+            points.Add(_projection.HexToScreen(hex, RouteLift));
         if (points.Count < 2) return;
 
         bool selected = shipment.Id == _selectedShipmentId;
@@ -178,17 +181,17 @@ public sealed partial class ShipmentView : Node2D
             case ShipmentWarning.BlockedNoPath:
                 text = "BLOCKED \u00b7 no route";
                 color = TokenArt.Danger;
-                anchor = _mapView!.HexToWorld(shipment.DestinationPosition);
+                anchor = _projection!.HexToScreen(shipment.DestinationPosition, RouteLift);
                 break;
             case ShipmentWarning.SourceEmpty:
                 text = "STARVED \u00b7 source empty";
                 color = TokenArt.Warning;
-                anchor = _mapView!.HexToWorld(shipment.SourcePosition);
+                anchor = _projection!.HexToScreen(shipment.SourcePosition, RouteLift);
                 break;
             case ShipmentWarning.DestinationFull:
                 text = "FULL \u00b7 destination full";
                 color = TokenArt.Warning;
-                anchor = _mapView!.HexToWorld(shipment.DestinationPosition);
+                anchor = _projection!.HexToScreen(shipment.DestinationPosition, RouteLift);
                 break;
             default:
                 return;
@@ -218,20 +221,20 @@ public sealed partial class ShipmentView : Node2D
 
     private Vector2 RouteMidpoint(Shipment shipment)
     {
-        if (_mapView is null) return Vector2.Zero;
-        if (shipment.Path.Count == 0) return _mapView.HexToWorld(shipment.SourcePosition);
-        return _mapView.HexToWorld(shipment.Path[shipment.Path.Count / 2]);
+        if (_projection is null) return Vector2.Zero;
+        if (shipment.Path.Count == 0) return _projection.HexToScreen(shipment.SourcePosition, RouteLift);
+        return _projection.HexToScreen(shipment.Path[shipment.Path.Count / 2], RouteLift);
     }
 
     private Vector2 FirstCutAnchor(Shipment shipment)
     {
-        if (_mapView is null || _sim is null) return Vector2.Zero;
+        if (_projection is null || _sim is null) return Vector2.Zero;
         foreach (HexEdge edge in shipment.CommittedRoadEdges)
         {
             if (_sim.Roads.HasActiveRoad(edge)) continue;
-            return _mapView.HexToWorld(edge.A).Lerp(_mapView.HexToWorld(edge.B), 0.5f);
+            return _projection.HexToScreen(edge.A, RouteLift).Lerp(_projection.HexToScreen(edge.B, RouteLift), 0.5f);
         }
-        return _mapView.HexToWorld(shipment.DestinationPosition);
+        return _projection.HexToScreen(shipment.DestinationPosition, RouteLift);
     }
 
     private void DrawBadge(Vector2 center, string text, Color color)
@@ -252,33 +255,35 @@ public sealed partial class ShipmentView : Node2D
 
     // ------------------------------------------------------------ draft
 
+    private Vector2 DraftAnchor(Hex hex) => _projection!.HexToScreen(hex, 0.12f);
+
     private void DrawDraftHighlights()
     {
-        if (_draft is null || _mapView is null) return;
+        if (_draft is null || _projection is null) return;
 
         foreach (Hex hex in _draft.Highlights)
         {
-            Vector2 center = _mapView.HexToWorld(hex);
+            Vector2 center = DraftAnchor(hex);
             TokenArt.DrawDashedCircle(this, center, 23f,
                 new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.85f), 2.4f, 14);
         }
 
         if (_draft.SourceHex is { } sourceHex)
         {
-            Vector2 center = _mapView.HexToWorld(sourceHex);
+            Vector2 center = DraftAnchor(sourceHex);
             DrawArc(center, 26f, 0f, Mathf.Tau, 28, new Color(TokenArt.PlayerTeam.R, TokenArt.PlayerTeam.G, TokenArt.PlayerTeam.B, 0.9f), 3f, true);
         }
     }
 
     private void DrawDraftPath()
     {
-        if (_draft is null || _mapView is null || _draft.SourceHex is not { } sourceHex) return;
+        if (_draft is null || _projection is null || _draft.SourceHex is not { } sourceHex) return;
         if (_draft.Path is not { Count: > 0 } path) return;
 
         Color color = _draft.PathLegal ? TokenArt.Gold : TokenArt.Danger;
-        var points = new List<Vector2> { _mapView.HexToWorld(sourceHex) };
+        var points = new List<Vector2> { DraftAnchor(sourceHex) };
         foreach (Hex hex in path)
-            points.Add(_mapView.HexToWorld(hex));
+            points.Add(DraftAnchor(hex));
         if (points.Count < 2) return;
 
         Vector2[] polyline = points.ToArray();
@@ -286,13 +291,12 @@ public sealed partial class ShipmentView : Node2D
         DrawPolyline(polyline, new Color(color.R, color.G, color.B, 0.88f), 4f, true);
         DrawArrows(points, new Color(color.R, color.G, color.B, 0.92f), spacing: 92f, size: 9f);
 
-        // Destination marker.
         Vector2 dest = points[^1];
         DrawArc(dest, 16f, 0f, Mathf.Tau, 24, color, 2.8f, true);
 
         foreach (Hex waypoint in _draft.Waypoints)
         {
-            Vector2 center = _mapView.HexToWorld(waypoint);
+            Vector2 center = DraftAnchor(waypoint);
             bool active = _draft.ActiveWaypoint == waypoint;
             float half = active ? 11f : 8.5f;
             var diamond = new[]

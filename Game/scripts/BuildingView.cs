@@ -5,27 +5,25 @@ using System;
 namespace BreadAndPowder.Game;
 
 /// <summary>
-/// Draws buildings as team-bordered squares with their letter, plus the
-/// build-mode ghost. Small bars below show stock, drop-point timber,
-/// construction progress and upgrade progress.
+/// Draws compact screen-space building markers above the 3D building models:
+/// a team-ringed letter badge, stock bars, construction/upgrade progress, the
+/// drop-point gold ring and crate pip, the linked status dot and the
+/// "needs route" badge. Also draws the build-mode ghost.
 /// </summary>
 public sealed partial class BuildingView : Node2D
 {
-    public const float RegularHalf = 20f;
-    public const float TownHalf = 24f;
-    private const float BarWidth = 38f;
-
-    public static float HalfFor(Building building) =>
-        building.Def.Key == "town" ? TownHalf : RegularHalf;
+    private const float BarWidth = 36f;
+    private const float DefaultPickRadius = 26f;
 
     private Simulation? _sim;
-    private HexMapView? _mapView;
+    private MapProjection? _projection;
     private BuildPreview? _ghost;
+    private int _selectedBuildingId;
 
-    public void Initialize(Simulation sim, HexMapView mapView)
+    public void Initialize(Simulation sim, MapProjection projection)
     {
         _sim = sim;
-        _mapView = mapView;
+        _projection = projection;
         QueueRedraw();
     }
 
@@ -35,6 +33,36 @@ public sealed partial class BuildingView : Node2D
         QueueRedraw();
     }
 
+    public void SetSelected(int buildingId)
+    {
+        if (_selectedBuildingId == buildingId) return;
+        _selectedBuildingId = buildingId;
+        QueueRedraw();
+    }
+
+    /// <summary>Lift above the tile ground so the badge floats above the 3D model.</summary>
+    public static float BadgeLift(Building building) => BadgeLift(building.Def.Key, building.IsComplete);
+
+    public static float BadgeLift(string key, bool complete)
+    {
+        if (!complete) return 0.25f;
+        return key switch
+        {
+            "town" => 0.80f,
+            "warehouse" => 0.76f,
+            "depot" => 0.78f,
+            "camp" => 0.94f,
+            "drop_point" => 0.62f,
+            _ => 0.72f,
+        };
+    }
+
+    public static Vector2 BadgeScreen(MapProjection projection, Building building) =>
+        projection.HexToScreen(building.Position, BadgeLift(building));
+
+    public static float PickRadius(Building building) =>
+        building.Def.Key == "town" ? DefaultPickRadius + 4f : DefaultPickRadius;
+
     public override void _Process(double delta)
     {
         if (_sim is not null) QueueRedraw();
@@ -42,7 +70,7 @@ public sealed partial class BuildingView : Node2D
 
     public override void _Draw()
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
 
         Font font = ThemeDB.FallbackFont;
 
@@ -55,66 +83,60 @@ public sealed partial class BuildingView : Node2D
 
     private void DrawBuilding(Building building, Font font)
     {
-        if (_mapView is null) return;
-
-        Vector2 center = _mapView.HexToWorld(building.Position);
+        Vector2 anchor = BadgeScreen(_projection!, building);
         Color team = TokenArt.Team(building.Owner);
         bool isTown = building.Def.Key == "town";
-        float half = isTown ? TownHalf : RegularHalf;
+        bool isDropPoint = building.Def.Key == "drop_point";
         bool complete = building.IsComplete;
+        float radius = isTown ? 13f : 11f;
+        bool selected = building.Id == _selectedBuildingId;
 
-        DrawRoundedSquareShadow(center, half);
+        if (selected)
+        {
+            DrawCircle(anchor, radius + 6f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.16f));
+            DrawArc(anchor, radius + 5f, 0f, Mathf.Tau, 26, TokenArt.Gold, 2.2f, true);
+        }
+
+        if (isDropPoint)
+        {
+            // Gold ring makes drop points unmistakable at fit zoom.
+            DrawArc(anchor, radius + 4.5f, 0f, Mathf.Tau, 28,
+                new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.92f), 2.2f, true);
+        }
 
         if (!complete)
         {
-            float progress = Progress(building);
-            TokenArt.DrawRoundedSquare(this, center, half, 6f, new Color(0.06f, 0.075f, 0.08f, 0.86f), new Color(0, 0, 0, 0), 0f);
-            TokenArt.DrawDashedRoundedSquare(this, center, half, 6f, TokenArt.Warning, 2.6f);
-            TokenArt.DrawCenteredText(this, font, building.Def.Letter.ToString(), center,
-                isTown ? 22 : 19, new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.62f));
-            TokenArt.DrawBar(this, new Vector2(center.X - BarWidth * 0.5f, center.Y + half + 7f),
-                BarWidth, 5f, progress, TokenArt.Warning);
+            DrawCircle(anchor, radius, new Color(0.06f, 0.075f, 0.08f, 0.86f));
+            TokenArt.DrawDashedCircle(this, anchor, radius + 1.5f, TokenArt.Warning, 2f, 10);
+            TokenArt.DrawCenteredText(this, font, building.Def.Letter.ToString(), anchor,
+                isTown ? 15 : 13, new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.66f));
+            TokenArt.DrawBar(this,
+                new Vector2(anchor.X - BarWidth * 0.5f, anchor.Y + radius + 6f),
+                BarWidth, 5f, Progress(building), TokenArt.Warning);
             return;
         }
 
-        TokenArt.DrawRoundedSquare(this, center, half, 6f, TokenArt.Ink, team, isTown ? 5f : 4.2f);
-        if (isTown)
-        {
-            TokenArt.DrawRoundedSquare(this, center, half - 5.5f, 3.5f, new Color(0, 0, 0, 0),
-                new Color(team.R, team.G, team.B, 0.45f), 1.6f);
-        }
+        DrawCircle(anchor + new Vector2(1f, 2f), radius + 1f, new Color(0f, 0f, 0f, 0.35f));
+        DrawCircle(anchor, radius, TokenArt.Ink);
+        DrawArc(anchor, radius, 0f, Mathf.Tau, 26, team, 2.4f, true);
+        TokenArt.DrawCenteredText(this, font, building.Def.Letter.ToString(), anchor,
+            isTown ? 15 : 13, TokenArt.Paper);
 
-        TokenArt.DrawCenteredText(this, font, building.Def.Letter.ToString(), center,
-            isTown ? 22 : 19, TokenArt.Paper);
-
-        bool isDropPoint = building.Def.Key == "drop_point";
-        if (isDropPoint)
-        {
-            // Gold ring makes delivered drop points unmistakable at fit zoom.
-            DrawArc(center, half + 4.5f, 0f, Mathf.Tau, 34,
-                new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.92f), 2.6f, true);
-        }
-
-        float barTop = center.Y + half + 7f;
-        DrawStockBar(center, building, barTop);
+        float barTop = anchor.Y + radius + 6f;
+        DrawStockBar(anchor, building, barTop);
 
         if (isDropPoint)
         {
             if (building.IsUpgrading)
             {
-                // Camp conversion bar replaces the timber bar while it runs.
-                TokenArt.DrawBar(
-                    this,
-                    new Vector2(center.X - BarWidth * 0.5f, barTop + 8f),
-                    BarWidth, 4f,
-                    (float)building.UpgradeProgress,
-                    TokenArt.Gold);
+                TokenArt.DrawBar(this,
+                    new Vector2(anchor.X - BarWidth * 0.5f, barTop + 7f),
+                    BarWidth, 4f, (float)building.UpgradeProgress, TokenArt.Gold);
             }
             else
             {
-                TokenArt.DrawBar(
-                    this,
-                    new Vector2(center.X - BarWidth * 0.5f, barTop + 8f),
+                TokenArt.DrawBar(this,
+                    new Vector2(anchor.X - BarWidth * 0.5f, barTop + 7f),
                     BarWidth, 3.5f,
                     Mathf.Clamp(building.TimberStock / 30f, 0f, 1f),
                     TokenArt.TimberColor);
@@ -125,34 +147,29 @@ public sealed partial class BuildingView : Node2D
                     float remaining = total <= 0
                         ? 0f
                         : Mathf.Clamp((float)waiting.WaitTicksRemaining / total, 0f, 1f);
-                    TokenArt.DrawBar(
-                        this,
-                        new Vector2(center.X - BarWidth * 0.5f, barTop + 13f),
+                    TokenArt.DrawBar(this,
+                        new Vector2(anchor.X - BarWidth * 0.5f, barTop + 12f),
                         BarWidth, 3f, 1f - remaining, TokenArt.Gold);
                 }
             }
 
-            // Crate pip instead of a linked pip: the same crate glyph used for inbound drops.
-            Vector2 pip = center + new Vector2(half * 0.86f, -half * 0.86f);
-            TokenArt.DrawSupplyCrate(this, pip, 6.5f, TokenArt.Gold);
+            Vector2 pip = anchor + new Vector2(radius * 0.86f, -radius * 0.86f);
+            TokenArt.DrawSupplyCrate(this, pip, 5.8f, TokenArt.Gold);
         }
         else
         {
             if (building.IsUpgrading)
             {
-                TokenArt.DrawBar(
-                    this,
-                    new Vector2(center.X - BarWidth * 0.5f, barTop + 8f),
-                    BarWidth, 4f,
-                    (float)building.UpgradeProgress,
-                    TokenArt.Gold);
+                TokenArt.DrawBar(this,
+                    new Vector2(anchor.X - BarWidth * 0.5f, barTop + 7f),
+                    BarWidth, 4f, (float)building.UpgradeProgress, TokenArt.Gold);
             }
 
-            DrawStatusDot(center, half, building.IsLinked);
+            DrawStatusDot(anchor, radius, building.IsLinked);
         }
 
         if (building.Def.Key is "warehouse" or "depot" or "camp" && !building.HasIncomingRoute)
-            DrawNeedsRouteBadge(center, half, font);
+            DrawNeedsRouteBadge(anchor, radius, font);
     }
 
     private DropWagon? WaitingDropWagon(Building building)
@@ -167,14 +184,14 @@ public sealed partial class BuildingView : Node2D
     }
 
     /// <summary>Completed supply buildings without any incoming shipment show this badge.</summary>
-    private void DrawNeedsRouteBadge(Vector2 center, float half, Font font)
+    private void DrawNeedsRouteBadge(Vector2 anchor, float radius, Font font)
     {
         const string text = "needs route";
-        const int fontSize = 12;
+        const int fontSize = 11;
         Vector2 size = font.GetStringSize(text, HorizontalAlignment.Left, -1, fontSize);
         float width = size.X + 14f;
         const float height = 18f;
-        Vector2 badge = new(center.X, center.Y - half - 17f);
+        Vector2 badge = new(anchor.X, anchor.Y - radius - 17f);
         var rect = new Rect2(badge.X - width * 0.5f, badge.Y - height * 0.5f, width, height);
         Vector2[] path = TokenArt.RoundedRectPath(rect, 5f);
         var fill = new Vector2[path.Length - 1];
@@ -184,7 +201,7 @@ public sealed partial class BuildingView : Node2D
         TokenArt.DrawCenteredText(this, font, text, badge, fontSize, Color.FromHtml("ffd9a0"));
         DrawLine(
             badge + new Vector2(0f, height * 0.5f),
-            center + new Vector2(0f, -half - 2f),
+            anchor + new Vector2(0f, -radius - 2f),
             new Color(TokenArt.Warning.R, TokenArt.Warning.G, TokenArt.Warning.B, 0.8f),
             1.6f,
             true);
@@ -192,25 +209,31 @@ public sealed partial class BuildingView : Node2D
 
     private void DrawGhost(BuildPreview preview, Font font)
     {
-        if (_mapView is null) return;
+        if (_projection is null) return;
 
-        Vector2 center = _mapView.HexToWorld(preview.Position);
-        float half = RegularHalf;
+        Vector2 center = _projection.HexToScreen(preview.Position, 0.42f);
         Color team = TokenArt.Team(preview.Owner);
         Color color = !preview.Legal
             ? TokenArt.Danger
             : preview.Linked ? team : TokenArt.Warning;
 
-        DrawRoundedSquareShadow(center, half);
-        TokenArt.DrawRoundedSquare(
-            this, center, half, 6f,
-            new Color(0.06f, 0.075f, 0.08f, 0.62f), color, 3.6f);
-        TokenArt.DrawCenteredText(this, font, preview.Def.Letter.ToString(), center, 19,
-            new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.86f));
+        Vector2[] tile = _projection.HexPolygonScreen(preview.Position, 0.07f, 0.02f);
+        DrawColoredPolygon(tile, new Color(color.R, color.G, color.B, 0.16f));
+        var closed = new Vector2[7];
+        tile.CopyTo(closed, 0);
+        closed[6] = closed[0];
+        DrawPolyline(closed, new Color(color.R, color.G, color.B, 0.9f), 2.4f, true);
+
+        const float half = 18f;
+        TokenArt.DrawRoundedSquare(this, center + new Vector2(1f, 2f), half, 5f,
+            new Color(0f, 0f, 0f, 0.35f), new Color(0, 0, 0, 0), 0f);
+        TokenArt.DrawRoundedSquare(this, center, half, 5f,
+            new Color(0.06f, 0.075f, 0.08f, 0.68f), color, 3.2f);
+        TokenArt.DrawCenteredText(this, font, preview.Def.Letter.ToString(), center, 17,
+            new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.88f));
 
         if (!preview.Legal)
         {
-            // A cross makes an invalid hex unmistakable even when the tooltip is missed.
             float arm = half * 0.62f;
             Vector2 a = center + new Vector2(-arm, -arm);
             Vector2 b = center + new Vector2(arm, arm);
@@ -227,22 +250,15 @@ public sealed partial class BuildingView : Node2D
         TokenArt.DrawBar(
             this,
             new Vector2(center.X - BarWidth * 0.5f, top),
-            BarWidth, 5f, fraction, TokenArt.FoodColor);
+            BarWidth, 4.5f, fraction, TokenArt.FoodColor);
     }
 
-    private void DrawRoundedSquareShadow(Vector2 center, float half)
+    private void DrawStatusDot(Vector2 center, float radius, bool linked)
     {
-        TokenArt.DrawRoundedSquare(
-            this, center + new Vector2(2f, 3.5f), half, 6f,
-            TokenArt.InkShadow, new Color(0, 0, 0, 0), 0f);
-    }
-
-    private void DrawStatusDot(Vector2 center, float half, bool linked)
-    {
-        Vector2 position = center + new Vector2(half * 0.86f, -half * 0.86f);
+        Vector2 position = center + new Vector2(radius * 0.86f, -radius * 0.86f);
         Color color = linked ? TokenArt.Good : TokenArt.Warning;
-        DrawCircle(position, 6f, TokenArt.Ink);
-        DrawCircle(position, 4.1f, color);
+        DrawCircle(position, 5.2f, TokenArt.Ink);
+        DrawCircle(position, 3.6f, color);
     }
 
     private static float Progress(Building building)

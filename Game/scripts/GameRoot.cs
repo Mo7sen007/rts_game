@@ -15,8 +15,6 @@ namespace BreadAndPowder.Game;
 /// </summary>
 public sealed partial class GameRoot : Node2D
 {
-    private const float DefaultMinZoom = 0.35f;
-    private const float MaxZoom = 2.5f;
     private const float DragThreshold = 6f;
 
     private static readonly Color NoticeColor = Color.FromHtml("e3b0a4");
@@ -51,18 +49,18 @@ public sealed partial class GameRoot : Node2D
 
     private Simulation? _sim;
     private SimClock? _clock;
-    private HexMapView? _mapView;
+    private WorldView3D? _world3D;
+    private MapProjection? _projection;
+    private MapOverlayView? _mapOverlay;
     private RoadView? _roadView;
     private SupplyView? _supplyView;
     private BuildingView? _buildingView;
     private LogisticsView? _logisticsView;
     private ShipmentView? _shipmentView;
     private SquadView? _squadView;
-    private Camera2D? _camera;
     private Hud? _hud;
     private SelectionBox? _selectionBox;
 
-    private float _minZoom = DefaultMinZoom;
     private float _fitZoom = 1f;
     private Hex? _hovered;
     private bool _middlePanning;
@@ -142,44 +140,38 @@ public sealed partial class GameRoot : Node2D
         _sim = new Simulation(balance, map);
         _clock = new SimClock(balance.TicksPerSecond, balance.Clock.SpeedMultipliers, balance.Clock.MaxCatchUpSteps);
 
-        _mapView = new HexMapView { Name = "HexMapView" };
-        _mapView.Initialize(map);
-        _mapView.SetLetterZoom(balance.View.TerrainLettersAtZoomPermille / 1000f);
-        AddChild(_mapView);
-
-        _roadView = new RoadView { Name = "RoadView" };
-        _roadView.Initialize(_sim, _mapView);
-        AddChild(_roadView);
+        _world3D = new WorldView3D { Name = "World3D" };
+        AddChild(_world3D);
+        _projection = _world3D.Initialize(_sim, balance);
+        _fitZoom = _projection.FitZoom;
 
         _supplyView = new SupplyView { Name = "SupplyView" };
-        _supplyView.Initialize(_sim, _mapView);
+        _supplyView.Initialize(_sim, _projection);
         AddChild(_supplyView);
 
+        _mapOverlay = new MapOverlayView { Name = "MapOverlay" };
+        _mapOverlay.Initialize(_projection);
+        AddChild(_mapOverlay);
+
+        _roadView = new RoadView { Name = "RoadView" };
+        _roadView.Initialize(_sim, _projection);
+        AddChild(_roadView);
+
         _buildingView = new BuildingView { Name = "BuildingView" };
-        _buildingView.Initialize(_sim, _mapView);
+        _buildingView.Initialize(_sim, _projection);
         AddChild(_buildingView);
 
         _logisticsView = new LogisticsView { Name = "LogisticsView" };
-        _logisticsView.Initialize(_sim, _mapView);
+        _logisticsView.Initialize(_sim, _projection);
         AddChild(_logisticsView);
 
         _shipmentView = new ShipmentView { Name = "ShipmentView" };
-        _shipmentView.Initialize(_sim, _mapView);
+        _shipmentView.Initialize(_sim, _projection);
         AddChild(_shipmentView);
 
         _squadView = new SquadView { Name = "SquadView" };
-        _squadView.Initialize(_sim, _mapView);
+        _squadView.Initialize(_sim, _projection);
         AddChild(_squadView);
-
-        _camera = new Camera2D
-        {
-            Name = "Camera",
-            Zoom = Vector2.One,
-            Position = _mapView.MapBounds.GetCenter(),
-        };
-        AddChild(_camera);
-        _camera.MakeCurrent();
-        FitCameraToMap();
 
         var selectionLayer = new CanvasLayer { Name = "SelectionLayer", Layer = 5 };
         AddChild(selectionLayer);
@@ -222,23 +214,25 @@ public sealed partial class GameRoot : Node2D
 
         if (OS.GetEnvironment("BP_DEBUG_LAYOUT") == "1")
         {
-            GD.Print($"Layout: camera={_camera.Position} zoom={_camera.Zoom} viewport={GetViewportRect().Size}");
+            GD.Print($"Layout: zoom={_projection.Zoom:0.00} fit={_projection.FitZoom:0.00} viewport={GetViewportRect().Size}");
             foreach (Squad squad in _sim.Squads)
-            {
-                Vector2 screen = WorldToScreen(_squadView.VisualWorldPosition(squad));
-                GD.Print($"Layout: squad {squad.Id} {squad.Name} hex={squad.Position} screen={screen}");
-            }
+                GD.Print($"Layout: squad {squad.Id} {squad.Name} hex={squad.Position} screen={_squadView.VisualWorldPosition(squad)}");
             foreach (MapSite site in map.Sites)
+                GD.Print($"Layout: site {site.Name} hex={site.Position} screen={_projection.HexToScreen(site.Position)}");
+
+            int mismatches = 0;
+            foreach (HexMapTile tile in map.Tiles)
             {
-                Vector2 screen = WorldToScreen(_mapView.HexToWorld(site.Position));
-                GD.Print($"Layout: site {site.Name} hex={site.Position} screen={screen}");
+                Vector2 point = _projection.HexToScreen(tile.Coord, 0.05f);
+                if (_projection.ScreenToHex(point) != tile.Coord) mismatches++;
             }
+            GD.Print($"Layout: projection round-trip mismatches {mismatches}/{map.Tiles.Count}");
         }
     }
 
     public override void _Process(double delta)
     {
-        if (_sim is null || _camera is null || _mapView is null || _hud is null || _clock is null)
+        if (_sim is null || _projection is null || _hud is null || _clock is null)
             return;
 
         int steps = _clock.Advance(delta);
@@ -299,16 +293,16 @@ public sealed partial class GameRoot : Node2D
     /// <summary>Detects the route or road segment under the cursor so it can be brightened.</summary>
     private void UpdateRouteHover()
     {
-        if (_sim is null || _mapView is null || IsAnyModal || IsPointerOverHud())
+        if (_sim is null || _projection is null || IsAnyModal || IsPointerOverHud())
         {
             _hoveredShipmentId = 0;
             _hoveredRoadEdge = null;
             return;
         }
 
-        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
-        _hoveredShipmentId = PickShipmentAt(mouseWorld);
-        _hoveredRoadEdge = NearestRoadEdge(mouseWorld, HexMapView.HexRadius * 0.62f);
+        Vector2 mouse = GetViewport().GetMousePosition();
+        _hoveredShipmentId = PickShipmentAt(mouse);
+        _hoveredRoadEdge = NearestRoadEdge(mouse, _projection.ScreenHexRadius * 0.62f);
     }
 
     /// <summary>
@@ -348,74 +342,32 @@ public sealed partial class GameRoot : Node2D
 
         _shipmentView?.SetFocus(_hoveredShipmentId, focusedShipments);
         _roadView?.SetFocus(focusedRoads);
+        _world3D?.SetFocusedRoads(focusedRoads);
     }
 
     // ------------------------------------------------------------- camera
 
     private void FitCameraToMap()
     {
-        if (_camera is null || _mapView is null || _sim is null) return;
-
-        Vector2 view = GetViewportRect().Size;
-        Rect2 bounds = _mapView.MapBounds;
-        if (view.X <= 1f || view.Y <= 1f || bounds.Size.X <= 0f || bounds.Size.Y <= 0f) return;
-
-        float padding = _sim.Balance.View.CameraFitPaddingPermille / 1000f;
-        float fit = Math.Min(view.X / bounds.Size.X, view.Y / bounds.Size.Y) * padding;
-        _fitZoom = fit;
-        _minZoom = Math.Min(DefaultMinZoom, Math.Max(0.05f, fit * 0.85f));
-
-        float zoom = Mathf.Clamp(fit, _minZoom, MaxZoom);
-        _camera.Zoom = new Vector2(zoom, zoom);
-        _camera.Position = bounds.GetCenter();
-        _mapView.SetZoom(zoom);
-        ClampCamera();
+        if (_projection is null) return;
+        _projection.FitToMap();
+        _fitZoom = _projection.FitZoom;
     }
 
     private void OnViewportResized()
     {
-        ClampCamera();
+        _projection?.OnViewportResized();
+        _fitZoom = _projection?.FitZoom ?? _fitZoom;
     }
 
     private void ZoomAtMouse(float factor)
     {
-        if (_camera is null) return;
-
-        float oldZoom = _camera.Zoom.X;
-        float newZoom = Mathf.Clamp(oldZoom * factor, _minZoom, MaxZoom);
-        if (Mathf.IsEqualApprox(oldZoom, newZoom)) return;
-
-        Vector2 screen = GetViewport().GetMousePosition();
-        Vector2 viewportCenter = GetViewportRect().Size * 0.5f;
-        Vector2 worldUnderMouse = _camera.Position + (screen - viewportCenter) / oldZoom;
-
-        _camera.Zoom = new Vector2(newZoom, newZoom);
-        _camera.Position = worldUnderMouse - (screen - viewportCenter) / newZoom;
-        _mapView?.SetZoom(newZoom);
-        ClampCamera();
-    }
-
-    private void ClampCamera()
-    {
-        if (_camera is null || _mapView is null) return;
-
-        Rect2 bounds = _mapView.MapBounds.Grow(HexMapView.HexRadius * 0.5f);
-        Vector2 viewportCenter = GetViewportRect().Size * 0.5f;
-        Vector2 halfView = viewportCenter / _camera.Zoom;
-        Vector2 mapCenter = bounds.GetCenter();
-
-        Vector2 min = bounds.Position + halfView;
-        Vector2 max = bounds.End - halfView;
-
-        Vector2 position = _camera.Position;
-        position.X = min.X > max.X ? mapCenter.X : Mathf.Clamp(position.X, min.X, max.X);
-        position.Y = min.Y > max.Y ? mapCenter.Y : Mathf.Clamp(position.Y, min.Y, max.Y);
-        _camera.Position = position;
+        _projection?.ZoomAtScreen(GetViewport().GetMousePosition(), factor);
     }
 
     private void PanFromKeyboard(double delta)
     {
-        if (_camera is null) return;
+        if (_projection is null) return;
 
         Vector2 direction = Vector2.Zero;
         if (Input.IsPhysicalKeyPressed(Key.A) || Input.IsPhysicalKeyPressed(Key.Left))
@@ -430,18 +382,10 @@ public sealed partial class GameRoot : Node2D
         if (direction == Vector2.Zero) return;
 
         direction = direction.Normalized();
-        float speed = 950f / _camera.Zoom.X;
-        _camera.Position += direction * speed * (float)delta;
-        ClampCamera();
+        _projection.PanByPixels(direction * (950f * (float)delta));
     }
 
-    private Vector2 WorldToScreen(Vector2 world)
-    {
-        if (_camera is null) return world;
-
-        Vector2 viewportCenter = GetViewportRect().Size * 0.5f;
-        return viewportCenter + (world - _camera.Position) * _camera.Zoom;
-    }
+    /// <summary>The hex under the mouse cursor, using the tilted camera ray.</summary>
 
     // ------------------------------------------------------------- clock / HUD
 
@@ -504,14 +448,14 @@ public sealed partial class GameRoot : Node2D
 
     private void RefreshDebugText()
     {
-        if (_hud is null || _sim is null || _camera is null || _clock is null) return;
+        if (_hud is null || _sim is null || _projection is null || _clock is null) return;
         if (!_hud.DebugVisible) return;
 
         Vector2 view = GetViewportRect().Size;
         _hud.SetDebugText(
             $"tick {_sim.TickCount}  ·  {_sim.TickCount / (double)_sim.Balance.TicksPerSecond:0.0}s\n" +
             $"seed {_sim.Balance.Seed}\n" +
-            $"zoom {_camera.Zoom.X:0.00}\u00d7  ·  fit {_fitZoom:0.00}\u00d7\n" +
+            $"zoom {_projection.Zoom:0.00}\u00d7  ·  fit {_projection.FitZoom:0.00}\u00d7\n" +
             $"speed {_clock.Speed}\u00d7  ·  {(_clock.IsPaused ? "paused" : "running")}  ·  {_clock.PendingTicks:0.00} ticks queued\n" +
             $"wagons {_sim.WagonsInUse(Faction.Player)}/{_sim.WagonPoolCapacity(Faction.Player)}  ·  " +
             $"shipments {_sim.Shipments.Count(s => s.Owner == Faction.Player)}  ·  " +
@@ -543,7 +487,7 @@ public sealed partial class GameRoot : Node2D
 
     private void JumpToLatestAlert()
     {
-        if (_sim is null || _camera is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
         Alert? alert = _sim.LatestAlert;
         if (alert is null)
         {
@@ -551,8 +495,7 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        _camera.Position = _mapView.HexToWorld(alert.Position);
-        ClampCamera();
+        _projection.FocusOn(alert.Position);
         ShowNotice("Jumped to latest alert.", ConfirmColor, 1.4);
     }
 
@@ -564,21 +507,21 @@ public sealed partial class GameRoot : Node2D
 
     private void UpdateHover()
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
 
-        Vector2 world = _mapView.GetGlobalMousePosition();
-        Hex coord = _mapView.WorldToHex(world);
+        Vector2 mouse = GetViewport().GetMousePosition();
+        Hex coord = _projection.ScreenToHex(mouse);
         Hex? hovered = _sim.Map.Contains(coord) ? coord : null;
 
         if (hovered == _hovered) return;
         _hovered = hovered;
-        _mapView.SetHover(hovered);
+        _mapOverlay?.SetHover(hovered);
         RefreshHoverPanel();
 
         if (OS.GetEnvironment("BP_DEBUG_INPUT") == "1")
         {
             TerrainDef? terrain = hovered is { } h ? _sim.Map.TerrainAt(h) : null;
-            GD.Print($"Input: screen={GetViewport().GetMousePosition()} world={world} " +
+            GD.Print($"Input: screen={mouse} " +
                      $"hex={coord} hovered={hovered} terrain={terrain?.Code}");
         }
     }
@@ -736,7 +679,7 @@ public sealed partial class GameRoot : Node2D
         foreach (Squad squad in squadsHere)
             details.Append($"\n{SquadSummary(squad)}");
 
-        _hud.SetTooltip(terrain.Name, details.ToString(), HexMapView.TerrainColor(terrain));
+        _hud.SetTooltip(terrain.Name, details.ToString(), TokenArt.TerrainColor(terrain));
     }
 
     /// <summary>
@@ -909,7 +852,7 @@ public sealed partial class GameRoot : Node2D
 
     public override void _UnhandledInput(InputEvent @event)
     {
-        if (_camera is null || _sim is null || _hud is null || _clock is null) return;
+        if (_projection is null || _sim is null || _hud is null || _clock is null) return;
 
         if (@event is InputEventKey key && key.Pressed && !key.Echo)
         {
@@ -1059,8 +1002,7 @@ public sealed partial class GameRoot : Node2D
         {
             if (_middlePanning)
             {
-                _camera.Position -= mouseMotion.Relative / _camera.Zoom;
-                ClampCamera();
+                _projection.PanScreenDrag(mouseMotion.Position - mouseMotion.Relative, mouseMotion.Position);
                 GetViewport().SetInputAsHandled();
             }
             else if (_roadMode && _roadDragging)
@@ -1242,7 +1184,7 @@ public sealed partial class GameRoot : Node2D
         foreach (Squad squad in _sim.Squads)
         {
             if (squad.Owner != Faction.Player || !squad.IsAlive) continue;
-            Vector2 screen = WorldToScreen(_squadView.VisualWorldPosition(squad));
+            Vector2 screen = _squadView.VisualWorldPosition(squad);
             if (screenRect.HasPoint(screen)) picked.Add(squad.Id);
         }
 
@@ -1251,9 +1193,9 @@ public sealed partial class GameRoot : Node2D
 
     private void HandleClickSelection(bool additive)
     {
-        if (_sim is null || _mapView is null || _squadView is null) return;
+        if (_sim is null || _projection is null || _squadView is null) return;
 
-        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
+        Vector2 mouse = GetViewport().GetMousePosition();
 
         // Pick between a building and a squad by distance relative to each
         // token's own hit size, so a squad standing on a building hex stays
@@ -1262,9 +1204,10 @@ public sealed partial class GameRoot : Node2D
         float bestBuilding = float.MaxValue;
         foreach (Building building in _sim.Buildings)
         {
-            Vector2 center = _mapView.HexToWorld(building.Position);
-            float radius = BuildingView.HalfFor(building) * 1.05f;
-            float score = center.DistanceTo(mouseWorld) / radius;
+            Vector2 center = _projection.HexToScreen(building.Position, 0.1f);
+            Vector2 badge = BuildingView.BadgeScreen(_projection, building);
+            float radius = BuildingView.PickRadius(building);
+            float score = Mathf.Min(center.DistanceTo(mouse), badge.DistanceTo(mouse)) / radius;
             if (score <= 1f && score < bestBuilding)
             {
                 bestBuilding = score;
@@ -1278,7 +1221,7 @@ public sealed partial class GameRoot : Node2D
         foreach (Squad squad in _sim.Squads)
         {
             if (squad.Owner != Faction.Player || !squad.IsAlive) continue;
-            float score = _squadView.VisualWorldPosition(squad).DistanceTo(mouseWorld) / squadPickRadius;
+            float score = _squadView.VisualWorldPosition(squad).DistanceTo(mouse) / squadPickRadius;
             if (score <= 1f && score < bestSquad)
             {
                 bestSquad = score;
@@ -1288,8 +1231,8 @@ public sealed partial class GameRoot : Node2D
 
         if (OS.GetEnvironment("BP_DEBUG_INPUT") == "1")
         {
-            GD.Print($"Input: click screen={GetViewport().GetMousePosition()} " +
-                     $"world={mouseWorld} squad={pickedSquad?.Name ?? "none"} " +
+            GD.Print($"Input: click screen={mouse} " +
+                     $"squad={pickedSquad?.Name ?? "none"} " +
                      $"building={pickedBuilding?.Def.Name ?? "none"}");
         }
 
@@ -1303,7 +1246,7 @@ public sealed partial class GameRoot : Node2D
                 return;
             }
 
-            int pickedShipment = PickShipmentAt(mouseWorld);
+            int pickedShipment = PickShipmentAt(mouse);
             if (pickedShipment > 0)
             {
                 SelectShipment(pickedShipment);
@@ -1327,20 +1270,20 @@ public sealed partial class GameRoot : Node2D
         SetSelection(next);
     }
 
-    private int PickShipmentAt(Vector2 mouseWorld)
+    private int PickShipmentAt(Vector2 mouse)
     {
-        if (_sim is null || _mapView is null) return 0;
+        if (_sim is null || _projection is null) return 0;
 
         int bestId = 0;
         float bestDistance = 11f;
         foreach (Shipment shipment in _sim.Shipments.OrderBy(s => s.Id))
         {
             if (shipment.Path.Count == 0) continue;
-            Vector2 previous = _mapView.HexToWorld(shipment.SourcePosition);
+            Vector2 previous = _projection.HexToScreen(shipment.SourcePosition, ShipmentView.RouteLift);
             foreach (Hex hex in shipment.Path)
             {
-                Vector2 current = _mapView.HexToWorld(hex);
-                float distance = DistanceToSegment(mouseWorld, previous, current);
+                Vector2 current = _projection.HexToScreen(hex, ShipmentView.RouteLift);
+                float distance = DistanceToSegment(mouse, previous, current);
                 if (distance < bestDistance)
                 {
                     bestDistance = distance;
@@ -1383,10 +1326,10 @@ public sealed partial class GameRoot : Node2D
 
     private void IssueMoveOrder()
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
         if (IsPointerOverHud()) return;
 
-        Hex target = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        Hex target = _projection.ScreenToHex(GetViewport().GetMousePosition());
         if (!_sim.Map.Contains(target)) return;
 
         if (_selectedIds.Count == 0)
@@ -2118,7 +2061,7 @@ public sealed partial class GameRoot : Node2D
 
     private void UpdateDropPreview()
     {
-        if (_sim is null || _mapView is null || _hud is null || !_dropMode) return;
+        if (_sim is null || _projection is null || _hud is null || !_dropMode) return;
 
         if (_hud.IsPointerOverHud(GetViewport().GetMousePosition()))
         {
@@ -2126,7 +2069,7 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        Hex coord = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        Hex coord = _projection.ScreenToHex(GetViewport().GetMousePosition());
         if (!_sim.Map.Contains(coord))
         {
             ClearDropGhost();
@@ -2327,7 +2270,7 @@ public sealed partial class GameRoot : Node2D
 
     private void UpdateBuildPreview()
     {
-        if (_sim is null || _mapView is null || _hud is null || _buildDef is null)
+        if (_sim is null || _projection is null || _hud is null || _buildDef is null)
             return;
 
         if (_hud.IsPointerOverHud(GetViewport().GetMousePosition()))
@@ -2336,7 +2279,7 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        Hex coord = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        Hex coord = _projection.ScreenToHex(GetViewport().GetMousePosition());
         if (!_sim.Map.Contains(coord))
         {
             ClearBuildGhost();
@@ -2510,8 +2453,8 @@ public sealed partial class GameRoot : Node2D
 
     private void BeginRoadDrag(bool keepActive)
     {
-        if (_sim is null || _mapView is null) return;
-        Hex hex = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        if (_sim is null || _projection is null) return;
+        Hex hex = _projection.ScreenToHex(GetViewport().GetMousePosition());
         if (!_sim.Map.Contains(hex)) return;
 
         _roadDragging = true;
@@ -2525,9 +2468,9 @@ public sealed partial class GameRoot : Node2D
 
     private void UpdateRoadDrag()
     {
-        if (!_roadDragging || _sim is null || _mapView is null) return;
+        if (!_roadDragging || _sim is null || _projection is null) return;
 
-        Hex target = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        Hex target = _projection.ScreenToHex(GetViewport().GetMousePosition());
         if (!_sim.Map.Contains(target)) return;
 
         Hex last = _roadPath[^1];
@@ -2909,9 +2852,9 @@ public sealed partial class GameRoot : Node2D
 
     private void TryPickDraftSource()
     {
-        if (_sim is null || _mapView is null || _draft is null) return;
+        if (_sim is null || _projection is null || _draft is null) return;
 
-        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
+        Vector2 mouse = GetViewport().GetMousePosition();
         RouteEndpoint picked = default;
         bool found = false;
         float bestScore = 1f;
@@ -2920,7 +2863,7 @@ public sealed partial class GameRoot : Node2D
         {
             if (!_sim.IsValidShipmentSource(Faction.Player, RouteEndpoint.FromExtractor(extractor.Id)))
                 continue;
-            float score = _mapView.HexToWorld(extractor.Position).DistanceTo(mouseWorld) / 21f;
+            float score = _projection.HexToScreen(extractor.Position, 0.12f).DistanceTo(mouse) / 24f;
             if (score <= 1f && score < bestScore)
             {
                 bestScore = score;
@@ -2933,8 +2876,8 @@ public sealed partial class GameRoot : Node2D
         {
             if (!_sim.IsValidShipmentSource(Faction.Player, RouteEndpoint.FromBuilding(building.Id)))
                 continue;
-            float radius = BuildingView.HalfFor(building) * 1.05f;
-            float score = _mapView.HexToWorld(building.Position).DistanceTo(mouseWorld) / radius;
+            float radius = BuildingView.PickRadius(building);
+            float score = BuildingView.BadgeScreen(_projection, building).DistanceTo(mouse) / radius;
             if (score <= 1f && score < bestScore)
             {
                 bestScore = score;
@@ -2956,16 +2899,16 @@ public sealed partial class GameRoot : Node2D
 
     private void TryPickDraftDestination()
     {
-        if (_sim is null || _mapView is null || _draft is null) return;
+        if (_sim is null || _projection is null || _draft is null) return;
 
-        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
+        Vector2 mouse = GetViewport().GetMousePosition();
         Building? picked = null;
         float bestScore = 1f;
 
         foreach (Building building in ValidDestinationBuildings(_draft.Source))
         {
-            float radius = BuildingView.HalfFor(building) * 1.05f;
-            float score = _mapView.HexToWorld(building.Position).DistanceTo(mouseWorld) / radius;
+            float radius = BuildingView.PickRadius(building);
+            float score = BuildingView.BadgeScreen(_projection, building).DistanceTo(mouse) / radius;
             if (score <= 1f && score < bestScore)
             {
                 bestScore = score;
@@ -2999,14 +2942,14 @@ public sealed partial class GameRoot : Node2D
 
     private void BeginDraftWaypointDrag()
     {
-        if (_draft is null || _mapView is null || _sim is null) return;
+        if (_draft is null || _projection is null || _sim is null) return;
 
-        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
+        Vector2 mouse = GetViewport().GetMousePosition();
         int grab = -1;
         float best = 22f;
         for (int i = 0; i < _draft.Waypoints.Count; i++)
         {
-            float distance = _mapView.HexToWorld(_draft.Waypoints[i]).DistanceTo(mouseWorld);
+            float distance = _projection.HexToScreen(_draft.Waypoints[i], 0.12f).DistanceTo(mouse);
             if (distance < best)
             {
                 best = distance;
@@ -3014,7 +2957,7 @@ public sealed partial class GameRoot : Node2D
             }
         }
 
-        Hex hex = _mapView.WorldToHex(mouseWorld);
+        Hex hex = _projection.ScreenToHex(mouse);
         if (grab < 0)
         {
             if (!_sim.Map.Contains(hex)) return;
@@ -3031,9 +2974,9 @@ public sealed partial class GameRoot : Node2D
 
     private void UpdateWaypointDrag()
     {
-        if (_draft is not { DraggingWaypoint: true } || _mapView is null || _sim is null) return;
+        if (_draft is not { DraggingWaypoint: true } || _projection is null || _sim is null) return;
 
-        Hex hex = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        Hex hex = _projection.ScreenToHex(GetViewport().GetMousePosition());
         if (!_sim.Map.Contains(hex) || hex == _draft.LastDragHex) return;
 
         _draft.Waypoints[_draft.DragIndex] = hex;
@@ -3190,17 +3133,17 @@ public sealed partial class GameRoot : Node2D
         }
     }
 
-    private HexEdge? NearestRoadEdge(Vector2 mouseWorld, float maxDistance = -1f)
+    private HexEdge? NearestRoadEdge(Vector2 mouse, float maxDistance = -1f)
     {
-        if (_sim is null || _mapView is null) return null;
+        if (_sim is null || _projection is null) return null;
 
         HexEdge? best = null;
-        float bestDistance = maxDistance > 0f ? maxDistance : HexMapView.HexRadius * 0.95f;
+        float bestDistance = maxDistance > 0f ? maxDistance : _projection.ScreenHexRadius * 0.95f;
         foreach (HexEdge edge in AllActiveRoadEdges())
         {
-            Vector2 a = _mapView.HexToWorld(edge.A);
-            Vector2 b = _mapView.HexToWorld(edge.B);
-            float distance = DistanceToSegment(mouseWorld, a, b);
+            Vector2 a = _projection.HexToScreen(edge.A, 0.10f);
+            Vector2 b = _projection.HexToScreen(edge.B, 0.10f);
+            float distance = DistanceToSegment(mouse, a, b);
             if (distance < bestDistance)
             {
                 bestDistance = distance;
@@ -3212,7 +3155,7 @@ public sealed partial class GameRoot : Node2D
 
     private void UpdateGuardPreview()
     {
-        if (_hud is null || _sim is null || _mapView is null || !_guardMode) return;
+        if (_hud is null || _sim is null || _projection is null || !_guardMode) return;
 
         if (IsPointerOverHud())
         {
@@ -3222,7 +3165,7 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        _guardHoverEdge = NearestRoadEdge(_mapView.GetGlobalMousePosition());
+        _guardHoverEdge = NearestRoadEdge(GetViewport().GetMousePosition());
         _roadView?.SetGuardHighlight(_guardHoverEdge);
 
         string body = _guardHoverEdge is not null
@@ -3235,9 +3178,9 @@ public sealed partial class GameRoot : Node2D
 
     private void TryPickGuardEdge()
     {
-        if (_sim is null || _mapView is null || _selectedIds.Count == 0) return;
+        if (_sim is null || _projection is null || _selectedIds.Count == 0) return;
 
-        HexEdge? edge = NearestRoadEdge(_mapView.GetGlobalMousePosition());
+        HexEdge? edge = NearestRoadEdge(GetViewport().GetMousePosition());
         if (edge is null)
         {
             ShowNotice("Move over a road segment and click to guard it.", NoticeColor, 1.8);

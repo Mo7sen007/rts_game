@@ -6,23 +6,20 @@ using System.Linq;
 namespace BreadAndPowder.Game;
 
 /// <summary>
-/// Draws extractors (circles with a resource icon and a "needs route" badge
-/// until an outgoing shipment exists), shipment wagons, drop wagons, loot
-/// crates, drop markers and drop-wagon routes. No wagon or crate uses a letter.
+/// Screen-space overlay for extractor buffer bars and "needs route" badges,
+/// loot crates, inbound drop markers and the drop-target ghost. Extractors,
+/// wagons and drop wagons themselves are 3D models drawn by WorldView3D.
 /// </summary>
 public sealed partial class LogisticsView : Node2D
 {
-    private const float ExtractorRadius = 18f;
-    private static readonly Vector2 ParkedCartOffset = new(15f, 13f);
-
     private Simulation? _sim;
-    private HexMapView? _mapView;
+    private MapProjection? _projection;
     private DropPreview? _dropGhost;
 
-    public void Initialize(Simulation sim, HexMapView mapView)
+    public void Initialize(Simulation sim, MapProjection projection)
     {
         _sim = sim;
-        _mapView = mapView;
+        _projection = projection;
         QueueRedraw();
     }
 
@@ -39,39 +36,16 @@ public sealed partial class LogisticsView : Node2D
 
     public override void _Draw()
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
 
-        DrawDropRoutes();
         foreach (LootCrate crate in _sim.LootCrates)
             DrawLoot(crate);
         DrawDropTargetMarkers();
         foreach (Extractor extractor in _sim.Extractors)
-            DrawExtractor(extractor);
-        foreach (ShipmentWagon wagon in _sim.EnumerateWagons().OrderBy(w => w.Id))
-            DrawShipmentWagon(wagon);
-        foreach (DropWagon wagon in _sim.DropWagons)
-            DrawDropWagon(wagon);
+            DrawExtractorOverlay(extractor);
 
         if (_dropGhost is not null)
             DrawDropGhost(_dropGhost);
-    }
-
-    private void DrawDropRoutes()
-    {
-        if (_sim is null || _mapView is null) return;
-
-        foreach (DropWagon wagon in _sim.DropWagons)
-        {
-            if (!wagon.IsMoving) continue;
-
-            var points = new List<Vector2> { VisualWorldPosition(wagon) };
-            foreach (Hex step in wagon.Path)
-                points.Add(_mapView.HexToWorld(step));
-            if (points.Count < 2) continue;
-
-            var color = new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.30f);
-            DrawPolyline(points.ToArray(), color, 2.4f, true);
-        }
     }
 
     private bool ExtractorNeedsRoute(Extractor extractor)
@@ -81,39 +55,31 @@ public sealed partial class LogisticsView : Node2D
             s.Source.IsExtractor && s.Source.ExtractorId == extractor.Id);
     }
 
-    private void DrawExtractor(Extractor extractor)
+    private void DrawExtractorOverlay(Extractor extractor)
     {
-        if (_mapView is null) return;
+        if (_projection is null) return;
 
-        Vector2 center = _mapView.HexToWorld(extractor.Position);
-        Color team = TokenArt.Team(extractor.Owner);
-
-        DrawCircle(center + new Vector2(1.5f, 3f), ExtractorRadius * 0.96f, TokenArt.InkShadow);
-        DrawCircle(center, ExtractorRadius, TokenArt.Ink);
-        DrawArc(center, ExtractorRadius, 0f, Mathf.Tau, 30, team, 3.6f, true);
-
-        TokenArt.DrawResourceIcon(this, extractor.Def.Resource, center, 8.2f);
+        Vector2 center = _projection.HexToScreen(extractor.Position, 0.12f);
 
         TokenArt.DrawBar(
             this,
-            new Vector2(center.X - 17f, center.Y + 22f),
+            new Vector2(center.X - 17f, center.Y + 26f),
             34f,
             5f,
             (float)extractor.Buffer / extractor.Def.BufferCapacity,
             TokenArt.ResourceColor(extractor.Def.Resource));
 
         if (ExtractorNeedsRoute(extractor))
-            DrawNeedsRouteBadge(center, ExtractorRadius, ThemeDB.FallbackFont);
+            DrawNeedsRouteBadge(new Vector2(center.X, center.Y - 28f), ThemeDB.FallbackFont);
     }
 
-    private void DrawNeedsRouteBadge(Vector2 center, float radius, Font font)
+    private void DrawNeedsRouteBadge(Vector2 badge, Font font)
     {
         const string text = "needs route";
         const int fontSize = 11;
         Vector2 size = font.GetStringSize(text, HorizontalAlignment.Left, -1, fontSize);
         float width = size.X + 12f;
         const float height = 17f;
-        Vector2 badge = new(center.X, center.Y - radius - 15f);
         var rect = new Rect2(badge.X - width * 0.5f, badge.Y - height * 0.5f, width, height);
         Vector2[] path = TokenArt.RoundedRectPath(rect, 5f);
         var fill = new Vector2[path.Length - 1];
@@ -121,97 +87,18 @@ public sealed partial class LogisticsView : Node2D
         DrawColoredPolygon(fill, new Color(0.10f, 0.08f, 0.05f, 0.93f));
         DrawPolyline(path, TokenArt.Warning, 1.6f, true);
         TokenArt.DrawCenteredText(this, font, text, badge, fontSize, Color.FromHtml("ffd9a0"));
-        DrawLine(badge + new Vector2(0f, height * 0.5f), center + new Vector2(0f, -radius - 2f),
+        DrawLine(badge + new Vector2(0f, height * 0.5f), badge + new Vector2(0f, height * 0.5f + 7f),
             new Color(TokenArt.Warning.R, TokenArt.Warning.G, TokenArt.Warning.B, 0.8f), 1.5f, true);
-    }
-
-    private void DrawShipmentWagon(ShipmentWagon wagon)
-    {
-        if (_sim is null) return;
-
-        Vector2 center = VisualWorldPosition(wagon);
-        bool parked = !wagon.IsMoving;
-        float scale = parked ? 0.84f : 0.92f;
-        WagonGroup(wagon, out int index, out int count);
-        if (count > 1)
-        {
-            center += TokenArt.SharedHexOffset(index, count, _sim.Balance.View.SharedHexSpread * 0.75f);
-            scale = 0.80f;
-        }
-        else if (parked)
-        {
-            center += ParkedCartOffset;
-        }
-
-        Color team = TokenArt.Team(wagon.Owner);
-        DrawCircle(center + new Vector2(1f, 4f), 13f * scale, TokenArt.InkShadow);
-        bool food = wagon.CargoType == ResourceType.Food;
-        TokenArt.DrawCart(this, center, scale, team, food, !food);
-
-        TokenArt.DrawBar(
-            this,
-            new Vector2(center.X - 15f, center.Y + 18f),
-            30f, 4f,
-            (float)wagon.Cargo / Mathf.Max(1, wagon.Capacity),
-            TokenArt.ResourceColor(wagon.CargoType));
-
-        if (wagon.State is ShipmentWagonState.Loading or ShipmentWagonState.Unloading &&
-            wagon.TimerTotalTicks > 0)
-        {
-            float fraction = 1f - Mathf.Clamp((float)wagon.TimerTicks / wagon.TimerTotalTicks, 0f, 1f);
-            TokenArt.DrawBar(
-                this,
-                new Vector2(center.X - 15f, center.Y + 23.5f),
-                30f, 3f, fraction, TokenArt.Gold);
-        }
-    }
-
-    private void WagonGroup(ShipmentWagon wagon, out int index, out int count)
-    {
-        index = 0;
-        count = 0;
-        if (_sim is null) return;
-
-        foreach (ShipmentWagon other in _sim.EnumerateWagons())
-        {
-            if (other.Position != wagon.Position) continue;
-            if (other.Id < wagon.Id) index++;
-            count++;
-        }
-    }
-
-    private void DrawDropWagon(DropWagon wagon)
-    {
-        Vector2 center = VisualWorldPosition(wagon);
-        bool parked = !wagon.IsMoving;
-        float scale = parked ? 0.84f : 0.92f;
-        if (parked) center += ParkedCartOffset;
-
-        Color team = TokenArt.Team(wagon.Owner);
-        DrawCircle(center + new Vector2(1f, 4f), 13f * scale, TokenArt.InkShadow);
-        TokenArt.DrawCart(this, center, scale, team, food: true, timber: true);
-
-        TokenArt.DrawBar(
-            this,
-            new Vector2(center.X - 15f, center.Y + 18f),
-            30f, 3.4f,
-            Mathf.Clamp(wagon.FoodCargo / 40f, 0f, 1f),
-            TokenArt.FoodColor);
-        TokenArt.DrawBar(
-            this,
-            new Vector2(center.X - 15f, center.Y + 23f),
-            30f, 3.4f,
-            Mathf.Clamp(wagon.TimberCargo / 30f, 0f, 1f),
-            TokenArt.TimberColor);
     }
 
     private void DrawLoot(LootCrate crate)
     {
-        if (_mapView is null) return;
+        if (_projection is null) return;
 
-        Vector2 center = _mapView.HexToWorld(crate.Position);
+        Vector2 center = _projection.HexToScreen(crate.Position, 0.10f);
         const float half = 11.5f;
-        DrawRoundedSquareShadow(center, half);
+        TokenArt.DrawRoundedSquare(this, center + new Vector2(1.5f, 2.5f), half, 3.5f,
+            TokenArt.InkShadow, new Color(0, 0, 0, 0), 0f);
         TokenArt.DrawRoundedSquare(this, center, half, 3.5f,
             Color.FromHtml("5d4426"), Color.FromHtml("dcb56c"), 2.4f);
 
@@ -237,15 +124,15 @@ public sealed partial class LogisticsView : Node2D
 
     private void DrawDropTargetMarkers()
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
 
         foreach (DropWagon wagon in _sim.DropWagons)
         {
             // Only an in-flight drop draws a target here; a delivered drop point is a
-            // building token (with its own wait bar) drawn by BuildingView.
+            // building marker (with its own wait bar) drawn by BuildingView.
             if (wagon.Phase != DropWagonPhase.Outbound) continue;
 
-            Vector2 center = _mapView.HexToWorld(wagon.Target);
+            Vector2 center = _projection.HexToScreen(wagon.Target, 0.10f);
             TokenArt.DrawDashedRoundedSquare(this, center, 17f, 6f, TokenArt.Gold, 2.6f);
             TokenArt.DrawSupplyCrate(this, center - new Vector2(0f, 2f), 8f, TokenArt.Gold, incoming: true);
         }
@@ -253,12 +140,12 @@ public sealed partial class LogisticsView : Node2D
 
     private void DrawDropGhost(DropPreview preview)
     {
-        if (_mapView is null || _sim is null) return;
+        if (_projection is null || _sim is null) return;
 
         Color color = preview.Legal ? TokenArt.Gold : TokenArt.Danger;
-        var tint = new Color(color.R, color.G, color.B, 0.14f);
-        Vector2 target = _mapView.HexToWorld(preview.Target);
-        DrawColoredPolygon(HexMapView.HexPolygon(target, 1f), tint);
+        Vector2 target = _projection.HexToScreen(preview.Target, 0.10f);
+        DrawColoredPolygon(_projection.HexPolygonScreen(preview.Target, 0.06f, 0.02f),
+            new Color(color.R, color.G, color.B, 0.16f));
         TokenArt.DrawDashedRoundedSquare(this, target, 17f, 6f, color, 2.6f);
         TokenArt.DrawSupplyCrate(this, target - new Vector2(0f, 2f), 8f, color, incoming: true);
 
@@ -266,44 +153,15 @@ public sealed partial class LogisticsView : Node2D
         {
             var points = new List<Vector2>
             {
-                _mapView.HexToWorld(preview.Source.Position),
+                _projection.HexToScreen(preview.Source.Position, 0.12f),
             };
             foreach (Hex step in preview.Path.Path)
-                points.Add(_mapView.HexToWorld(step));
+                points.Add(_projection.HexToScreen(step, 0.12f));
             if (points.Count >= 2)
             {
                 var route = new Color(color.R, color.G, color.B, 0.55f);
                 DrawPolyline(points.ToArray(), route, 3f, true);
             }
         }
-    }
-
-    private Vector2 VisualWorldPosition(ShipmentWagon wagon)
-    {
-        if (_mapView is null) return Vector2.Zero;
-
-        Vector2 from = _mapView.HexToWorld(wagon.Position);
-        if (!wagon.IsMoving || wagon.CurrentStepCost <= 0) return from;
-
-        float t = Mathf.Clamp((float)wagon.StepProgress / wagon.CurrentStepCost, 0f, 1f);
-        return from.Lerp(_mapView.HexToWorld(wagon.Path[0]), t);
-    }
-
-    private Vector2 VisualWorldPosition(DropWagon wagon)
-    {
-        if (_mapView is null) return Vector2.Zero;
-
-        Vector2 from = _mapView.HexToWorld(wagon.Position);
-        if (!wagon.IsMoving || wagon.CurrentStepCost <= 0) return from;
-
-        float t = Mathf.Clamp((float)wagon.StepProgress / wagon.CurrentStepCost, 0f, 1f);
-        return from.Lerp(_mapView.HexToWorld(wagon.Path[0]), t);
-    }
-
-    private void DrawRoundedSquareShadow(Vector2 center, float half)
-    {
-        TokenArt.DrawRoundedSquare(
-            this, center + new Vector2(1.5f, 2.5f), half, 3.5f,
-            TokenArt.InkShadow, new Color(0, 0, 0, 0), 0f);
     }
 }

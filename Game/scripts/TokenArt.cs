@@ -29,9 +29,25 @@ public static class TokenArt
     public static readonly Color Warning = Color.FromHtml("f0a04b");
     public static readonly Color Danger = Color.FromHtml("ee5f52");
 
+    private static readonly Dictionary<char, Color> TerrainColors = new()
+    {
+        ['G'] = Color.FromHtml("6d8a4d"),
+        ['F'] = Color.FromHtml("3f5d39"),
+        ['H'] = Color.FromHtml("93805a"),
+        ['M'] = Color.FromHtml("79756f"),
+        ['S'] = Color.FromHtml("55604a"),
+        ['~'] = Color.FromHtml("2c4a60"),
+    };
+
+    /// <summary>Colour used for terrain names in tooltips, matching the old 2D map palette.</summary>
+    public static Color TerrainColor(TerrainDef terrain) =>
+        TerrainColors.TryGetValue(terrain.Code, out Color color)
+            ? color
+            : new Color(0.8f, 0.2f, 0.8f);
+
     /// <summary>
-    /// Edge i of HexMapView.HexPolygon (corner i to corner i+1) faces this
-    /// axial neighbour. Corners start top-right and run clockwise.
+    /// Edge i of <see cref="MapProjection.HexPolygonScreen"/> (corner i to corner
+    /// i+1) faces this axial neighbour. Corners start top-right and run clockwise.
     /// </summary>
     public static readonly Hex[] EdgeNeighborDirections =
     {

@@ -5,7 +5,7 @@ using System.Collections.Generic;
 namespace BreadAndPowder.Game;
 
 /// <summary>
-/// Draws supply coverage per team:
+/// Draws supply coverage per team in screen space, projected onto the 3D tiles:
 /// - solid team tint for hexes effectively covered by a linked building,
 /// - hatched team tint for hexes effectively covered only by unlinked buildings
 ///   (running on local stock),
@@ -23,17 +23,17 @@ public sealed partial class SupplyView : Node2D
     private static readonly Color LostFill = new(1f, 1f, 1f, 0.035f);
 
     private Simulation? _sim;
-    private HexMapView? _mapView;
+    private MapProjection? _projection;
     private long _revision = -1;
     private BuildPreview? _ghost;
     private bool _showFields = true;
 
     public bool ShowFields => _showFields;
 
-    public void Initialize(Simulation sim, HexMapView mapView)
+    public void Initialize(Simulation sim, MapProjection projection)
     {
         _sim = sim;
-        _mapView = mapView;
+        _projection = projection;
         _revision = sim.Supply.Revision;
         QueueRedraw();
     }
@@ -64,7 +64,7 @@ public sealed partial class SupplyView : Node2D
 
     public override void _Draw()
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
 
         if (_showFields)
         {
@@ -78,7 +78,7 @@ public sealed partial class SupplyView : Node2D
 
     private void DrawTeamFields(Faction faction)
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
 
         IReadOnlyDictionary<Hex, SupplyCellState> overlay = _sim.Supply.OverlayFor(faction);
         if (overlay.Count == 0) return;
@@ -94,20 +94,18 @@ public sealed partial class SupplyView : Node2D
 
         foreach ((Hex hex, SupplyCellState state) in overlay)
         {
-            Vector2 center = _mapView.HexToWorld(hex);
-            Vector2[] polygon = HexMapView.HexPolygon(center, -0.75f);
             switch (state)
             {
                 case SupplyCellState.Linked:
-                    DrawColoredPolygon(polygon, linkedFill);
+                    DrawColoredPolygon(_projection.HexPolygonScreen(hex, 0.05f, -0.02f), linkedFill);
                     break;
                 case SupplyCellState.Unlinked:
-                    DrawColoredPolygon(polygon, unlinkedFill);
-                    DrawHatch(center, HatchColor);
+                    DrawColoredPolygon(_projection.HexPolygonScreen(hex, 0.05f, -0.02f), unlinkedFill);
+                    DrawHatch(_projection.HexPolygonScreen(hex, 0.06f, 0.10f), HatchColor);
                     break;
                 case SupplyCellState.Lost:
-                    DrawColoredPolygon(polygon, lostFill);
-                    DrawCross(center, cross);
+                    DrawColoredPolygon(_projection.HexPolygonScreen(hex, 0.05f, -0.02f), lostFill);
+                    DrawCross(hex, cross);
                     break;
             }
         }
@@ -115,8 +113,7 @@ public sealed partial class SupplyView : Node2D
         // Soft outer boundary around the full potential coverage (effective + lost).
         foreach ((Hex hex, SupplyCellState _) in overlay)
         {
-            Vector2 center = _mapView.HexToWorld(hex);
-            Vector2[] corners = HexMapView.HexPolygon(center, 0.5f);
+            Vector2[] corners = _projection.HexPolygonScreen(hex, 0.06f, 0f);
             for (int i = 0; i < 6; i++)
             {
                 Hex neighbor = hex + TokenArt.EdgeNeighborDirections[i];
@@ -130,8 +127,7 @@ public sealed partial class SupplyView : Node2D
         {
             if (state != SupplyCellState.Linked) continue;
 
-            Vector2 center = _mapView.HexToWorld(hex);
-            Vector2[] corners = HexMapView.HexPolygon(center, 0.5f);
+            Vector2[] corners = _projection.HexPolygonScreen(hex, 0.06f, 0f);
             for (int i = 0; i < 6; i++)
             {
                 Hex neighbor = hex + TokenArt.EdgeNeighborDirections[i];
@@ -144,16 +140,16 @@ public sealed partial class SupplyView : Node2D
         }
     }
 
-    private void DrawCross(Vector2 center, Color color)
+    private void DrawCross(Hex hex, Color color)
     {
-        Vector2[] corners = HexMapView.HexPolygon(center, 6f);
+        Vector2[] corners = _projection!.HexPolygonScreen(hex, 0.06f, 0.11f);
         DrawLine(corners[0], corners[3], color, 2.4f, true);
         DrawLine(corners[1], corners[4], color, 2.4f, true);
     }
 
     private void DrawGhostField(BuildPreview preview)
     {
-        if (_mapView is null) return;
+        if (_projection is null) return;
 
         Color team = TokenArt.Team(preview.Owner);
         Color fill;
@@ -190,17 +186,15 @@ public sealed partial class SupplyView : Node2D
 
         foreach (Hex hex in field)
         {
-            Vector2 center = _mapView.HexToWorld(hex);
-            DrawColoredPolygon(HexMapView.HexPolygon(center, -0.75f), fill);
-            if (hatch) DrawHatch(center, hatchTint);
+            DrawColoredPolygon(_projection.HexPolygonScreen(hex, 0.05f, -0.02f), fill);
+            if (hatch) DrawHatch(_projection.HexPolygonScreen(hex, 0.06f, 0.10f), hatchTint);
         }
 
         if (!outline) return;
 
         foreach (Hex hex in field)
         {
-            Vector2 center = _mapView.HexToWorld(hex);
-            Vector2[] corners = HexMapView.HexPolygon(center, 0.5f);
+            Vector2[] corners = _projection.HexPolygonScreen(hex, 0.06f, 0f);
             for (int i = 0; i < 6; i++)
             {
                 Hex neighbor = hex + TokenArt.EdgeNeighborDirections[i];
@@ -210,23 +204,30 @@ public sealed partial class SupplyView : Node2D
         }
     }
 
-    private void DrawHatch(Vector2 center, Color color)
+    private void DrawHatch(Vector2[] polygon, Color color)
     {
-        Vector2[] polygon = HexMapView.HexPolygon(center, 3.5f);
-        float radius = HexMapView.HexRadius;
-
-        for (int i = -2; i <= 2; i++)
+        float minX = float.MaxValue, maxX = float.MinValue;
+        float minY = float.MaxValue, maxY = float.MinValue;
+        foreach (Vector2 point in polygon)
         {
-            float offset = i * radius * 0.50f;
-            Vector2 start = center + new Vector2(-radius * 1.1f + offset, -radius * 1.1f);
-            Vector2 end = center + new Vector2(radius * 1.1f + offset, radius * 1.1f);
-            Godot.Collections.Array<Vector2[]> segments = Geometry2D.IntersectPolylineWithPolygon(
-                new[] { start, end },
-                polygon);
+            minX = Mathf.Min(minX, point.X);
+            maxX = Mathf.Max(maxX, point.X);
+            minY = Mathf.Min(minY, point.Y);
+            maxY = Mathf.Max(maxY, point.Y);
+        }
+
+        float height = maxY - minY;
+        if (height < 1f) return;
+        const float spacing = 7f;
+        for (float x = minX - height; x < maxX + spacing; x += spacing)
+        {
+            var line = new[] { new Vector2(x, minY), new Vector2(x + height, maxY) };
+            Godot.Collections.Array<Vector2[]> segments =
+                Geometry2D.IntersectPolylineWithPolygon(line, polygon);
             foreach (Vector2[] segment in segments)
             {
                 if (segment.Length >= 2)
-                    DrawLine(segment[0], segment[^1], color, 1.7f, true);
+                    DrawLine(segment[0], segment[^1], color, 1.5f, true);
             }
         }
     }

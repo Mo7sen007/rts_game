@@ -6,26 +6,25 @@ using System.Linq;
 namespace BreadAndPowder.Game;
 
 /// <summary>
-/// Draws player- and enemy-built road segments: active roads with their owner
-/// colour, segments under construction or repair with progress, destroyed
-/// segments, sabotage progress bars, the road drag preview and the Guard road
-/// segment highlight.
+/// Screen-space road overlay: dashed under-construction and destroyed segments,
+/// sabotage progress bars, guard marks, the road drag preview and the Guard road
+/// highlight. Active road ribbons themselves are 3D meshes drawn by WorldView3D.
 /// </summary>
 public sealed partial class RoadView : Node2D
 {
-    private static readonly Color RoadFill = Color.FromHtml("d9bd82");
+    private const float RoadLift = 0.10f;
     private static readonly Color VoidFill = new(0.03f, 0.035f, 0.04f, 0.92f);
 
     private Simulation? _sim;
-    private HexMapView? _mapView;
+    private MapProjection? _projection;
     private RoadPreview? _preview;
     private HexEdge? _guardEdge;
     private HashSet<HexEdge> _focusedEdges = new();
 
-    public void Initialize(Simulation sim, HexMapView mapView)
+    public void Initialize(Simulation sim, MapProjection projection)
     {
         _sim = sim;
-        _mapView = mapView;
+        _projection = projection;
         QueueRedraw();
     }
 
@@ -36,9 +35,8 @@ public sealed partial class RoadView : Node2D
     }
 
     /// <summary>
-    /// Road edges related to the current focus: committed roads of selected,
-    /// hovered or draft-edited shipments, plus hovered and guard-target edges.
-    /// Everything else fades.
+    /// Road edges related to the current focus, used to tone down non-focused
+    /// construction and destruction marks. Active ribbons fade in WorldView3D.
     /// </summary>
     public void SetFocus(HashSet<HexEdge> focusedEdges)
     {
@@ -59,7 +57,7 @@ public sealed partial class RoadView : Node2D
 
     public override void _Draw()
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
 
         foreach (RoadSegment segment in _sim.Roads.Segments.Values
                      .OrderBy(s => s.Edge.A)
@@ -73,42 +71,23 @@ public sealed partial class RoadView : Node2D
             DrawGuardHighlight(edge);
     }
 
+    private Vector2 Screen(Hex hex) => _projection!.HexToScreen(hex, RoadLift);
+
     private static Color WithAlpha(Color color, float alpha) =>
         new(color.R, color.G, color.B, Mathf.Clamp(alpha, 0f, 1f));
 
     private void DrawSegment(RoadSegment segment)
     {
-        if (_mapView is null || _sim is null) return;
+        if (_sim is null || _projection is null) return;
 
-        Vector2 a = _mapView.HexToWorld(segment.Edge.A);
-        Vector2 b = _mapView.HexToWorld(segment.Edge.B);
+        Vector2 a = Screen(segment.Edge.A);
+        Vector2 b = Screen(segment.Edge.B);
         Color owner = TokenArt.Team(segment.Owner);
-        ViewRules view = _sim.Balance.View;
-
         bool focused = _focusedEdges.Contains(segment.Edge);
-        float alphaMul = (focused ? view.FocusedRoadAlphaPermille : view.UnfocusedRoadAlphaPermille) / 1000f;
-        if (!focused && segment.Owner == Faction.Enemy) alphaMul *= 0.8f;
-        float widthMul = (focused ? view.FocusedRoadWidthPermille : view.UnfocusedRoadWidthPermille) / 1000f;
         float eventAlpha = focused ? 1f : 0.8f;
 
         switch (segment.State)
         {
-            case RoadSegmentState.Active:
-            {
-                float darkAlpha = focused ? 0.9f : 0.5f;
-                float ownerAlpha = focused ? 1f : alphaMul;
-                float fillAlpha = focused ? 1f : Mathf.Min(1f, alphaMul + 0.22f);
-                DrawRoadLine(a, b, new Color(0.045f, 0.045f, 0.05f, darkAlpha), 11f * widthMul, 5.5f * widthMul);
-                DrawRoadLine(a, b, WithAlpha(owner, ownerAlpha), 8f * widthMul, 4f * widthMul);
-                DrawRoadLine(a, b, WithAlpha(RoadFill, fillAlpha), 4.4f * widthMul, 2.2f * widthMul);
-                if (segment.IsSabotaged)
-                {
-                    Vector2 mid = (a + b) * 0.5f;
-                    DrawProgressBar(mid, a.DirectionTo(b), (float)segment.SabotageFraction, TokenArt.Danger, 36f, 7f);
-                }
-                break;
-            }
-
             case RoadSegmentState.UnderConstruction:
             {
                 Color dashed = segment.IsCurrentWork
@@ -139,22 +118,23 @@ public sealed partial class RoadView : Node2D
                 DrawLine(mid + perp * 7f - dir * 4f, mid - perp * 7f + dir * 4f, cross, 3f, true);
                 break;
             }
-        }
 
-        if (segment.State == RoadSegmentState.Active && _sim.IsEdgeGuarded(segment.Edge))
-        {
-            Vector2 mid = (a + b) * 0.5f;
-            DrawCircle(mid, 5.5f, TokenArt.Ink);
-            DrawCircle(mid, 3.6f, TokenArt.Gold);
+            case RoadSegmentState.Active:
+            {
+                if (segment.IsSabotaged)
+                {
+                    Vector2 mid = (a + b) * 0.5f;
+                    DrawProgressBar(mid, a.DirectionTo(b), (float)segment.SabotageFraction, TokenArt.Danger, 36f, 7f);
+                }
+                if (_sim.IsEdgeGuarded(segment.Edge))
+                {
+                    Vector2 mid = (a + b) * 0.5f;
+                    DrawCircle(mid, 5.5f, TokenArt.Ink);
+                    DrawCircle(mid, 3.6f, TokenArt.Gold);
+                }
+                break;
+            }
         }
-    }
-
-    private void DrawRoadLine(Vector2 a, Vector2 b, Color color, float width, float capRadius)
-    {
-        DrawLine(a, b, color, width, true);
-        if (capRadius <= 0f) return;
-        DrawCircle(a, capRadius, color);
-        DrawCircle(b, capRadius, color);
     }
 
     private void DrawDashedLine(Vector2 a, Vector2 b, Color color, float width, float phaseOffset)
@@ -191,13 +171,13 @@ public sealed partial class RoadView : Node2D
 
     private void DrawPreview(RoadPreview preview)
     {
-        if (_mapView is null) return;
+        if (_projection is null) return;
 
         bool unaffordable = !preview.Legal && preview.Rejection == RoadRejection.NotEnoughTimber;
         foreach (RoadPlanStep step in preview.Steps)
         {
-            Vector2 a = _mapView.HexToWorld(step.From);
-            Vector2 b = _mapView.HexToWorld(step.To);
+            Vector2 a = Screen(step.From);
+            Vector2 b = Screen(step.To);
             Color color;
             float width;
             switch (step.Kind)
@@ -234,20 +214,31 @@ public sealed partial class RoadView : Node2D
 
         if (preview.Path.Count > 0)
         {
-            Vector2 first = _mapView.HexToWorld(preview.Path[0]);
-            Vector2 last = _mapView.HexToWorld(preview.Path[^1]);
+            Vector2 first = Screen(preview.Path[0]);
+            Vector2 last = Screen(preview.Path[^1]);
             DrawArc(first, 9f, 0f, Mathf.Tau, 20, TokenArt.Paper, 2.5f, true);
             DrawCircle(last, 5.5f, TokenArt.Ink);
             DrawCircle(last, 3.8f, TokenArt.Paper);
         }
     }
 
+    private static void DrawRoadLine(CanvasItem canvas, Vector2 a, Vector2 b, Color color, float width, float capRadius)
+    {
+        canvas.DrawLine(a, b, color, width, true);
+        if (capRadius <= 0f) return;
+        canvas.DrawCircle(a, capRadius, color);
+        canvas.DrawCircle(b, capRadius, color);
+    }
+
+    private void DrawRoadLine(Vector2 a, Vector2 b, Color color, float width, float capRadius) =>
+        DrawRoadLine(this, a, b, color, width, capRadius);
+
     private void DrawGuardHighlight(HexEdge edge)
     {
-        if (_mapView is null) return;
+        if (_projection is null) return;
 
-        Vector2 a = _mapView.HexToWorld(edge.A);
-        Vector2 b = _mapView.HexToWorld(edge.B);
+        Vector2 a = Screen(edge.A);
+        Vector2 b = Screen(edge.B);
         var glow = new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.30f);
         DrawLine(a, b, glow, 20f, true);
         DrawLine(a, b, TokenArt.Ink, 12f, true);

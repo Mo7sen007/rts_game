@@ -1,0 +1,821 @@
+using BreadAndPowder.Sim;
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+
+namespace BreadAndPowder.Game;
+
+/// <summary>
+/// Presentation-only 3D world built from the Kenney Hexagon Kit models:
+/// terrain tiles, buildings, extractors, wagons, road ribbons, lighting and the
+/// angled orthographic camera. It reads simulation state every frame and never
+/// mutates it. 2D overlay views draw markers and HUD elements on top in screen
+/// space using the shared <see cref="MapProjection"/>.
+/// </summary>
+public sealed partial class WorldView3D : Node3D
+{
+    private const string GlbDir = "res://assets/kenney_hexagon-kit/Models/GLB format/";
+
+    private Simulation? _sim;
+    private HexMap? _map;
+    private MapProjection? _projection;
+    private Camera3D? _camera;
+
+    private readonly Dictionary<string, PackedScene> _scenes = new();
+    private readonly Dictionary<string, Mesh> _terrainMeshes = new();
+    private readonly Dictionary<string, MultiMeshInstance3D> _terrainLayers = new();
+    private readonly Dictionary<Color, StandardMaterial3D> _colorMaterials = new();
+    private string _occupancySignature = string.Empty;
+
+    private readonly Dictionary<int, BuildingVisual> _buildings = new();
+    private readonly Dictionary<int, Node3D> _extractors = new();
+    private readonly Dictionary<int, WagonVisual> _wagons = new();
+    private readonly Dictionary<int, WagonVisual> _dropWagons = new();
+    private readonly Dictionary<HexEdge, RoadVisual> _roadVisuals = new();
+    private readonly Dictionary<HexEdge, RoadVisual> _staticRoadVisuals = new();
+    private HashSet<HexEdge> _focusedEdges = new();
+    private string _roadSignature = string.Empty;
+
+    public MapProjection? Projection => _projection;
+
+    private sealed class BuildingVisual
+    {
+        public Node3D Root = null!;
+        public Node3D? ModelHolder;
+        public Node? ModelInstance;
+        public string ModelName = string.Empty;
+        public bool IsDropPoint;
+    }
+
+    private sealed class WagonVisual
+    {
+        public Node3D Root = null!;
+        public Node3D? CargoFood;
+        public Node3D? CargoTimber;
+        public float Heading;
+    }
+
+    private sealed class RoadVisual
+    {
+        public Node3D Root = null!;
+        public readonly List<(StandardMaterial3D Mat, Color Base)> Materials = new();
+        public Faction Owner;
+        public bool IsStatic;
+    }
+
+    public MapProjection Initialize(Simulation sim, Balance balance)
+    {
+        _sim = sim;
+        _map = sim.Map;
+
+        _camera = new Camera3D { Name = "MapCamera" };
+        AddChild(_camera);
+        _camera.MakeCurrent();
+
+        _projection = new MapProjection(
+            _camera, _map, balance.View.CameraFitPaddingPermille / 1000f, 2.5f);
+
+        BuildEnvironment();
+        RebuildTerrain(new HashSet<Hex>());
+        _occupancySignature = string.Empty;
+        BuildStaticRoads();
+        SyncView();
+        _projection.FitToMap();
+        return _projection;
+    }
+
+    public void SetFocusedRoads(HashSet<HexEdge> focusedEdges)
+    {
+        _focusedEdges = focusedEdges;
+    }
+
+    public override void _Process(double delta)
+    {
+        SyncView();
+    }
+
+    // ------------------------------------------------------------ environment
+
+    private void BuildEnvironment()
+    {
+        var environment = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Color,
+            BackgroundColor = Color.FromHtml("0b0f12"),
+            AmbientLightSource = Godot.Environment.AmbientSource.Color,
+            AmbientLightColor = new Color(0.70f, 0.75f, 0.84f),
+            AmbientLightEnergy = 0.45f,
+        };
+        AddChild(new WorldEnvironment { Environment = environment });
+
+        var sun = new DirectionalLight3D
+        {
+            Name = "Sun",
+            RotationDegrees = new Vector3(-56f, -34f, 0f),
+            LightColor = new Color(1f, 0.97f, 0.90f),
+            LightEnergy = 1.0f,
+            ShadowEnabled = true,
+        };
+        AddChild(sun);
+
+        // Dark backing slab under the tiles so nothing shows through the map edge.
+        var backing = new MeshInstance3D
+        {
+            Name = "Backing",
+            Mesh = new PlaneMesh { Size = new Vector2(90f, 90f) },
+            MaterialOverride = ColorMat(Color.FromHtml("12181a")),
+            Position = new Vector3(0f, -0.08f, 0f),
+        };
+        AddChild(backing);
+    }
+
+    private StandardMaterial3D ColorMat(Color color)
+    {
+        if (_colorMaterials.TryGetValue(color, out StandardMaterial3D? material))
+            return material;
+        material = new StandardMaterial3D
+        {
+            AlbedoColor = color,
+            Roughness = 0.95f,
+            Metallic = 0f,
+        };
+        _colorMaterials[color] = material;
+        return material;
+    }
+
+    private static MeshInstance3D AddMesh(
+        Node3D parent,
+        Mesh mesh,
+        Material material,
+        Vector3 position,
+        Vector3? rotationDegrees = null)
+    {
+        var node = new MeshInstance3D
+        {
+            Mesh = mesh,
+            MaterialOverride = material,
+            Position = position,
+        };
+        if (rotationDegrees is { } rotation)
+            node.RotationDegrees = rotation;
+        parent.AddChild(node);
+        return node;
+    }
+
+    // ------------------------------------------------------------ assets
+
+    private PackedScene Scene(string name)
+    {
+        if (_scenes.TryGetValue(name, out PackedScene? scene))
+            return scene;
+        scene = GD.Load<PackedScene>(GlbDir + name + ".glb");
+        if (scene is null)
+            throw new InvalidOperationException($"Could not load model '{name}' from {GlbDir}.");
+        _scenes[name] = scene;
+        return scene;
+    }
+
+    private Mesh TerrainMesh(string name)
+    {
+        if (_terrainMeshes.TryGetValue(name, out Mesh? mesh))
+            return mesh;
+
+        Node node = Scene(name).Instantiate();
+        MeshInstance3D? found = FindMesh(node);
+        if (found is null)
+        {
+            node.Free();
+            throw new InvalidOperationException($"Model '{name}' has no mesh.");
+        }
+        mesh = found.Mesh;
+        node.Free();
+        _terrainMeshes[name] = mesh;
+        return mesh;
+    }
+
+    private static MeshInstance3D? FindMesh(Node node)
+    {
+        if (node is MeshInstance3D mesh) return mesh;
+        foreach (Node child in node.GetChildren())
+        {
+            MeshInstance3D? found = FindMesh(child);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------ terrain
+
+    private static int HexHash(Hex hex) =>
+        unchecked((int)((uint)(hex.Q * 73856093) ^ (uint)(hex.R * 19349663)));
+
+    private static string TerrainModel(char code, Hex hex)
+    {
+        int hash = HexHash(hex) & 0x7fffffff;
+        return code switch
+        {
+            'G' => "grass",
+            'F' => "grass-forest",
+            'H' => "grass-hill",
+            'M' => "stone-mountain",
+            'S' => hash % 5 == 0 ? "sand-rocks" : "sand",
+            '~' => hash % 8 == 0 ? "water-rocks" : "water",
+            _ => "grass",
+        };
+    }
+
+    private static float TerrainYaw(char code, Hex hex)
+    {
+        int hash = (HexHash(hex) >> 3) & 0x7fffffff;
+        return code switch
+        {
+            'F' => (hash % 6) * 60f,
+            'M' => (hash % 6) * 60f,
+            'S' => (hash % 6) * 60f,
+            '~' => (hash % 6) * 60f,
+            _ => 0f,
+        };
+    }
+
+    private static string ClearPropsModel(string model) => model switch
+    {
+        "grass-forest" => "grass",
+        "sand-rocks" => "sand",
+        "water-rocks" => "water",
+        "stone-rocks" => "stone",
+        _ => model,
+    };
+
+    private void RebuildTerrain(HashSet<Hex> occupied)
+    {
+        if (_map is null || _projection is null) return;
+
+        foreach (MultiMeshInstance3D layer in _terrainLayers.Values)
+        {
+            RemoveChild(layer);
+            layer.QueueFree();
+        }
+        _terrainLayers.Clear();
+
+        var buckets = new Dictionary<string, List<(Hex Hex, float Yaw)>>();
+        foreach (HexMapTile tile in _map.Tiles)
+        {
+            bool covered = occupied.Contains(tile.Coord);
+            string model = TerrainModel(tile.Terrain.Code, tile.Coord);
+            float yaw = TerrainYaw(tile.Terrain.Code, tile.Coord);
+            if (covered)
+            {
+                // Buildings and extractors sit on the tile: hide props (trees,
+                // rocks) that would poke through the model, but keep the ground.
+                model = ClearPropsModel(model);
+                yaw = 0f;
+            }
+            if (!buckets.TryGetValue(model, out List<(Hex, float)>? list))
+                buckets[model] = list = new List<(Hex, float)>();
+            list.Add((tile.Coord, yaw));
+        }
+
+        foreach ((string model, List<(Hex Hex, float Yaw)> list) in buckets)
+        {
+            var multiMesh = new MultiMesh
+            {
+                TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                Mesh = TerrainMesh(model),
+                InstanceCount = list.Count,
+            };
+            for (int i = 0; i < list.Count; i++)
+            {
+                Vector2 xz = MapProjection.HexXZ(list[i].Hex);
+                Basis basis = list[i].Yaw == 0f
+                    ? Basis.Identity
+                    : new Basis(Vector3.Up, Mathf.DegToRad(list[i].Yaw));
+                multiMesh.SetInstanceTransform(i, new Transform3D(basis, new Vector3(xz.X, 0f, xz.Y)));
+            }
+            var layer = new MultiMeshInstance3D
+            {
+                Name = "Terrain_" + model,
+                Multimesh = multiMesh,
+            };
+            AddChild(layer);
+            _terrainLayers[model] = layer;
+        }
+    }
+
+    // ------------------------------------------------------------ frame sync
+
+    private void SyncView()
+    {
+        if (_sim is null || _projection is null || _map is null) return;
+
+        var occupied = new HashSet<Hex>();
+        foreach (Building building in _sim.Buildings)
+            occupied.Add(building.Position);
+        foreach (Extractor extractor in _sim.Extractors)
+            occupied.Add(extractor.Position);
+
+        string signature = OccupancySignature(occupied);
+        if (signature != _occupancySignature)
+        {
+            _occupancySignature = signature;
+            RebuildTerrain(occupied);
+        }
+
+        SyncBuildings();
+        SyncExtractors();
+        SyncWagons();
+        SyncRoads();
+    }
+
+    private static string OccupancySignature(HashSet<Hex> occupied)
+    {
+        var builder = new StringBuilder();
+        foreach (Hex hex in occupied.OrderBy(h => h.Q).ThenBy(h => h.R))
+            builder.Append(hex.Q).Append(',').Append(hex.R).Append(';');
+        return builder.ToString();
+    }
+
+    // ------------------------------------------------------------ buildings
+
+    private void SyncBuildings()
+    {
+        if (_sim is null || _projection is null) return;
+
+        var alive = new HashSet<int>();
+        foreach (Building building in _sim.Buildings)
+        {
+            alive.Add(building.Id);
+            bool isDropPoint = building.Def.Key == "drop_point";
+            if (!_buildings.TryGetValue(building.Id, out BuildingVisual? visual) ||
+                visual.IsDropPoint != isDropPoint)
+            {
+                if (visual is not null)
+                {
+                    RemoveChild(visual.Root);
+                    visual.Root.QueueFree();
+                }
+                visual = CreateBuildingVisual(building);
+                _buildings[building.Id] = visual;
+            }
+            UpdateBuildingVisual(visual, building);
+        }
+
+        foreach (int id in _buildings.Keys.Where(id => !alive.Contains(id)).ToList())
+        {
+            RemoveChild(_buildings[id].Root);
+            _buildings[id].Root.QueueFree();
+            _buildings.Remove(id);
+        }
+    }
+
+    private BuildingVisual CreateBuildingVisual(Building building)
+    {
+        Vector2 xz = MapProjection.HexXZ(building.Position);
+        var root = new Node3D { Name = $"Building_{building.Id}" };
+        AddChild(root);
+        var visual = new BuildingVisual
+        {
+            Root = root,
+            IsDropPoint = building.Def.Key == "drop_point",
+        };
+
+        if (visual.IsDropPoint)
+        {
+            root.Position = new Vector3(xz.X, _projection!.GroundHeight(building.Position), xz.Y);
+            AddMesh(root,
+                new CylinderMesh { TopRadius = 0.34f, BottomRadius = 0.36f, Height = 0.03f, RadialSegments = 24 },
+                ColorMat(TokenArt.Gold), new Vector3(0f, 0.015f, 0f));
+            AddMesh(root,
+                new BoxMesh { Size = new Vector3(0.34f, 0.26f, 0.34f) },
+                ColorMat(Color.FromHtml("8a6335")), new Vector3(0f, 0.17f, 0f));
+            AddMesh(root,
+                new BoxMesh { Size = new Vector3(0.37f, 0.06f, 0.10f) },
+                ColorMat(TokenArt.Gold), new Vector3(0f, 0.31f, 0f));
+            AddMesh(root,
+                new BoxMesh { Size = new Vector3(0.10f, 0.06f, 0.37f) },
+                ColorMat(TokenArt.Gold), new Vector3(0f, 0.31f, 0f));
+            return visual;
+        }
+
+        root.Position = new Vector3(xz.X, _projection!.GroundHeight(building.Position), xz.Y);
+        // Owner halo: a translucent team-coloured disc under the model.
+        AddMesh(root,
+            new CylinderMesh { TopRadius = 0.54f, BottomRadius = 0.56f, Height = 0.02f, RadialSegments = 24 },
+            HaloMat(building.Owner), new Vector3(0f, 0.012f, 0f));
+        visual.ModelHolder = new Node3D { Name = "Model" };
+        root.AddChild(visual.ModelHolder);
+        return visual;
+    }
+
+    private StandardMaterial3D HaloMat(Faction owner)
+    {
+        var material = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(
+                TokenArt.Team(owner).R,
+                TokenArt.Team(owner).G,
+                TokenArt.Team(owner).B,
+                0.55f),
+            Roughness = 0.95f,
+            Metallic = 0f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
+        return material;
+    }
+
+    private void UpdateBuildingVisual(BuildingVisual visual, Building building)
+    {
+        if (visual.IsDropPoint || visual.ModelHolder is null) return;
+
+        string modelName = building.Def.Key switch
+        {
+            "town" => "building-village",
+            "warehouse" => "building-market",
+            "depot" => "building-house",
+            "camp" => "building-cabin",
+            _ => "building-house",
+        };
+
+        if (visual.ModelName != modelName)
+        {
+            if (visual.ModelInstance is not null)
+            {
+                visual.ModelHolder.RemoveChild(visual.ModelInstance);
+                visual.ModelInstance.QueueFree();
+            }
+            Node instance = Scene(modelName).Instantiate();
+            visual.ModelHolder.AddChild(instance);
+            visual.ModelName = modelName;
+            visual.ModelInstance = instance;
+        }
+
+        if (visual.ModelInstance is Node3D model)
+        {
+            float progress = building.IsComplete
+                ? 1f
+                : building.Def.BuildTicks <= 0
+                    ? 1f
+                    : Mathf.Clamp(1f - (float)building.ConstructionRemainingTicks / building.Def.BuildTicks, 0.25f, 1f);
+            float scale = 0.55f + 0.45f * progress;
+            model.Scale = new Vector3(scale, scale * 0.8f + 0.2f * progress, scale);
+        }
+    }
+
+    // ------------------------------------------------------------ extractors
+
+    private void SyncExtractors()
+    {
+        if (_sim is null || _projection is null) return;
+
+        foreach (Extractor extractor in _sim.Extractors)
+        {
+            if (_extractors.ContainsKey(extractor.Id)) continue;
+
+            Vector2 xz = MapProjection.HexXZ(extractor.Position);
+            var root = new Node3D
+            {
+                Name = $"Extractor_{extractor.Id}",
+                Position = new Vector3(xz.X, _projection.GroundHeight(extractor.Position), xz.Y),
+            };
+            AddChild(root);
+            AddMesh(root,
+                new CylinderMesh { TopRadius = 0.54f, BottomRadius = 0.56f, Height = 0.02f, RadialSegments = 24 },
+                HaloMat(extractor.Owner), new Vector3(0f, 0.012f, 0f));
+            string modelName = extractor.Def.Key == "farm" ? "building-farm" : "dirt-lumber";
+            Node instance = Scene(modelName).Instantiate();
+            root.AddChild(instance);
+            _extractors[extractor.Id] = root;
+        }
+    }
+
+    // ------------------------------------------------------------ wagons
+
+    private void SyncWagons()
+    {
+        if (_sim is null || _projection is null) return;
+
+        List<ShipmentWagon> allWagons = _sim.EnumerateWagons().ToList();
+        var alive = new HashSet<int>();
+
+        foreach (ShipmentWagon wagon in allWagons)
+        {
+            alive.Add(wagon.Id);
+            if (!_wagons.TryGetValue(wagon.Id, out WagonVisual? visual))
+            {
+                visual = CreateWagonVisual(wagon.Owner, wagon.CargoType, isDropWagon: false);
+                _wagons[wagon.Id] = visual;
+            }
+
+            Vector2 xz = MapProjection.HexXZ(wagon.Position);
+            float y = _projection.GroundHeight(wagon.Position);
+            bool moving = wagon.IsMoving && wagon.CurrentStepCost > 0 && wagon.Path.Count > 0;
+            Vector2 direction = Vector2.Zero;
+            if (moving)
+            {
+                Vector2 toXZ = MapProjection.HexXZ(wagon.Path[0]);
+                float toY = _projection.GroundHeight(wagon.Path[0]);
+                float t = Mathf.Clamp((float)wagon.StepProgress / wagon.CurrentStepCost, 0f, 1f);
+                direction = toXZ - xz;
+                xz = xz.Lerp(toXZ, t);
+                y = Mathf.Lerp(y, toY, t);
+            }
+
+            int count = 0, index = 0;
+            foreach (ShipmentWagon other in allWagons)
+            {
+                if (other.Position != wagon.Position) continue;
+                if (other.Id < wagon.Id) index++;
+                count++;
+            }
+            Vector2 offset = count > 1
+                ? TokenArt.SharedHexOffset(index, count, 0.27f)
+                : (moving ? Vector2.Zero : new Vector2(0.26f, 0.20f));
+
+            PlaceWagonVisual(visual, xz + offset, y + 0.02f, direction, moving);
+            UpdateWagonCargo(visual, wagon.CargoType, wagon.Cargo, wagon.Capacity);
+        }
+
+        foreach (int id in _wagons.Keys.Where(id => !alive.Contains(id)).ToList())
+        {
+            RemoveChild(_wagons[id].Root);
+            _wagons[id].Root.QueueFree();
+            _wagons.Remove(id);
+        }
+
+        var aliveDrops = new HashSet<int>();
+        foreach (DropWagon wagon in _sim.DropWagons)
+        {
+            aliveDrops.Add(wagon.Id);
+            if (!_dropWagons.TryGetValue(wagon.Id, out WagonVisual? visual))
+            {
+                visual = CreateWagonVisual(wagon.Owner, ResourceType.Food, isDropWagon: true);
+                _dropWagons[wagon.Id] = visual;
+            }
+
+            Vector2 xz = MapProjection.HexXZ(wagon.Position);
+            float y = _projection.GroundHeight(wagon.Position);
+            bool moving = wagon.IsMoving && wagon.CurrentStepCost > 0 && wagon.Path.Count > 0;
+            Vector2 direction = Vector2.Zero;
+            if (moving)
+            {
+                Vector2 toXZ = MapProjection.HexXZ(wagon.Path[0]);
+                float toY = _projection.GroundHeight(wagon.Path[0]);
+                float t = Mathf.Clamp((float)wagon.StepProgress / wagon.CurrentStepCost, 0f, 1f);
+                direction = toXZ - xz;
+                xz = xz.Lerp(toXZ, t);
+                y = Mathf.Lerp(y, toY, t);
+            }
+            if (!moving)
+                xz += new Vector2(0.24f, 0.22f);
+
+            PlaceWagonVisual(visual, xz, y + 0.02f, direction, moving);
+            UpdateDropWagonCargo(visual, wagon.FoodCargo / 40f, wagon.TimberCargo / 30f);
+        }
+
+        foreach (int id in _dropWagons.Keys.Where(id => !aliveDrops.Contains(id)).ToList())
+        {
+            RemoveChild(_dropWagons[id].Root);
+            _dropWagons[id].Root.QueueFree();
+            _dropWagons.Remove(id);
+        }
+    }
+
+    private void PlaceWagonVisual(WagonVisual visual, Vector2 xz, float y, Vector2 direction, bool moving)
+    {
+        if (moving && direction.LengthSquared() > 1e-6f)
+        {
+            Vector2 dir = direction.Normalized();
+            visual.Heading = Mathf.Atan2(-dir.Y, dir.X);
+        }
+        visual.Root.Position = new Vector3(xz.X, y, xz.Y);
+        visual.Root.Rotation = new Vector3(0f, visual.Heading, 0f);
+    }
+
+    private WagonVisual CreateWagonVisual(Faction owner, ResourceType cargoType, bool isDropWagon)
+    {
+        var root = new Node3D { Name = isDropWagon ? "DropWagon" : "Wagon" };
+        AddChild(root);
+        Color team = TokenArt.Team(owner);
+        Color wood = team.Darkened(0.3f);
+
+        float bedWidth = isDropWagon ? 0.38f : 0.30f;
+        AddMesh(root, new BoxMesh { Size = new Vector3(0.50f, 0.11f, bedWidth) }, ColorMat(wood), new Vector3(0f, 0.26f, 0f));
+        AddMesh(root, new BoxMesh { Size = new Vector3(0.54f, 0.03f, bedWidth + 0.04f) },
+            ColorMat(isDropWagon ? TokenArt.Gold : team), new Vector3(0f, 0.33f, 0f));
+
+        foreach (float wx in new[] { -0.16f, 0.16f })
+        foreach (float wz in new[] { -(bedWidth * 0.5f - 0.01f), bedWidth * 0.5f - 0.01f })
+        {
+            AddMesh(root,
+                new CylinderMesh { TopRadius = 0.085f, BottomRadius = 0.085f, Height = 0.06f, RadialSegments = 12 },
+                ColorMat(TokenArt.Ink),
+                new Vector3(wx, 0.10f, wz),
+                new Vector3(90f, 0f, 0f));
+        }
+
+        var visual = new WagonVisual { Root = root };
+        if (isDropWagon)
+        {
+            visual.CargoFood = AddMesh(root, new BoxMesh { Size = new Vector3(0.26f, 0.14f, 0.14f) },
+                ColorMat(TokenArt.FoodColor), new Vector3(0f, 0.40f, -0.085f));
+            visual.CargoTimber = AddMesh(root, new BoxMesh { Size = new Vector3(0.26f, 0.14f, 0.14f) },
+                ColorMat(TokenArt.TimberColor), new Vector3(0f, 0.40f, 0.085f));
+        }
+        else if (cargoType == ResourceType.Food)
+        {
+            visual.CargoFood = AddMesh(root, new BoxMesh { Size = new Vector3(0.30f, 0.15f, 0.24f) },
+                ColorMat(TokenArt.FoodColor), new Vector3(0f, 0.41f, 0f));
+        }
+        else
+        {
+            visual.CargoTimber = AddMesh(root, new BoxMesh { Size = new Vector3(0.30f, 0.15f, 0.24f) },
+                ColorMat(TokenArt.TimberColor), new Vector3(0f, 0.41f, 0f));
+        }
+        return visual;
+    }
+
+    private static void UpdateWagonCargo(WagonVisual visual, ResourceType cargoType, int cargo, int capacity)
+    {
+        float fraction = capacity <= 0 ? 0f : Mathf.Clamp((float)cargo / capacity, 0f, 1f);
+        if (visual.CargoFood is not null)
+            ScaleCargo(visual.CargoFood, cargoType == ResourceType.Food ? fraction : 0f);
+        if (visual.CargoTimber is not null)
+            ScaleCargo(visual.CargoTimber, cargoType == ResourceType.Timber ? fraction : 0f);
+    }
+
+    private static void UpdateDropWagonCargo(WagonVisual visual, float foodFraction, float timberFraction)
+    {
+        if (visual.CargoFood is not null) ScaleCargo(visual.CargoFood, foodFraction);
+        if (visual.CargoTimber is not null) ScaleCargo(visual.CargoTimber, timberFraction);
+    }
+
+    private static void ScaleCargo(Node3D cargo, float fraction)
+    {
+        cargo.Visible = fraction > 0.01f;
+        if (!cargo.Visible) return;
+        float x = 0.35f + 0.65f * Mathf.Clamp(fraction, 0f, 1f);
+        cargo.Scale = new Vector3(x, 0.6f + 0.4f * fraction, 1f);
+    }
+
+    // ------------------------------------------------------------ roads
+
+    private void BuildStaticRoads()
+    {
+        if (_map is null) return;
+        foreach (HexEdge edge in _map.Roads)
+        {
+            RoadVisual? visual = CreateRoadVisual(edge, Faction.Neutral, isBridge: false, isStatic: true);
+            if (visual is not null)
+                _staticRoadVisuals[edge] = visual;
+        }
+    }
+
+    private RoadVisual? CreateRoadVisual(HexEdge edge, Faction owner, bool isBridge, bool isStatic)
+    {
+        if (_projection is null) return null;
+
+        Vector2 xzA = MapProjection.HexXZ(edge.A);
+        Vector2 xzB = MapProjection.HexXZ(edge.B);
+        float lift = isBridge ? 0.07f : 0.045f;
+        Vector3 a = new(xzA.X, _projection.GroundHeight(edge.A) + lift, xzA.Y);
+        Vector3 b = new(xzB.X, _projection.GroundHeight(edge.B) + lift, xzB.Y);
+        Vector3 xAxis = b - a;
+        float length = xAxis.Length();
+        if (length < 0.001f) return null;
+        xAxis /= length;
+        Vector3 zAxis = xAxis.Cross(Vector3.Up);
+        if (zAxis.LengthSquared() < 1e-6f)
+            zAxis = Vector3.Right;
+        zAxis = zAxis.Normalized();
+        Vector3 yAxis = zAxis.Cross(xAxis).Normalized();
+        Vector3 mid = (a + b) * 0.5f;
+
+        var root = new Node3D
+        {
+            Name = "Road",
+            Transform = new Transform3D(new Basis(xAxis, yAxis, zAxis), mid),
+        };
+        AddChild(root);
+        var visual = new RoadVisual { Root = root, Owner = owner, IsStatic = isStatic };
+
+        Color center = isBridge ? Color.FromHtml("9c7a4d") : Color.FromHtml("c8ad74");
+        Color rim = owner switch
+        {
+            Faction.Player => TokenArt.PlayerTeam,
+            Faction.Enemy => TokenArt.EnemyTeam,
+            _ => Color.FromHtml("5d4b30"),
+        };
+
+        float extend = length + 0.07f;
+        AddRibbonBox(root, visual, new Vector3(0f, 0f, 0f), extend, 0.035f, 0.13f, center);
+        AddRibbonBox(root, visual, new Vector3(0f, 0f, 0.085f), extend, 0.03f, 0.032f, rim);
+        AddRibbonBox(root, visual, new Vector3(0f, 0f, -0.085f), extend, 0.03f, 0.032f, rim);
+        return visual;
+    }
+
+    private static void AddRibbonBox(
+        Node3D parent,
+        RoadVisual visual,
+        Vector3 localPosition,
+        float length,
+        float thickness,
+        float width,
+        Color color)
+    {
+        var material = new StandardMaterial3D
+        {
+            AlbedoColor = color,
+            Roughness = 0.95f,
+            Metallic = 0f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.PerPixel,
+        };
+        var node = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(1f, thickness, width) },
+            MaterialOverride = material,
+            Transform = new Transform3D(
+                new Basis(Vector3.Right * length, Vector3.Up, Vector3.Back),
+                localPosition),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        parent.AddChild(node);
+        visual.Materials.Add((material, color));
+    }
+
+    private void SyncRoads()
+    {
+        if (_sim is null) return;
+
+        var active = new SortedDictionary<HexEdge, (Faction Owner, bool Bridge)>(HexEdgeComparer.Instance);
+        foreach (RoadSegment segment in _sim.Roads.Segments.Values)
+        {
+            if (segment.State != RoadSegmentState.Active) continue;
+            active[segment.Edge] = (segment.Owner, segment.Kind == RoadKind.Bridge);
+        }
+
+        string signature = RoadSignature(active);
+        if (signature == _roadSignature) return;
+        _roadSignature = signature;
+
+        foreach (HexEdge edge in _roadVisuals.Keys.Where(e => !active.ContainsKey(e)).ToList())
+        {
+            RemoveChild(_roadVisuals[edge].Root);
+            _roadVisuals[edge].Root.QueueFree();
+            _roadVisuals.Remove(edge);
+        }
+
+        foreach ((HexEdge edge, (Faction owner, bool bridge)) in active)
+        {
+            if (_roadVisuals.ContainsKey(edge)) continue;
+            RoadVisual? visual = CreateRoadVisual(edge, owner, bridge, isStatic: false);
+            if (visual is not null)
+                _roadVisuals[edge] = visual;
+        }
+
+        float focusedAlpha = _sim.Balance.View.FocusedRoadAlphaPermille / 1000f;
+        float unfocusedAlpha = _sim.Balance.View.UnfocusedRoadAlphaPermille / 1000f;
+        foreach ((HexEdge edge, RoadVisual visual) in _roadVisuals)
+            ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, unfocusedAlpha);
+        foreach ((HexEdge edge, RoadVisual visual) in _staticRoadVisuals)
+            ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, Mathf.Max(unfocusedAlpha, 0.62f));
+    }
+
+    private string RoadSignature(SortedDictionary<HexEdge, (Faction Owner, bool Bridge)> active)
+    {
+        var builder = new StringBuilder();
+        foreach ((HexEdge edge, (Faction owner, bool bridge)) in active)
+            builder.Append(edge.A.Q).Append(',').Append(edge.A.R).Append('>')
+                .Append(edge.B.Q).Append(',').Append(edge.B.R).Append(':')
+                .Append((int)owner).Append(bridge ? 'b' : 'r').Append(';');
+        builder.Append('|');
+        foreach (HexEdge edge in _focusedEdges.OrderBy(e => e.A).ThenBy(e => e.B))
+            builder.Append(edge.A.Q).Append(',').Append(edge.A.R).Append('>')
+                .Append(edge.B.Q).Append(',').Append(edge.B.R).Append(';');
+        return builder.ToString();
+    }
+
+    private static void ApplyRoadFocus(RoadVisual visual, bool focused, float focusedAlpha, float unfocusedAlpha)
+    {
+        float alpha = focused ? focusedAlpha : unfocusedAlpha;
+        if (!focused && !visual.IsStatic && visual.Owner == Faction.Enemy)
+            alpha *= 0.8f;
+        alpha = Mathf.Clamp(alpha, 0f, 1f);
+        foreach ((StandardMaterial3D material, Color baseColor) in visual.Materials)
+            material.AlbedoColor = new Color(baseColor.R, baseColor.G, baseColor.B, alpha);
+    }
+
+    private sealed class HexEdgeComparer : IComparer<HexEdge>
+    {
+        public static readonly HexEdgeComparer Instance = new();
+
+        public int Compare(HexEdge x, HexEdge y)
+        {
+            int compare = x.A.CompareTo(y.A);
+            return compare != 0 ? compare : x.B.CompareTo(y.B);
+        }
+    }
+}

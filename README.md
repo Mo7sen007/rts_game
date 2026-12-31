@@ -6,11 +6,15 @@ A logistics-first RTS prototype in Godot 4.8 (.NET) and C#.
 pre-milestone-6 rework (Stages 1–3) is complete. Milestone 6 (enemy raiding AI
 and melee combat) is not started.
 
+The map now renders as a 3D Kenney hex-tile world under a fixed, slightly tilted
+orthographic camera. Rules and controls are unchanged; overlays project onto the
+tilted tiles.
+
 The simulation and renderer are deliberately separate:
 
 ```
 Sim/      Plain C# simulation. No Godot references.
-Game/     Godot project, code-drawn 2D view, JSON data.
+Game/     Godot project: 3D tile world plus 2D screen overlays, JSON data.
 Tests/    xUnit tests for simulation rules.
 ```
 
@@ -28,6 +32,14 @@ stable ordering.
 
 `run.sh` rebuilds the C# assembly and starts Godot. Set `BP_NO_BUILD=1` to skip
 the build when nothing changed.
+
+Godot imports the Kenney GLB models into `Game/.godot/imported` (that cache is
+not tracked). On a fresh clone, run the import pass once:
+
+```bash
+godot-mono --headless --path Game --import
+```
+
 
 ### Note about this machine's .NET install
 
@@ -243,9 +255,11 @@ edge-triggered per situation:
   bottom-left card (squad, building or shipment) / route draft panel above the
   toolbar, notice pill, alert banner, `H` help overlay, `F3` debug overlay.
 - Strong blue = yours, red = enemy. Squads are shields with a badge letter;
-  buildings are team-bordered squares with letters (`T W D C X`); extractors are
-  circles with a grain/log icon; wagons are carts with resource icons; loot is a
-  crate with icons. Terrain letters are drawn only when zoomed in or hovered.
+  buildings are 3D houses with a team ring and a screen badge using the letters
+  (`T W D C X`); extractors are 3D farm/log piles with a grain or timber icon;
+  wagons are 3D carts with resource icons; loot is a crate with icons. Terrain is
+  modelled with Kenney hex tiles, so hover names the tile in the tooltip instead
+  of drawing terrain letters.
   Supply coverage is team-tinted (see above); `Tab` toggles the overlay.
 - **Drop points** stand out on the map: an inbound drop is a dashed gold square
   with a gold supply crate and a downward chevron; a delivered drop point is a
@@ -307,7 +321,7 @@ raiding, starvation and deterministic logistics.
     `reachScalePermille` 400 — global multiplier on every building's reach
     (400 = all coverage reduced by 60%; applied to full and effective fields,
     previews and drop points alike).
-  - `view`: besides camera/letters/spread: `unfocusedRouteAlphaPermille` 240,
+  - `view`: besides camera fit padding/spread: `unfocusedRouteAlphaPermille` 240,
     `focusedRouteAlphaPermille` 920, `unfocusedRoadAlphaPermille` 380,
     `focusedRoadAlphaPermille` 1000, `unfocusedRoadWidthPermille` 600,
     `focusedRoadWidthPermille` 1000, `lostHexMarkAlphaPermille` 500.
@@ -317,10 +331,29 @@ raiding, starvation and deterministic logistics.
   (`buildings`), neutral ford roads plus two enemy-owned roads (`roads` with
   `owner`/`path`), four enemy `shipments`, starting squads.
 
+## Rendering
+
+The map is a 3D world viewed through a fixed-angle orthographic camera
+(`Game/scripts/WorldView3D.cs`, `MapProjection.cs`):
+- Terrain, buildings, extractors and wagons are Kenney Hexagon Kit GLB models.
+  Tiles use one MultiMesh per model for cheap batching; cosmetic variants (rocks,
+  rotated forests/mountains) are deterministic from the hex coordinate.
+- Buildings raise their tile: forests lose their trees under a building or
+  extractor so models never intersect props.
+- The camera tilts 55° and orbits nowhere: same pan (WASD/arrows, middle-drag),
+  wheel zoom-to-cursor and `Home` fit as before. Panning and zooming are clamped
+  to the map, and hex picking is height-aware so hills and mountains click
+  correctly.
+- Roads are raised 3D ribbons that fade when unfocused; routes, supply fields,
+  selection, badges, bars and warnings remain 2D overlays projected into screen
+  space, so they always line up with the tilted tiles.
+- Asset credit: Kenney *Hexagon Kit* (CC0), `Game/assets/kenney_hexagon-kit/`.
+
 ## Debug helpers
 
 - `BP_SCREENSHOT=/path.png`, `BP_DEBUG_LAYOUT=1`, `BP_DEBUG_INPUT=1`,
-  `BP_DEBUG_BUILD=depot` as before.
+  `BP_DEBUG_BUILD=depot` as before. `BP_DEBUG_LAYOUT` also reports the
+  screen↔hex projection round-trip for the whole map.
 
 ## Assumptions and decisions
 

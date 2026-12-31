@@ -5,23 +5,25 @@ using System.Collections.Generic;
 namespace BreadAndPowder.Game;
 
 /// <summary>
-/// Draws squads as team-coloured shields with their badge letter. Squads
-/// sharing a hex are spread around its centre so they never hide each other.
-/// Reads simulation state only and interpolates between ticks for display.
+/// Draws squads as team-coloured screen-space shields with their badge letter,
+/// projected onto the 3D map. Squads sharing a hex are spread around its centre
+/// so they never hide each other. Reads simulation state only and interpolates
+/// between ticks for display.
 /// </summary>
 public sealed partial class SquadView : Node2D
 {
     private const float TokenRadius = 20f;
+    private const float TokenLift = 0.16f;
 
     private Simulation? _sim;
-    private HexMapView? _mapView;
+    private MapProjection? _projection;
     private readonly HashSet<int> _selected = new();
     private float _spread = 15f;
 
-    public void Initialize(Simulation sim, HexMapView mapView)
+    public void Initialize(Simulation sim, MapProjection projection)
     {
         _sim = sim;
-        _mapView = mapView;
+        _projection = projection;
         _spread = sim.Balance.View.SharedHexSpread;
         QueueRedraw();
     }
@@ -39,23 +41,23 @@ public sealed partial class SquadView : Node2D
         if (_sim is not null) QueueRedraw();
     }
 
+    /// <summary>Screen-space position of the squad token (interpolated while moving).</summary>
     public Vector2 VisualWorldPosition(Squad squad)
     {
-        if (_mapView is null) return Vector2.Zero;
+        if (_projection is null) return Vector2.Zero;
 
-        Vector2 from = _mapView.HexToWorld(squad.Position) + SharedOffset(squad);
+        Vector2 from = _projection.HexToScreen(squad.Position, TokenLift) + SharedOffset(squad);
         if (!squad.IsMoving || squad.CurrentStepCost <= 0)
             return from;
 
         float t = Mathf.Clamp((float)squad.StepProgress / squad.CurrentStepCost, 0f, 1f);
-        // Interpolate against the destination hex centre, keeping the shared-hex offset.
-        Vector2 to = _mapView.HexToWorld(squad.Path[0]) + SharedOffset(squad);
+        Vector2 to = _projection.HexToScreen(squad.Path[0], TokenLift) + SharedOffset(squad);
         return from.Lerp(to, t);
     }
 
     public override void _Draw()
     {
-        if (_sim is null || _mapView is null) return;
+        if (_sim is null || _projection is null) return;
 
         Font font = ThemeDB.FallbackFont;
 
@@ -72,25 +74,6 @@ public sealed partial class SquadView : Node2D
         {
             if (!squad.IsAlive) continue;
             DrawSquadToken(squad, font);
-        }
-    }
-
-    private void DrawGuardPatrol(Squad squad)
-    {
-        if (_mapView is null || squad.GuardTargets.Count == 0) return;
-
-        Vector2 first = _mapView.HexToWorld(squad.GuardTargets[0]);
-        if (squad.GuardTargets.Count > 1)
-        {
-            Vector2 second = _mapView.HexToWorld(squad.GuardTargets[1]);
-            TokenArt.DrawDashedCircle(this, first, 15f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.8f), 2f, 10);
-            TokenArt.DrawDashedCircle(this, second, 15f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.8f), 2f, 10);
-            var points = new[] { first, second };
-            DrawPolyline(points, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.55f), 2.6f, true);
-        }
-        else
-        {
-            TokenArt.DrawDashedCircle(this, first, 16f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.85f), 2.2f, 10);
         }
     }
 
@@ -120,13 +103,33 @@ public sealed partial class SquadView : Node2D
         return TokenArt.SharedHexScale(count);
     }
 
+    private void DrawGuardPatrol(Squad squad)
+    {
+        if (_projection is null || squad.GuardTargets.Count == 0) return;
+
+        Vector2 first = _projection.HexToScreen(squad.GuardTargets[0], TokenLift);
+        if (squad.GuardTargets.Count > 1)
+        {
+            Vector2 second = _projection.HexToScreen(squad.GuardTargets[1], TokenLift);
+            TokenArt.DrawDashedCircle(this, first, 15f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.8f), 2f, 10);
+            TokenArt.DrawDashedCircle(this, second, 15f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.8f), 2f, 10);
+            var points = new[] { first, second };
+            DrawPolyline(points, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.55f), 2.6f, true);
+        }
+        else
+        {
+            TokenArt.DrawDashedCircle(this, first, 16f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.85f), 2.2f, 10);
+        }
+    }
+
     private void DrawSquadPath(Squad squad)
     {
-        if (_mapView is null) return;
+        if (_projection is null) return;
 
         var points = new List<Vector2> { VisualWorldPosition(squad) };
+        Vector2 offset = SharedOffset(squad);
         foreach (Hex step in squad.Path)
-            points.Add(_mapView.HexToWorld(step) + SharedOffset(squad));
+            points.Add(_projection.HexToScreen(step, TokenLift) + offset);
 
         if (points.Count < 2) return;
 
