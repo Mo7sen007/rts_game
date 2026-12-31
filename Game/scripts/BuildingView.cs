@@ -63,6 +63,30 @@ public sealed partial class BuildingView : Node2D
     public static float PickRadius(Building building) =>
         building.Def.Key == "town" ? DefaultPickRadius + 4f : DefaultPickRadius;
 
+    /// <summary>
+    /// Click score for a building under the tilted camera. The badge floats above
+    /// the 3D model and the offset grows with zoom, so picking uses the whole
+    /// screen-space column from the tile base to the badge instead of two circles.
+    /// A score of 1 or less means the cursor is on the model.
+    /// </summary>
+    public static float PickScore(MapProjection projection, Building building, Vector2 screen)
+    {
+        Vector2 baseCenter = projection.HexToScreen(building.Position, 0.10f);
+        Vector2 badge = BadgeScreen(projection, building);
+        float radius = Mathf.Max(PickRadius(building), projection.ScreenHexRadius * 0.55f);
+        return SegmentDistance(screen, baseCenter, badge) / radius;
+    }
+
+    /// <summary>Distance from a point to the segment a-b.</summary>
+    public static float SegmentDistance(Vector2 point, Vector2 a, Vector2 b)
+    {
+        Vector2 ab = b - a;
+        float lengthSq = ab.LengthSquared();
+        if (lengthSq <= 0.0001f) return point.DistanceTo(a);
+        float t = Mathf.Clamp((point - a).Dot(ab) / lengthSq, 0f, 1f);
+        return point.DistanceTo(a + ab * t);
+    }
+
     public override void _Process(double delta)
     {
         if (_sim is not null) QueueRedraw();

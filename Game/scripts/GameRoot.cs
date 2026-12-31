@@ -257,6 +257,17 @@ public sealed partial class GameRoot : Node2D
             foreach (MapSite site in map.Sites)
                 GD.Print($"Layout: site {site.Name} hex={site.Position} screen={_projection.HexToScreen(site.Position)}");
 
+            foreach (Building building in _sim.Buildings)
+            {
+                Vector2 basePoint = _projection.HexToScreen(building.Position, 0.10f);
+                Vector2 badgePoint = BuildingView.BadgeScreen(_projection, building);
+                GD.Print(
+                    $"Layout: building {building.Def.Key} {building.Position} " +
+                    $"base={basePoint} badge={badgePoint} " +
+                    $"pickBase={BuildingView.PickScore(_projection, building, basePoint):0.00} " +
+                    $"pickBadge={BuildingView.PickScore(_projection, building, badgePoint):0.00}");
+            }
+
             int mismatches = 0;
             foreach (HexMapTile tile in map.Tiles)
             {
@@ -1376,10 +1387,7 @@ public sealed partial class GameRoot : Node2D
         float bestBuilding = float.MaxValue;
         foreach (Building building in _sim.Buildings)
         {
-            Vector2 center = _projection.HexToScreen(building.Position, 0.1f);
-            Vector2 badge = BuildingView.BadgeScreen(_projection, building);
-            float radius = BuildingView.PickRadius(building);
-            float score = Mathf.Min(center.DistanceTo(mouse), badge.DistanceTo(mouse)) / radius;
+            float score = BuildingView.PickScore(_projection, building, mouse);
             if (score <= 1f && score < bestBuilding)
             {
                 bestBuilding = score;
@@ -3096,7 +3104,10 @@ public sealed partial class GameRoot : Node2D
         {
             if (!_sim.IsValidShipmentSource(Faction.Player, RouteEndpoint.FromExtractor(extractor.Id)))
                 continue;
-            float score = _projection.HexToScreen(extractor.Position, 0.12f).DistanceTo(mouse) / 24f;
+            Vector2 bottom = _projection.HexToScreen(extractor.Position, 0.10f);
+            Vector2 top = _projection.HexToScreen(extractor.Position, 0.55f);
+            float radius = Mathf.Max(24f, _projection.ScreenHexRadius * 0.55f);
+            float score = BuildingView.SegmentDistance(mouse, bottom, top) / radius;
             if (score <= 1f && score < bestScore)
             {
                 bestScore = score;
@@ -3109,8 +3120,7 @@ public sealed partial class GameRoot : Node2D
         {
             if (!_sim.IsValidShipmentSource(Faction.Player, RouteEndpoint.FromBuilding(building.Id)))
                 continue;
-            float radius = BuildingView.PickRadius(building);
-            float score = BuildingView.BadgeScreen(_projection, building).DistanceTo(mouse) / radius;
+            float score = BuildingView.PickScore(_projection, building, mouse);
             if (score <= 1f && score < bestScore)
             {
                 bestScore = score;
@@ -3140,8 +3150,7 @@ public sealed partial class GameRoot : Node2D
 
         foreach (Building building in ValidDestinationBuildings(_draft.Source))
         {
-            float radius = BuildingView.PickRadius(building);
-            float score = BuildingView.BadgeScreen(_projection, building).DistanceTo(mouse) / radius;
+            float score = BuildingView.PickScore(_projection, building, mouse);
             if (score <= 1f && score < bestScore)
             {
                 bestScore = score;
