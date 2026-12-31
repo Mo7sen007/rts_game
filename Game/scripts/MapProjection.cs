@@ -41,6 +41,17 @@ public sealed class MapProjection
     private float _minZoom = 0.2f;
     private float _fitZoom = 1f;
     private bool _dirty = true;
+    private int _viewRevision;
+
+    /// <summary>Increments whenever the camera transform or zoom changes.</summary>
+    public int ViewRevision
+    {
+        get
+        {
+            if (_dirty) Apply();
+            return _viewRevision;
+        }
+    }
 
     public float Zoom => _zoom;
     public float FitZoom => _fitZoom;
@@ -143,6 +154,7 @@ public sealed class MapProjection
         _camera.Position = _target + _offsetDir * CameraDistance;
         _camera.LookAt(_target, Vector3.Up);
         _dirty = false;
+        _viewRevision++;
     }
 
     public Vector2 HexToScreen(Hex hex, float lift = 0f)

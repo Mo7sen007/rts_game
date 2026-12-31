@@ -5,42 +5,51 @@ using System.Collections.Generic;
 namespace BreadAndPowder.Game;
 
 /// <summary>
-/// Draws supply coverage per team in screen space, projected onto the 3D tiles:
-/// - solid team tint for hexes effectively covered by a linked building,
-/// - hatched team tint for hexes effectively covered only by unlinked buildings
-///   (running on local stock),
-/// - faint tint with a crossed mark for hexes inside a building's full coverage
-///   that are currently lost because stock is too low for that distance.
-/// The strongest linked border traces the effective linked area, while a soft
-/// team border always traces the full potential coverage. Tab hides the overlay
-/// but keeps the build-mode ghost field visible.
+/// Supply coverage presentation. The coloured wash is painted directly onto the
+/// 3D terrain by <see cref="WorldView3D"/> (per-hex MultiMesh custom data), so it
+/// follows hills, slopes and the camera instead of floating in screen space.
+/// This overlay adds the crisp marks that sit on top: hatched unlinked cells,
+/// crossed lost cells, the coverage borders and the build-mode field outline.
+/// Tab hides the fields but keeps the build ghost visible.
 /// </summary>
 public sealed partial class SupplyView : Node2D
 {
     private static readonly Color HatchColor = new(0.98f, 0.74f, 0.38f, 0.66f);
-    private static readonly Color LinkedFill = new(1f, 1f, 1f, 0.24f);
-    private static readonly Color UnlinkedFill = new(1f, 1f, 1f, 0.10f);
-    private static readonly Color LostFill = new(1f, 1f, 1f, 0.035f);
+
+    // Blend strengths for the terrain wash; the shader mixes the tile palette
+    // toward the team colour by this amount.
+    private const float LinkedStrength = 0.34f;
+    private const float UnlinkedStrength = 0.14f;
+    private const float LostStrength = 0.05f;
+    private const float GhostLinkedStrength = 0.42f;
+    private const float GhostUnlinkedStrength = 0.20f;
+    private const float GhostIllegalStrength = 0.28f;
 
     private Simulation? _sim;
     private MapProjection? _projection;
+    private WorldView3D? _world;
     private long _revision = -1;
+    private int _viewRevision = -1;
     private BuildPreview? _ghost;
     private bool _showFields = true;
 
     public bool ShowFields => _showFields;
 
-    public void Initialize(Simulation sim, MapProjection projection)
+    public void Initialize(Simulation sim, MapProjection projection, WorldView3D world)
     {
         _sim = sim;
         _projection = projection;
+        _world = world;
         _revision = sim.Supply.Revision;
+        _viewRevision = projection.ViewRevision;
+        PublishTints();
         QueueRedraw();
     }
 
     public void SetGhost(BuildPreview? preview)
     {
         _ghost = preview;
+        PublishTints();
         QueueRedraw();
     }
 
@@ -50,17 +59,119 @@ public sealed partial class SupplyView : Node2D
     {
         if (_showFields == visible) return;
         _showFields = visible;
+        PublishTints();
         QueueRedraw();
     }
 
     public override void _Process(double delta)
     {
-        if (_sim is null) return;
-        if (_sim.Supply.Revision == _revision) return;
+        if (_sim is null || _projection is null) return;
 
-        _revision = _sim.Supply.Revision;
-        if (_showFields) QueueRedraw();
+        if (_sim.Supply.Revision != _revision)
+        {
+            _revision = _sim.Supply.Revision;
+            PublishTints();
+        }
+
+        // The marks are screen-space polygons; redraw them whenever the camera
+        // moves so they stay registered with the tinted tiles underneath.
+        if (_projection.ViewRevision == _viewRevision) return;
+        _viewRevision = _projection.ViewRevision;
+        if (_showFields || _ghost is not null)
+            QueueRedraw();
     }
+
+    // ------------------------------------------------------------ terrain wash
+
+    private void PublishTints()
+    {
+        var tints = new Dictionary<Hex, Color>();
+
+        if (_showFields && _sim is not null)
+        {
+            AddFactionTints(tints, Faction.Player);
+            AddFactionTints(tints, Faction.Enemy);
+        }
+
+        if (_ghost is not null)
+            AddGhostTints(tints, _ghost);
+
+        _world?.SetSupplyTints(tints);
+    }
+
+    private void AddFactionTints(Dictionary<Hex, Color> tints, Faction faction)
+    {
+        IReadOnlyDictionary<Hex, SupplyCellState> overlay = _sim!.Supply.OverlayFor(faction);
+        if (overlay.Count == 0) return;
+
+        Color team = TokenArt.Team(faction).SrgbToLinear();
+        foreach ((Hex hex, SupplyCellState state) in overlay)
+        {
+            float strength = state switch
+            {
+                SupplyCellState.Linked => LinkedStrength,
+                SupplyCellState.Unlinked => UnlinkedStrength,
+                SupplyCellState.Lost => LostStrength,
+                _ => 0f,
+            };
+            if (strength > 0f)
+                Blend(tints, hex, team, strength);
+        }
+    }
+
+    private void AddGhostTints(Dictionary<Hex, Color> tints, BuildPreview preview)
+    {
+        Color color;
+        float strength;
+
+        if (!preview.Legal)
+        {
+            color = TokenArt.Danger.SrgbToLinear();
+            strength = GhostIllegalStrength;
+        }
+        else if (preview.Linked)
+        {
+            color = TokenArt.Team(preview.Owner).SrgbToLinear();
+            strength = GhostLinkedStrength;
+        }
+        else
+        {
+            color = TokenArt.Team(preview.Owner).SrgbToLinear();
+            strength = GhostUnlinkedStrength;
+        }
+
+        foreach (Hex hex in preview.FieldHexes)
+            Blend(tints, hex, color, strength);
+    }
+
+    /// <summary>
+    /// Composites a second translucent wash over the first, keeping one colour and
+    /// strength per hex (the terrain shader blends toward a single colour).
+    /// </summary>
+    private static void Blend(Dictionary<Hex, Color> tints, Hex hex, Color color, float strength)
+    {
+        if (strength <= 0f) return;
+
+        if (!tints.TryGetValue(hex, out Color existing))
+        {
+            tints[hex] = new Color(color.R, color.G, color.B, Mathf.Min(strength, 1f));
+            return;
+        }
+
+        float previous = existing.A;
+        float combined = 1f - (1f - previous) * (1f - strength);
+        if (combined <= 1e-5f) return;
+
+        float carry = previous * (1f - strength) / combined;
+        float added = strength / combined;
+        tints[hex] = new Color(
+            existing.R * carry + color.R * added,
+            existing.G * carry + color.G * added,
+            existing.B * carry + color.B * added,
+            Mathf.Min(combined, 1f));
+    }
+
+    // ------------------------------------------------------------ marks
 
     public override void _Draw()
     {
@@ -68,15 +179,15 @@ public sealed partial class SupplyView : Node2D
 
         if (_showFields)
         {
-            DrawTeamFields(Faction.Player);
-            DrawTeamFields(Faction.Enemy);
+            DrawTeamMarks(Faction.Player);
+            DrawTeamMarks(Faction.Enemy);
         }
 
         if (_ghost is not null)
-            DrawGhostField(_ghost);
+            DrawGhostMarks(_ghost);
     }
 
-    private void DrawTeamFields(Faction faction)
+    private void DrawTeamMarks(Faction faction)
     {
         if (_sim is null || _projection is null) return;
 
@@ -84,9 +195,6 @@ public sealed partial class SupplyView : Node2D
         if (overlay.Count == 0) return;
 
         Color team = TokenArt.Team(faction);
-        var linkedFill = new Color(team.R * LinkedFill.R, team.G * LinkedFill.G, team.B * LinkedFill.B, LinkedFill.A);
-        var unlinkedFill = new Color(team.R * UnlinkedFill.R, team.G * UnlinkedFill.G, team.B * UnlinkedFill.B, UnlinkedFill.A);
-        var lostFill = new Color(team.R * LostFill.R, team.G * LostFill.G, team.B * LostFill.B, LostFill.A);
         float lostAlpha = _sim.Balance.View.LostHexMarkAlphaPermille / 1000f;
         var cross = new Color(team.R, team.G, team.B, lostAlpha);
         var linkedBorder = new Color(team.R, team.G, team.B, 0.92f);
@@ -96,15 +204,10 @@ public sealed partial class SupplyView : Node2D
         {
             switch (state)
             {
-                case SupplyCellState.Linked:
-                    DrawColoredPolygon(_projection.HexPolygonScreen(hex, 0.05f, -0.02f), linkedFill);
-                    break;
                 case SupplyCellState.Unlinked:
-                    DrawColoredPolygon(_projection.HexPolygonScreen(hex, 0.05f, -0.02f), unlinkedFill);
                     DrawHatch(_projection.HexPolygonScreen(hex, 0.06f, 0.10f), HatchColor);
                     break;
                 case SupplyCellState.Lost:
-                    DrawColoredPolygon(_projection.HexPolygonScreen(hex, 0.05f, -0.02f), lostFill);
                     DrawCross(hex, cross);
                     break;
             }
@@ -147,51 +250,27 @@ public sealed partial class SupplyView : Node2D
         DrawLine(corners[1], corners[4], color, 2.4f, true);
     }
 
-    private void DrawGhostField(BuildPreview preview)
+    private void DrawGhostMarks(BuildPreview preview)
     {
         if (_projection is null) return;
 
         Color team = TokenArt.Team(preview.Owner);
-        Color fill;
-        Color border;
-        bool hatch;
-        bool outline;
+        Color border = preview.Legal ? team : TokenArt.Danger;
+        bool hatch = !preview.Legal || !preview.Linked;
+        bool outline = !preview.Legal || preview.Linked;
+        var hatchTint = preview.Legal
+            ? HatchColor
+            : new Color(TokenArt.Danger.R, TokenArt.Danger.G, TokenArt.Danger.B, 0.85f);
 
-        if (!preview.Legal)
+        if (hatch)
         {
-            fill = new Color(TokenArt.Danger.R, TokenArt.Danger.G, TokenArt.Danger.B, 0.22f);
-            border = new Color(TokenArt.Danger.R, TokenArt.Danger.G, TokenArt.Danger.B, 0.95f);
-            hatch = true;
-            outline = true;
-        }
-        else if (preview.Linked)
-        {
-            fill = new Color(team.R, team.G, team.B, 0.30f);
-            border = new Color(team.R, team.G, team.B, 0.95f);
-            hatch = false;
-            outline = true;
-        }
-        else
-        {
-            fill = new Color(team.R, team.G, team.B, 0.14f);
-            border = new Color(team.R, team.G, team.B, 0.95f);
-            hatch = true;
-            outline = false;
-        }
-
-        var field = new HashSet<Hex>(preview.FieldHexes);
-        var hatchTint = hatch
-            ? new Color(HatchColor.R, HatchColor.G, HatchColor.B, 0.85f)
-            : HatchColor;
-
-        foreach (Hex hex in field)
-        {
-            DrawColoredPolygon(_projection.HexPolygonScreen(hex, 0.05f, -0.02f), fill);
-            if (hatch) DrawHatch(_projection.HexPolygonScreen(hex, 0.06f, 0.10f), hatchTint);
+            foreach (Hex hex in preview.FieldHexes)
+                DrawHatch(_projection.HexPolygonScreen(hex, 0.06f, 0.10f), hatchTint);
         }
 
         if (!outline) return;
 
+        var field = new HashSet<Hex>(preview.FieldHexes);
         foreach (Hex hex in field)
         {
             Vector2[] corners = _projection.HexPolygonScreen(hex, 0.06f, 0f);

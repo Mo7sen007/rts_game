@@ -51,7 +51,6 @@ public sealed partial class GameRoot : Node2D
     private SimClock? _clock;
     private WorldView3D? _world3D;
     private MapProjection? _projection;
-    private MapOverlayView? _mapOverlay;
     private RoadView? _roadView;
     private SupplyView? _supplyView;
     private BuildingView? _buildingView;
@@ -106,6 +105,7 @@ public sealed partial class GameRoot : Node2D
 
     private string _screenshotPath = string.Empty;
     private int _screenshotFrames;
+    private Hex? _debugHoverLock;
 
     public override void _Ready()
     {
@@ -146,12 +146,8 @@ public sealed partial class GameRoot : Node2D
         _fitZoom = _projection.FitZoom;
 
         _supplyView = new SupplyView { Name = "SupplyView" };
-        _supplyView.Initialize(_sim, _projection);
+        _supplyView.Initialize(_sim, _projection, _world3D);
         AddChild(_supplyView);
-
-        _mapOverlay = new MapOverlayView { Name = "MapOverlay" };
-        _mapOverlay.Initialize(_projection);
-        AddChild(_mapOverlay);
 
         _roadView = new RoadView { Name = "RoadView" };
         _roadView.Initialize(_sim, _projection);
@@ -212,9 +208,24 @@ public sealed partial class GameRoot : Node2D
         if (!string.IsNullOrWhiteSpace(debugBuild))
             EnterBuildMode(debugBuild);
 
+        string debugHover = OS.GetEnvironment("BP_DEBUG_HOVER");
+        if (!string.IsNullOrWhiteSpace(debugHover))
+        {
+            string[] parts = debugHover.Split(',');
+            if (parts.Length == 2 &&
+                int.TryParse(parts[0], out int hoverQ) &&
+                int.TryParse(parts[1], out int hoverR))
+            {
+                _debugHoverLock = new Hex(hoverQ, hoverR);
+                _world3D.SetHover(_debugHoverLock);
+            }
+        }
+
         if (OS.GetEnvironment("BP_DEBUG_LAYOUT") == "1")
         {
             GD.Print($"Layout: zoom={_projection.Zoom:0.00} fit={_projection.FitZoom:0.00} viewport={GetViewportRect().Size}");
+            if (_debugHoverLock is { } debugHoverHex)
+                GD.Print($"Layout: hover {debugHoverHex} screen={_projection.HexToScreen(debugHoverHex)}");
             foreach (Squad squad in _sim.Squads)
                 GD.Print($"Layout: squad {squad.Id} {squad.Name} hex={squad.Position} screen={_squadView.VisualWorldPosition(squad)}");
             foreach (MapSite site in map.Sites)
@@ -227,6 +238,28 @@ public sealed partial class GameRoot : Node2D
                 if (_projection.ScreenToHex(point) != tile.Coord) mismatches++;
             }
             GD.Print($"Layout: projection round-trip mismatches {mismatches}/{map.Tiles.Count}");
+
+            var occupied = new HashSet<Hex>();
+            foreach (Building building in _sim.Buildings) occupied.Add(building.Position);
+            foreach (Extractor extractor in _sim.Extractors) occupied.Add(extractor.Position);
+            var sampled = new Dictionary<char, int>();
+            foreach (HexMapTile tile in map.Tiles)
+            {
+                char code = tile.Terrain.Code;
+                sampled.TryGetValue(code, out int count);
+                if (count >= 5 || occupied.Contains(tile.Coord)) continue;
+                sampled[code] = count + 1;
+                GD.Print($"Layout: terrain {code} {tile.Coord} screen={_projection.HexToScreen(tile.Coord, 0.02f)}");
+            }
+
+            var supplySamples = new Dictionary<SupplyCellState, int>();
+            foreach ((Hex hex, SupplyCellState state) in _sim.Supply.OverlayFor(Faction.Player))
+            {
+                supplySamples.TryGetValue(state, out int count);
+                if (count >= 3) continue;
+                supplySamples[state] = count + 1;
+                GD.Print($"Layout: supply {state} {hex} screen={_projection.HexToScreen(hex, 0.02f)}");
+            }
         }
     }
 
@@ -508,6 +541,7 @@ public sealed partial class GameRoot : Node2D
     private void UpdateHover()
     {
         if (_sim is null || _projection is null) return;
+        if (_debugHoverLock is not null) return;
 
         Vector2 mouse = GetViewport().GetMousePosition();
         Hex coord = _projection.ScreenToHex(mouse);
@@ -515,7 +549,7 @@ public sealed partial class GameRoot : Node2D
 
         if (hovered == _hovered) return;
         _hovered = hovered;
-        _mapOverlay?.SetHover(hovered);
+        _world3D?.SetHover(hovered);
         RefreshHoverPanel();
 
         if (OS.GetEnvironment("BP_DEBUG_INPUT") == "1")

@@ -17,15 +17,23 @@ namespace BreadAndPowder.Game;
 public sealed partial class WorldView3D : Node3D
 {
     private const string GlbDir = "res://assets/kenney_hexagon-kit/Models/GLB format/";
+    private const string ShaderPath = "res://shaders/terrain_supply.gdshader";
+    private const string PalettePath =
+        "res://assets/kenney_hexagon-kit/Models/GLB format/Textures/colormap.png";
 
     private Simulation? _sim;
     private HexMap? _map;
     private MapProjection? _projection;
     private Camera3D? _camera;
+    private Shader? _terrainShader;
+    private Texture2D? _palette;
 
     private readonly Dictionary<string, PackedScene> _scenes = new();
     private readonly Dictionary<string, Mesh> _terrainMeshes = new();
     private readonly Dictionary<string, MultiMeshInstance3D> _terrainLayers = new();
+    private readonly Dictionary<string, ShaderMaterial> _terrainMaterials = new();
+    private readonly Dictionary<Hex, (MultiMeshInstance3D Layer, int Index)> _terrainInstances = new();
+    private readonly Dictionary<Hex, Color> _supplyTints = new();
     private readonly Dictionary<Color, StandardMaterial3D> _colorMaterials = new();
     private string _occupancySignature = string.Empty;
 
@@ -105,17 +113,17 @@ public sealed partial class WorldView3D : Node3D
             BackgroundMode = Godot.Environment.BGMode.Color,
             BackgroundColor = Color.FromHtml("0b0f12"),
             AmbientLightSource = Godot.Environment.AmbientSource.Color,
-            AmbientLightColor = new Color(0.70f, 0.75f, 0.84f),
-            AmbientLightEnergy = 0.45f,
+            AmbientLightColor = new Color(0.78f, 0.80f, 0.78f),
+            AmbientLightEnergy = 0.28f,
         };
         AddChild(new WorldEnvironment { Environment = environment });
 
         var sun = new DirectionalLight3D
         {
             Name = "Sun",
-            RotationDegrees = new Vector3(-56f, -34f, 0f),
-            LightColor = new Color(1f, 0.97f, 0.90f),
-            LightEnergy = 1.0f,
+            RotationDegrees = new Vector3(-50f, -28f, 0f),
+            LightColor = new Color(1f, 0.95f, 0.86f),
+            LightEnergy = 0.62f,
             ShadowEnabled = true,
         };
         AddChild(sun);
@@ -258,6 +266,7 @@ public sealed partial class WorldView3D : Node3D
             layer.QueueFree();
         }
         _terrainLayers.Clear();
+        _terrainInstances.Clear();
 
         var buckets = new Dictionary<string, List<(Hex Hex, float Yaw)>>();
         foreach (HexMapTile tile in _map.Tiles)
@@ -282,9 +291,19 @@ public sealed partial class WorldView3D : Node3D
             var multiMesh = new MultiMesh
             {
                 TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                UseCustomData = true,
                 Mesh = TerrainMesh(model),
                 InstanceCount = list.Count,
             };
+            var layer = new MultiMeshInstance3D
+            {
+                Name = "Terrain_" + model,
+                Multimesh = multiMesh,
+                MaterialOverride = TerrainMaterial(model),
+            };
+            AddChild(layer);
+            _terrainLayers[model] = layer;
+
             for (int i = 0; i < list.Count; i++)
             {
                 Vector2 xz = MapProjection.HexXZ(list[i].Hex);
@@ -292,14 +311,93 @@ public sealed partial class WorldView3D : Node3D
                     ? Basis.Identity
                     : new Basis(Vector3.Up, Mathf.DegToRad(list[i].Yaw));
                 multiMesh.SetInstanceTransform(i, new Transform3D(basis, new Vector3(xz.X, 0f, xz.Y)));
+                multiMesh.SetInstanceCustomData(i, new Color(0f, 0f, 0f, 0f));
+                _terrainInstances[list[i].Hex] = (layer, i);
             }
-            var layer = new MultiMeshInstance3D
-            {
-                Name = "Terrain_" + model,
-                Multimesh = multiMesh,
-            };
-            AddChild(layer);
-            _terrainLayers[model] = layer;
+        }
+
+        ApplySupplyTints();
+    }
+
+    // ------------------------------------------------------------ terrain material
+
+    /// <summary>
+    /// Shared lit terrain shader. The Kenney palette is teal-leaning; the tint
+    /// pushes vegetation green, deepens water and warms sand without touching the
+    /// models or the simulation.
+    /// </summary>
+    private ShaderMaterial TerrainMaterial(string model)
+    {
+        if (_terrainMaterials.TryGetValue(model, out ShaderMaterial? material))
+            return material;
+
+        _terrainShader ??= GD.Load<Shader>(ShaderPath)
+            ?? throw new InvalidOperationException($"Could not load shader '{ShaderPath}'.");
+        _palette ??= GD.Load<Texture2D>(PalettePath)
+            ?? throw new InvalidOperationException($"Could not load palette '{PalettePath}'.");
+
+        material = new ShaderMaterial
+        {
+            Shader = _terrainShader,
+            RenderPriority = 0,
+        };
+        material.SetShaderParameter("albedo_texture", _palette);
+        material.SetShaderParameter("albedo_tint", TerrainTint(model));
+        material.SetShaderParameter("hover_center", new Vector2(16384f, 16384f));
+        material.SetShaderParameter("hover_amount", 0f);
+        _terrainMaterials[model] = material;
+        return material;
+    }
+
+    private static Color TerrainTint(string model) => model switch
+    {
+        "grass" => new Color(0.94f, 0.80f, 0.68f),
+        "grass-forest" => new Color(0.70f, 0.72f, 0.54f),
+        "grass-hill" => new Color(0.82f, 0.70f, 0.50f),
+        "sand" or "sand-rocks" => new Color(0.84f, 1.00f, 1.02f),
+        "water" or "water-rocks" => new Color(0.32f, 0.46f, 0.62f),
+        "stone-mountain" => new Color(0.62f, 0.66f, 0.72f),
+        "stone-hill" => new Color(0.70f, 0.73f, 0.78f),
+        "stone" or "stone-rocks" => new Color(0.75f, 0.78f, 0.84f),
+        "dirt" or "dirt-lumber" => new Color(0.92f, 0.92f, 0.84f),
+        _ => Colors.White,
+    };
+
+    /// <summary>
+    /// Paints the supply overlay into the terrain instances. Each value is the
+    /// wash colour (linear RGB) with alpha as the blend strength; hexes without an
+    /// entry are cleared.
+    /// </summary>
+    public void SetSupplyTints(IReadOnlyDictionary<Hex, Color> tints)
+    {
+        _supplyTints.Clear();
+        foreach ((Hex hex, Color tint) in tints)
+            _supplyTints[hex] = tint;
+        ApplySupplyTints();
+    }
+
+    private void ApplySupplyTints()
+    {
+        foreach ((Hex hex, (MultiMeshInstance3D layer, int index)) in _terrainInstances)
+        {
+            Color tint = _supplyTints.TryGetValue(hex, out Color value)
+                ? value
+                : new Color(0f, 0f, 0f, 0f);
+            layer.Multimesh.SetInstanceCustomData(index, tint);
+        }
+    }
+
+    /// <summary>Drapes the hover highlight onto the hovered tile's surface.</summary>
+    public void SetHover(Hex? hex)
+    {
+        Vector2 center = hex is { } coord
+            ? MapProjection.HexXZ(coord)
+            : new Vector2(16384f, 16384f);
+        float amount = hex is null ? 0f : 1f;
+        foreach (ShaderMaterial material in _terrainMaterials.Values)
+        {
+            material.SetShaderParameter("hover_center", center);
+            material.SetShaderParameter("hover_amount", amount);
         }
     }
 

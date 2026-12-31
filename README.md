@@ -338,14 +338,26 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 - Terrain, buildings, extractors and wagons are Kenney Hexagon Kit GLB models.
   Tiles use one MultiMesh per model for cheap batching; cosmetic variants (rocks,
   rotated forests/mountains) are deterministic from the hex coordinate.
+- The tiles share one lit shader (`Game/shaders/terrain_supply.gdshader`) that
+  samples the Kenney palette and grades each tile kind (greener vegetation,
+  deeper water, grey mountains, warm sand) instead of showing the raw pastel
+  palette. Lighting is a raking warm sun plus a low neutral ambient, so tile
+  sides, trees and mountains are modelled rather than washed flat.
+- Supply coverage is painted onto the tile surface: each hex carries a per-instance
+  wash colour/strength in the terrain MultiMesh, blended by the same shader. It
+  therefore follows hills, slopes and the camera, and is occluded by buildings and
+  trees. Hatches, lost-hex crosses and coverage borders stay as crisp 2D marks
+  that redraw whenever the camera moves.
+- The hover highlight is drawn in world space by the same shader and drapes over
+  the hovered tile (including raised terrain).
 - Buildings raise their tile: forests lose their trees under a building or
   extractor so models never intersect props.
 - The camera tilts 55° and orbits nowhere: same pan (WASD/arrows, middle-drag),
   wheel zoom-to-cursor and `Home` fit as before. Panning and zooming are clamped
   to the map, and hex picking is height-aware so hills and mountains click
   correctly.
-- Roads are raised 3D ribbons that fade when unfocused; routes, supply fields,
-  selection, badges, bars and warnings remain 2D overlays projected into screen
+- Roads are raised 3D ribbons that fade when unfocused; routes, selection,
+  badges, bars, hatch marks and warnings remain 2D overlays projected into screen
   space, so they always line up with the tilted tiles.
 - Asset credit: Kenney *Hexagon Kit* (CC0), `Game/assets/kenney_hexagon-kit/`.
 
@@ -353,7 +365,9 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 
 - `BP_SCREENSHOT=/path.png`, `BP_DEBUG_LAYOUT=1`, `BP_DEBUG_INPUT=1`,
   `BP_DEBUG_BUILD=depot` as before. `BP_DEBUG_LAYOUT` also reports the
-  screen↔hex projection round-trip for the whole map.
+  screen↔hex projection round-trip for the whole map and sample terrain/supply
+  colours. `BP_DEBUG_HOVER=q,r` locks the hover highlight to an axial hex
+  (useful for screenshots).
 
 ## Assumptions and decisions
 
