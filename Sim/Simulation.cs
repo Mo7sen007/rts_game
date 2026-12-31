@@ -40,6 +40,7 @@ public sealed class Simulation
     private readonly List<SimEvent> _events = new();
     private readonly List<CombatStrike> _strikes = new();
     private readonly List<BuildingStrike> _buildingStrikes = new();
+    private readonly Dictionary<Faction, AiController> _aiControllers = new();
     private readonly Dictionary<(Faction Owner, SquadType Type), int> _recruitSerial = new();
     private readonly List<Battle> _battles = new();
     private HashSet<int> _engagedLastTick = new();
@@ -69,6 +70,20 @@ public sealed class Simulation
     public IReadOnlyList<BuildingStrike> BuildingStrikesThisTick => _buildingStrikes;
     /// <summary>Current battle clusters (rebuilt every tick).</summary>
     public IReadOnlyList<Battle> Battles => _battles;
+
+    /// <summary>Registers (or replaces) the AI controller for a faction.</summary>
+    public void RegisterAiController(AiController controller)
+    {
+        if (controller.Owner == Faction.Neutral)
+            throw new ArgumentOutOfRangeException(nameof(controller), "AI cannot control Neutral.");
+        _aiControllers[controller.Owner] = controller;
+    }
+
+    public AiController? AiControllerFor(Faction owner) =>
+        _aiControllers.TryGetValue(owner, out AiController? controller) ? controller : null;
+
+    public IReadOnlyList<AiController> AiControllers =>
+        _aiControllers.Values.OrderBy(c => (int)c.Owner).ToArray();
 
     public Simulation(Balance balance, HexMap map, ulong? seed = null)
     {
@@ -358,6 +373,12 @@ public sealed class Simulation
         bool networkChanged = false;
         _strikes.Clear();
         _buildingStrikes.Clear();
+
+        foreach (Faction faction in new[] { Faction.Player, Faction.Enemy })
+        {
+            if (_aiControllers.TryGetValue(faction, out AiController? controller))
+                controller.Tick(this);
+        }
 
         foreach (Extractor extractor in _extractors)
             extractor.Produce(Balance);
@@ -1104,10 +1125,14 @@ public sealed class Simulation
     /// Right-click order: prioritise one enemy squad and close in if out of range.
     /// Returns true when at least one selected squad accepted the order.
     /// </summary>
-    public bool IssueFocusOrder(IEnumerable<int> squadIds, int targetSquadId)
+    public bool IssueFocusOrder(IEnumerable<int> squadIds, int targetSquadId) =>
+        IssueFocusOrder(squadIds, targetSquadId, Faction.Player);
+
+    public bool IssueFocusOrder(IEnumerable<int> squadIds, int targetSquadId, Faction owner)
     {
         Squad? target = GetSquad(targetSquadId);
-        if (target is null || !target.IsAlive || target.Owner != Faction.Enemy)
+        if (target is null || !target.IsAlive ||
+            target.Owner == owner || target.Owner == Faction.Neutral)
             return false;
 
         int issued = 0;
@@ -1115,7 +1140,7 @@ public sealed class Simulation
         {
             Squad? squad = GetSquad(id);
             if (squad is null ||
-                squad.Owner != Faction.Player ||
+                squad.Owner != owner ||
                 !squad.IsAlive ||
                 squad.IsRouting)
                 continue;
@@ -1422,17 +1447,28 @@ public sealed class Simulation
 
     private Hex? FindDeployHex(Building town)
     {
-        Hex? best = null;
+        // First pass: a completely free adjacent hex.
         foreach (Hex candidate in NeighborHexes(town.Position).OrderBy(h => h.Q).ThenBy(h => h.R))
         {
             if (!Map.Contains(candidate) || !Map.IsPassable(candidate)) continue;
             if (BuildingAt(candidate) is not null) continue;
             if (Map.SiteAt(candidate) is not null) continue;
             if (_squads.Any(s => s.IsAlive && s.Position == candidate)) continue;
-            best = candidate;
-            break;
+            return candidate;
         }
-        return best;
+
+        // Fallback (corner towns whose neighbours got built on): spawn on a
+        // friendly building hex; the squad can move off next tick.
+        foreach (Hex candidate in NeighborHexes(town.Position).OrderBy(h => h.Q).ThenBy(h => h.R))
+        {
+            if (!Map.Contains(candidate) || !Map.IsPassable(candidate)) continue;
+            if (Map.SiteAt(candidate) is not null) continue;
+            if (ExtractorAt(candidate) is not null) continue;
+            if (_squads.Any(s => s.IsAlive && s.Owner != town.Owner && s.Position == candidate)) continue;
+            return candidate;
+        }
+
+        return null;
     }
 
     private static IEnumerable<Hex> NeighborHexes(Hex center)

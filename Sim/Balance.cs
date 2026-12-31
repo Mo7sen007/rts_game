@@ -397,6 +397,7 @@ public sealed class Balance
     public SquadRules Squads { get; }
     public CombatRules Combat { get; }
     public RecruitRules Recruit { get; }
+    public AiRules Ai { get; }
     public IReadOnlyDictionary<SquadType, SquadTypeDef> SquadTypes { get; }
     public LogisticsRules Logistics { get; }
     public EconomyRules Economy { get; }
@@ -419,6 +420,7 @@ public sealed class Balance
         SquadRules squads,
         CombatRules combat,
         RecruitRules recruit,
+        AiRules ai,
         IReadOnlyDictionary<SquadType, SquadTypeDef> squadTypes,
         LogisticsRules logistics,
         EconomyRules economy,
@@ -440,6 +442,7 @@ public sealed class Balance
         Squads = squads;
         Combat = combat;
         Recruit = recruit;
+        Ai = ai;
         SquadTypes = squadTypes;
         Logistics = logistics;
         Economy = economy;
@@ -869,6 +872,66 @@ public sealed class Balance
             countered.CounteredBy = def.Type;
         }
 
+        // ------------------------------------------------------------------ ai
+        AiDto aiDto = dto.Ai ?? new AiDto();
+        Require(aiDto.StrategySeconds > 0, "ai.strategySeconds must be positive.");
+        Require(aiDto.StanceMinSeconds > 0, "ai.stanceMinSeconds must be positive.");
+        Require(aiDto.FirstRaidSeconds >= 0, "ai.firstRaidSeconds must not be negative.");
+        Require(aiDto.ThreatRadius >= 0, "ai.threatRadius must not be negative.");
+        Require(aiDto.MaxOpsPerTick > 0, "ai.maxOpsPerTick must be positive.");
+        Require(aiDto.MaxRoadCandidatesPerStrategy > 0,
+            "ai.maxRoadCandidatesPerStrategy must be positive.");
+        Require(aiDto.RoadHorizonTrips > 0, "ai.roadHorizonTrips must be positive.");
+        Require(aiDto.PathCacheSize > 0, "ai.pathCacheSize must be positive.");
+        Require(aiDto.TimberReserve >= 0 && aiDto.FoodReserve >= 0,
+            "ai reserves must not be negative.");
+        Require(aiDto.JitterPermille is >= 0 and <= 1000,
+            "ai.jitterPermille must be between 0 and 1000.");
+
+        var aiProfiles = new Dictionary<AiProfile, AiProfileWeights>();
+        foreach ((string key, AiProfileDto? value) in aiDto.Profiles ?? new Dictionary<string, AiProfileDto>())
+        {
+            if (value is null) continue;
+            AiProfile profile = key.Trim().ToLowerInvariant() switch
+            {
+                "builder" => AiProfile.Builder,
+                "raider" => AiProfile.Raider,
+                "rusher" => AiProfile.Rusher,
+                _ => throw new InvalidDataException($"balance.json: unknown ai profile '{key}'."),
+            };
+            Require(!aiProfiles.ContainsKey(profile), $"balance.json: duplicate ai profile '{key}'.");
+            Require(
+                value.Expand >= 0 && value.Defend >= 0 && value.Raid >= 0 && value.Siege >= 0 &&
+                value.Recruit >= 0 && value.BuildRoad >= 0 && value.RepairRoad >= 0 &&
+                value.Shipment >= 0 && value.BuildBuilding >= 0 && value.Upgrade >= 0 &&
+                value.Guard >= 0 && value.Pikeman >= 0 && value.Cavalry >= 0 &&
+                value.Archer >= 0 && value.Catapult >= 0,
+                $"ai.profiles[{key}] weights must not be negative.");
+            Require(value.TargetWarehouses >= 0,
+                $"ai.profiles[{key}].targetWarehouses must not be negative.");
+            aiProfiles[profile] = new AiProfileWeights(
+                value.Expand, value.Defend, value.Raid, value.Siege, value.Recruit,
+                value.BuildRoad, value.RepairRoad, value.Shipment, value.BuildBuilding,
+                value.Upgrade, value.Guard, value.Pikeman, value.Cavalry, value.Archer,
+                value.Catapult, value.TargetWarehouses);
+        }
+
+        Require(aiProfiles.Count == 3,
+            "balance.json: ai.profiles needs builder, raider and rusher.");
+        var ai = new AiRules(
+            Math.Max(1, (int)((long)aiDto.StrategySeconds * ticksPerSecond)),
+            Math.Max(1, (int)((long)aiDto.StanceMinSeconds * ticksPerSecond)),
+            (int)((long)aiDto.FirstRaidSeconds * ticksPerSecond),
+            aiDto.ThreatRadius,
+            aiDto.MaxOpsPerTick,
+            aiDto.MaxRoadCandidatesPerStrategy,
+            aiDto.RoadHorizonTrips,
+            aiDto.PathCacheSize,
+            aiDto.TimberReserve,
+            aiDto.FoodReserve,
+            aiDto.JitterPermille,
+            aiProfiles);
+
         return new Balance(
             dto.SchemaVersion,
             dto.CostScale,
@@ -890,6 +953,7 @@ public sealed class Balance
                 sq.MaxHealthPermille),
             combat,
             recruit,
+            ai,
             squadTypes,
             new LogisticsRules(
                 lg.WagonCapacity,
@@ -965,6 +1029,7 @@ public sealed class Balance
         public SupplyDto? Supply { get; set; } = new();
         public CombatDto? Combat { get; set; } = new();
         public RecruitDto? Recruit { get; set; } = new();
+        public AiDto? Ai { get; set; } = new();
         public List<SquadTypeDto>? SquadTypes { get; set; } = new();
     }
 
@@ -1027,6 +1092,42 @@ public sealed class Balance
         public int SecondsPerSquad { get; set; } = 10;
         public int BaseSquadLimit { get; set; } = 8;
         public int WarehouseSquadLimitBonus { get; set; } = 2;
+    }
+
+    private sealed class AiDto
+    {
+        public int StrategySeconds { get; set; } = 5;
+        public int StanceMinSeconds { get; set; } = 20;
+        public int FirstRaidSeconds { get; set; } = 180;
+        public int ThreatRadius { get; set; } = 4;
+        public int MaxOpsPerTick { get; set; } = 400;
+        public int MaxRoadCandidatesPerStrategy { get; set; } = 3;
+        public int RoadHorizonTrips { get; set; } = 20;
+        public int PathCacheSize { get; set; } = 128;
+        public int TimberReserve { get; set; } = 40;
+        public int FoodReserve { get; set; } = 40;
+        public int JitterPermille { get; set; } = 250;
+        public Dictionary<string, AiProfileDto>? Profiles { get; set; }
+    }
+
+    private sealed class AiProfileDto
+    {
+        public int Expand { get; set; } = 1000;
+        public int Defend { get; set; } = 1000;
+        public int Raid { get; set; }
+        public int Siege { get; set; }
+        public int Recruit { get; set; } = 1000;
+        public int BuildRoad { get; set; } = 1000;
+        public int RepairRoad { get; set; } = 1000;
+        public int Shipment { get; set; } = 1000;
+        public int BuildBuilding { get; set; } = 1000;
+        public int Upgrade { get; set; } = 1000;
+        public int Guard { get; set; } = 800;
+        public int Pikeman { get; set; } = 1000;
+        public int Cavalry { get; set; } = 1000;
+        public int Archer { get; set; } = 1000;
+        public int Catapult { get; set; }
+        public int TargetWarehouses { get; set; } = 1;
     }
 
     private sealed class SquadTypeDto

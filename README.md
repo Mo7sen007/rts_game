@@ -2,14 +2,18 @@
 
 A logistics-first RTS prototype in Godot 4.8 (.NET) and C#.
 
-**Current stage: Milestone 6, Stage 2 — recruiting and siege.** Enemy AI and
-victory are Stage 3 and not started.
+**Current stage: Milestone 6, Stage 3 Step 1 — enemy AI economy and roads.**
+Combat tactics/raids (Step 2) and the headless runner/report (Step 3) are not
+started.
 
 Milestone 6 Stage 1 added three unit types, seeded combat, counters, terrain
 defence, supply/hunger modifiers, routs, retreats, supply healing, auto-attacks,
-focus orders and battle presentation. **Stage 2** adds town recruiting queues,
+focus orders and battle presentation. **Stage 2** added town recruiting queues,
 army limits, rally points, building hit points and destruction, the Siege
-Workshop and catapults.
+Workshop and catapults. **Stage 3 Step 1** adds a fair, deterministic AI
+opponent (Builder by default) that runs its economy: shipments, roads/repairs,
+warehouses/workshop placement, upgraded depots, basic recruiting, rally points
+and road guards — always through the same commands and costs a player has.
 
 The map now renders as a 3D Kenney hex-tile world under a fixed, slightly tilted
 orthographic camera. Rules and controls are unchanged; overlays project onto the
@@ -288,6 +292,28 @@ blocks (and shows it on the map), while the long eastern loop keeps the depot
 linked. The two old ford crossings remain neutral pre-built roads that cannot
 be sabotaged.
 
+## Enemy AI (Stage 3 Step 1: economy and roads)
+
+The enemy is controlled by a deterministic plain-C# `AiController` that only
+issues the same commands a player can, at the same costs. Strategy runs every
+**5 s**; stance (`Expand`/`Defend`) is held for at least **20 s** unless the
+town is threatened, which forces `Defend` immediately. Candidate jobs —
+shipments, roads, repairs, buildings, upgrades, recruiting, guards, rally —
+are scored by profile weights, value, cost, distance and risk, and the best are
+executed within an operation budget (path caching and per-strategy candidate
+caps spread the work; decisions never depend on wall-clock time).
+
+In Step 1 the AI links extractors and supply buildings with shipments, builds
+roads when the time saved over a 20-trip horizon beats the timber cost, repairs
+destroyed segments on its own routes, places warehouses and a Siege Workshop,
+upgrades depots, keeps the town queue recruiting, sets a rally point and guards
+critical (especially bridge) segments. Combat tactics, raids, siege and capture
+are Step 2; the headless AI-vs-AI runner and F4 overlay are Step 3. Three
+profiles (**Builder** default, **Raider**, **Rusher**) differ only by weights
+and warehouse targets in `balance.json`. `BP_AI_PROFILE=raider|rusher` selects
+one for testing and `BP_NO_AI=1` disables the AI; `F3` shows its stance, task
+count and operation usage.
+
 ## Alerts
 
 The latest alert is shown top-right and `G` jumps the camera to it. Alerts are
@@ -364,7 +390,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-156 xUnit tests cover balance loading and validation, hex rules and A* (squad
+164 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, full vs effective coverage, per-faction lost/linked
 precedence, edge-squad support across band changes, drop-point micro-fields,
@@ -386,7 +412,10 @@ regen, focus orders and chasing, battle clusters and one-shot battle alerts,
 cavalry rations and unit speeds), plus Stage 2 siege (building HP, the workshop
 warehouse gate, recruiting payment/refunds/limits, catapult unlock and stats,
 rally spawning, melee damage to buildings, catapult bombardment, town walls,
-destruction cleanup and invulnerable construction sites).
+destruction cleanup and invulnerable construction sites), plus AI Step 1
+(balance cadence/budgets/profiles, shipment linking, warehouse/recruit spending
+through player commands, road building when the saving pays, stance defence
+override, operation budgets and determinism).
 
 ## Data
 
@@ -423,6 +452,11 @@ destruction cleanup and invulnerable construction sites).
     `townWallDefensePermille` 750; `townWallRadius` 1.
   - `recruit`: `secondsPerSquad` 10; `baseSquadLimit` 8;
     `warehouseSquadLimitBonus` 2.
+  - `ai`: strategy every 5 s, stance lock 20 s, first raid at 180 s (Step 2),
+    threat radius 4, operation budget 400/tick, at most 3 road candidates per
+    strategy tick, road horizon 20 trips, path cache 128, timber/food reserves
+    40, jitter 250 permille, and Builder/Raider/Rusher weight tables (task
+    weights, unit weights, warehouse targets 2/1/1).
   - `squadTypes`: pikeman 60 food / 20 timber, speed 900, meal 1, range 1,
     counters cavalry; cavalry 90/30, speed 1600, meal 2, range 1, counters
     archers; archer 50/40, speed 1000, meal 1, range 3, melee damage 500,
@@ -478,6 +512,8 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
   `BP_DEBUG_DROP=0` opens drop mode; `BP_DEBUG_DROP=<buildingId>` also selects
   that building as the drop source. `BP_DEBUG_TOWN=1` selects your town at
   startup so the recruit/rally card is visible for screenshots.
+  `BP_AI_PROFILE=builder|raider|rusher` selects the enemy profile
+  (default Builder); `BP_NO_AI=1` disables the enemy AI.
 
 ## Assumptions and decisions
 
@@ -492,8 +528,8 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 3. **Repair is ordered with the Road tool** by dragging over destroyed own
    segments; repair work pauses while an enemy squad is within 1 hex.
 4. **Only opposing squads sabotage roads owned by Player/Enemy**; neutral map
-   roads are permanent. Enemy roads are never repaired automatically (there is
-   no enemy AI yet), so cutting them sticks.
+   roads are permanent. The Step 1 AI repairs destroyed segments on its own
+   committed routes; there is no automatic repair elsewhere.
 5. **Guard road patrols between the selected segment's passable endpoints**
    (a bridge over water is guarded from its land end). Guarding freezes enemy
    sabotage progress on segments with an endpoint within 1 hex of the guard.
@@ -582,3 +618,17 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
     building issues a siege order.
 32. **Town walls:** a defender within 1 hex of a living friendly town takes 25%
     less damage. The bonus stops immediately when the town is destroyed.
+33. **AI fairness:** the controller only calls the same public commands a player
+    can (build, road, shipment, recruit, rally, upgrade, guard, focus, retreat,
+    drop) and pays the same costs from its own stocks. It is registered per
+    faction, so Step 3's headless runner can give it either side verbatim.
+34. **AI cadence and budgets:** strategy runs every 5 s with an operation budget
+    (`ai.maxOpsPerTick`) counted in candidate/path operations, a path cache
+    keyed by road-network revision, and at most a few road candidates per
+    strategy tick. Decisions never use wall-clock time, so a seed replays
+    exactly. Stance is locked for 20 s unless the town is threatened.
+35. **Step 1 scope:** economy and roads only — shipments, road building/repair,
+    warehouses/workshop placement, depot upgrades, basic recruiting, rally
+    points and guards. Combat tactics, raids, siege/capture are Step 2; the
+    headless runner, report and F4 overlay are Step 3. Spawning falls back to a
+    friendly building hex when every adjacent hex is built on.

@@ -148,6 +148,18 @@ public sealed partial class GameRoot : Node2D
         Balance balance = Balance.LoadFromJson(balanceJson);
         HexMap map = HexMap.LoadFromJson(mapJson, balance);
         _sim = new Simulation(balance, map);
+        if (OS.GetEnvironment("BP_NO_AI") != "1")
+        {
+            AiProfile profile = (OS.GetEnvironment("BP_AI_PROFILE") ?? string.Empty)
+                .Trim().ToLowerInvariant() switch
+            {
+                "raider" => AiProfile.Raider,
+                "rusher" => AiProfile.Rusher,
+                _ => AiProfile.Builder,
+            };
+            _sim.RegisterAiController(new AiController(
+                Faction.Enemy, profile, unchecked(balance.Seed * 2UL + 7919UL)));
+        }
         _clock = new SimClock(balance.TicksPerSecond, balance.Clock.SpeedMultipliers, balance.Clock.MaxCatchUpSteps);
 
         _world3D = new WorldView3D { Name = "World3D" };
@@ -570,10 +582,19 @@ public sealed partial class GameRoot : Node2D
         if (_hud is null || _sim is null || _projection is null || _clock is null) return;
         if (!_hud.DebugVisible) return;
 
+        string aiLine = string.Empty;
+        if (_sim.AiControllerFor(Faction.Enemy) is { } ai)
+        {
+            aiLine =
+                $"ai enemy {ai.Profile}/{ai.Stance}  ·  tasks {ai.LastTasks.Count}  ·  " +
+                $"ops {ai.OpsThisTick} (max {ai.MaxOpsObserved})  ·  failed {ai.FailedCommands}\n";
+        }
+
         Vector2 view = GetViewportRect().Size;
         _hud.SetDebugText(
             $"tick {_sim.TickCount}  ·  {_sim.TickCount / (double)_sim.Balance.TicksPerSecond:0.0}s\n" +
             $"seed {_sim.Balance.Seed}\n" +
+            aiLine +
             $"zoom {_projection.Zoom:0.00}\u00d7  ·  fit {_projection.FitZoom:0.00}\u00d7\n" +
             $"speed {_clock.Speed}\u00d7  ·  {(_clock.IsPaused ? "paused" : "running")}  ·  {_clock.PendingTicks:0.00} ticks queued\n" +
             $"wagons {_sim.WagonsInUse(Faction.Player)}/{_sim.WagonPoolCapacity(Faction.Player)}  ·  " +
