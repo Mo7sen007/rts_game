@@ -239,6 +239,7 @@ public sealed partial class GameRoot : Node2D
         _hud.DraftAction += OnDraftAction;
         _hud.ShipmentAction += OnShipmentAction;
         _hud.RetreatPressed += OrderRetreat;
+        _hud.RestartPressed += RestartMatch;
         _hud.RecruitPressed += OnRecruitPressed;
         _hud.RallyPressed += OnRallyPressed;
         _hud.CancelRecruitPressed += OnCancelRecruitPressed;
@@ -454,6 +455,7 @@ public sealed partial class GameRoot : Node2D
         _hud.MoveTooltip(GetViewport().GetMousePosition());
         MaybeTakeScreenshot();
         UpdatePerfReport(delta);
+        UpdateCaptureAndVictory();
     }
 
     /// <summary>Detects the route or road segment under the cursor so it can be brightened.</summary>
@@ -4258,6 +4260,40 @@ public sealed partial class GameRoot : Node2D
 
     // ------------------------------------------------------------- events / notices
 
+    private void UpdateCaptureAndVictory()
+    {
+        if (_sim is null || _hud is null) return;
+
+        if (_sim.Winner is { } winner)
+        {
+            _hud.SetCapture(string.Empty, 0f, TokenArt.Gold);
+            _hud.SetVictory(winner == Faction.Player ? "VICTORY" : "DEFEAT");
+            return;
+        }
+
+        int progress = _sim.CaptureProgressTicks(Faction.Enemy);
+        if (progress <= 0)
+        {
+            _hud.SetCapture(string.Empty, 0f, TokenArt.Gold);
+            return;
+        }
+
+        MapSite? town = _sim.Map.Sites.FirstOrDefault(s =>
+            s.Kind == MapSiteKind.Town && s.Owner == Faction.Enemy);
+        string name = town?.Name ?? "Enemy town";
+        float fraction = (float)progress / _sim.Balance.Ai.CaptureTicks;
+        _hud.SetCapture(
+            $"CAPTURING {name}  ·  {progress / (double)_sim.Balance.TicksPerSecond:0.0}s / " +
+            $"{_sim.Balance.Ai.CaptureTicks / (double)_sim.Balance.TicksPerSecond:0.0}s",
+            fraction,
+            TokenArt.Gold);
+    }
+
+    private void RestartMatch()
+    {
+        GetTree().ReloadCurrentScene();
+    }
+
     private void HandleEvents()
     {
         if (_sim is null || _hud is null) return;
@@ -4291,6 +4327,8 @@ public sealed partial class GameRoot : Node2D
                     ($"{simEvent.Subject} was destroyed!", NoticeColor),
                 SimEventKind.BuildingDestroyed =>
                     ($"Enemy {simEvent.Subject} destroyed.", ConfirmColor),
+                SimEventKind.MatchWon =>
+                    (simEvent.Faction == Faction.Player ? "Victory!" : "Defeat!", TokenArt.Gold),
                 SimEventKind.DropArrived =>
                     ("Drop point delivered — waiting for a friendly squad.", BuildWarnColor),
                 SimEventKind.DropAccepted =>

@@ -100,6 +100,16 @@ public sealed class AiProfileWeights
 public sealed class AiRules
 {
     public int StrategyTicks { get; }
+    public int TacticsTicks { get; }
+    public int CaptureTicks { get; }
+    public int FoodSafetyPermille { get; }
+    public int RetreatRatioPermille { get; }
+    public int ReinforcePermille { get; }
+    public int SearchRadius { get; }
+    public int ReinforceRadius { get; }
+    public int RaidCandidatesPerTick { get; }
+    public int RaidDefenderRadius { get; }
+    public int RaidDefenderDiscountPermille { get; }
     public int StanceMinTicks { get; }
     public int FirstRaidTicks { get; }
     public int ThreatRadius { get; }
@@ -114,6 +124,16 @@ public sealed class AiRules
 
     internal AiRules(
         int strategyTicks,
+        int tacticsTicks,
+        int captureTicks,
+        int foodSafetyPermille,
+        int retreatRatioPermille,
+        int reinforcePermille,
+        int searchRadius,
+        int reinforceRadius,
+        int raidCandidatesPerTick,
+        int raidDefenderRadius,
+        int raidDefenderDiscountPermille,
         int stanceMinTicks,
         int firstRaidTicks,
         int threatRadius,
@@ -127,6 +147,16 @@ public sealed class AiRules
         IReadOnlyDictionary<AiProfile, AiProfileWeights> profiles)
     {
         StrategyTicks = strategyTicks;
+        TacticsTicks = tacticsTicks;
+        CaptureTicks = captureTicks;
+        FoodSafetyPermille = foodSafetyPermille;
+        RetreatRatioPermille = retreatRatioPermille;
+        ReinforcePermille = reinforcePermille;
+        SearchRadius = searchRadius;
+        ReinforceRadius = reinforceRadius;
+        RaidCandidatesPerTick = raidCandidatesPerTick;
+        RaidDefenderRadius = raidDefenderRadius;
+        RaidDefenderDiscountPermille = raidDefenderDiscountPermille;
         StanceMinTicks = stanceMinTicks;
         FirstRaidTicks = firstRaidTicks;
         ThreatRadius = threatRadius;

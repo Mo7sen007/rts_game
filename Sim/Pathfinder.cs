@@ -118,6 +118,10 @@ public sealed class HexPathfinder
 
     public PathResult? FindWagonPath(Hex start, Hex goal) => Find(start, goal, wagon: true);
 
+    /// <summary>Wagon path that may not use one specific edge (raid valuation).</summary>
+    public PathResult? FindWagonPathAvoiding(Hex start, Hex goal, HexEdge banned) =>
+        Find(start, goal, wagon: true, banned);
+
     /// <summary>Path through ordered stops, summing each leg. Null if any leg is unreachable.</summary>
     public PathResult? FindPathVia(IReadOnlyList<Hex> stops, bool wagon)
     {
@@ -138,7 +142,7 @@ public sealed class HexPathfinder
         return new PathResult(combined, total);
     }
 
-    private PathResult? Find(Hex start, Hex goal, bool wagon)
+    private PathResult? Find(Hex start, Hex goal, bool wagon, HexEdge? banned = null)
     {
         if (!_map.Contains(start) || !_map.Contains(goal))
             return null;
@@ -167,6 +171,8 @@ public sealed class HexPathfinder
             {
                 Hex next = current + direction;
                 if (closed.Contains(next)) continue;
+                if (banned is { } bannedEdge && new HexEdge(current, next).Equals(bannedEdge))
+                    continue;
 
                 int step = wagon
                     ? WagonPathStepCost(_map, _balance, _roads, current, next)

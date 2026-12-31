@@ -23,6 +23,7 @@ public enum SimEventKind
     RecruitCompleted,
     RecruitCancelled,
     ExtractorCompleted,
+    MatchWon,
 }
 
 public sealed record SimEvent(

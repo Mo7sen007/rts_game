@@ -56,6 +56,14 @@ public sealed class Simulation
     private readonly Queue<Squad> _clusterQueue = new();
     private readonly List<Shipment> _shipmentOrderCache = new();
     private bool _shipmentOrderDirty = true;
+    private readonly Dictionary<Faction, int> _captureProgress = new();
+
+    /// <summary>Set when a faction captures the enemy town; the sim then freezes.</summary>
+    public Faction? Winner { get; private set; }
+
+    /// <summary>Capture progress (ticks) against the given defender's town.</summary>
+    public int CaptureProgressTicks(Faction defender) =>
+        _captureProgress.TryGetValue(defender, out int ticks) ? ticks : 0;
 
     /// <summary>Optional wall-clock profiling (debug only; never affects decisions).</summary>
     public bool PerfEnabled { get; set; }
@@ -397,6 +405,7 @@ public sealed class Simulation
         bool networkChanged = false;
         _strikes.Clear();
         _buildingStrikes.Clear();
+        if (Winner is not null) return;
 
         long perfStart = PerfEnabled ? Stopwatch.GetTimestamp() : 0;
 
@@ -453,6 +462,7 @@ public sealed class Simulation
             PerfSamples++;
         }
         TickRecruiting();
+        TickCapture();
 
         if (TickRoadProjects())
             networkChanged = true;
@@ -1205,6 +1215,57 @@ public sealed class Simulation
         _engagedLastTick = _engagedScratch;
         _engagedScratch = previous;
         _engagedScratch.Clear();
+    }
+
+    // ------------------------------------------------------------ capture
+
+    private void TickCapture()
+    {
+        if (Winner is not null) return;
+
+        foreach (Faction defender in new[] { Faction.Player, Faction.Enemy })
+        {
+            Faction attacker = defender == Faction.Player ? Faction.Enemy : Faction.Player;
+            Hex? townHex = null;
+            foreach (MapSite site in Map.Sites)
+            {
+                if (site.Kind == MapSiteKind.Town && site.Owner == defender)
+                {
+                    townHex = site.Position;
+                    break;
+                }
+            }
+            if (townHex is not { } target) continue;
+
+            bool anyAttacker = false;
+            bool anyDefender = false;
+            foreach (Squad squad in _squads)
+            {
+                if (!squad.IsAlive) continue;
+                if (squad.Position.DistanceTo(target) > 1) continue;
+                if (squad.Owner == attacker) anyAttacker = true;
+                else if (squad.Owner == defender) anyDefender = true;
+            }
+
+            int progress = CaptureProgressTicks(defender);
+            if (anyAttacker && !anyDefender)
+            {
+                progress++;
+                if (progress >= Balance.Ai.CaptureTicks)
+                {
+                    _captureProgress[defender] = progress;
+                    Winner = attacker;
+                    Emit(SimEventKind.MatchWon, attacker, "Victory", target);
+                    return;
+                }
+            }
+            else if (!anyAttacker && progress > 0)
+            {
+                progress--;
+            }
+
+            _captureProgress[defender] = progress;
+        }
     }
 
     // ------------------------------------------------------------ combat orders

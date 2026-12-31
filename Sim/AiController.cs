@@ -29,9 +29,16 @@ public sealed class AiController
 
     private readonly SimRandom _random;
     private long _nextStrategyTick;
+    private long _nextTacticsTick;
     private int _roadCursor;
+    private int _raidCursor;
     private int _strategyPhase = -1;
     private Metrics _pendingMetrics;
+    private readonly Dictionary<int, Hex> _requestedDrops = new();
+    private readonly List<HexEdge> _raidScratch = new();
+    private HexEdge? _raidEdge;
+    private int _raidSquadId;
+    private long _raidUntilTick;
 
     private Simulation? _pathSim;
     private HexPathfinder? _pathfinder;
@@ -43,7 +50,8 @@ public sealed class AiController
     private readonly List<Shipment> _shipmentScratch = new();
     private readonly Dictionary<HexEdge, int> _edgeUseScratch = new();
 
-    private readonly record struct PathKey(Hex From, Hex To, bool Wagon, long Revision);
+    private readonly record struct PathKey(
+        Hex From, Hex To, bool Wagon, long Revision, bool HasBanned, Hex BannedA, Hex BannedB);
 
     private sealed class AiTaskPlan
     {
@@ -107,6 +115,11 @@ public sealed class AiController
         if (sim.TickCount < _nextStrategyTick)
         {
             CheckTownAttackOverride(sim);
+            if (sim.TickCount >= _nextTacticsTick)
+            {
+                _nextTacticsTick = sim.TickCount + rules.TacticsTicks;
+                RunTactics(sim);
+            }
             return;
         }
 
@@ -266,9 +279,31 @@ public sealed class AiController
         if (metrics.Town is not null && metrics.Town.Health < metrics.Town.MaxHealth)
             defendBase += 400;
 
-        AiStance chosen = weights.Defend * defendBase > weights.Expand * expandBase
-            ? AiStance.Defend
-            : AiStance.Expand;
+        int raidBase = sim.TickCount >= sim.Balance.Ai.FirstRaidTicks
+            ? (metrics.OwnHealth > metrics.EnemyHealth ? 800 : 200)
+            : 0;
+        int siegeBase = metrics.HasWorkshop &&
+                        metrics.OwnHealth * 1000 > metrics.EnemyHealth * 1100
+            ? 900
+            : 0;
+
+        AiStance chosen = AiStance.Expand;
+        int bestScore = weights.Expand * expandBase;
+        int defendScore = weights.Defend * defendBase;
+        if (defendScore > bestScore)
+        {
+            chosen = AiStance.Defend;
+            bestScore = defendScore;
+        }
+        int raidScore = weights.Raid * raidBase;
+        if (raidScore > bestScore)
+        {
+            chosen = AiStance.Raid;
+            bestScore = raidScore;
+        }
+        int siegeScore = weights.Siege * siegeBase;
+        if (siegeScore > bestScore)
+            chosen = AiStance.Siege;
 
         if (chosen != Stance)
         {
@@ -701,6 +736,30 @@ public sealed class AiController
             SquadTypeDef def = sim.Balance.SquadTypes[type];
             int score = weights.Recruit * weights.UnitWeight(type) / 1000 -
                         count * 150 - def.FoodCost / 2 - def.TimberCost / 2 + Jitter(sim);
+
+            // Counter the dominant enemy type by remaining health.
+            SquadType? dominant = null;
+            int dominantHealth = 0;
+            foreach (SquadType candidate in new[]
+                     {
+                         SquadType.Pikeman, SquadType.Cavalry,
+                         SquadType.Archer, SquadType.Catapult,
+                     })
+            {
+                int health = 0;
+                foreach (Squad enemy in sim.Squads)
+                    if (enemy.IsAlive && enemy.Owner != Owner && enemy.Type == candidate)
+                        health += enemy.HealthPermille;
+                if (health > dominantHealth)
+                {
+                    dominantHealth = health;
+                    dominant = candidate;
+                }
+            }
+            if (dominant is { } threat && def.Counters == threat)
+                score += 400;
+            if (type == SquadType.Catapult && Stance is AiStance.Siege or AiStance.Raid)
+                score += 300;
             if (!found || score > bestScore)
             {
                 found = true;
@@ -944,6 +1003,495 @@ public sealed class AiController
         return a.TargetHex.CompareTo(b.TargetHex);
     }
 
+    // ------------------------------------------------------------ tactics
+
+    private void RunTactics(Simulation sim)
+    {
+        if (sim.Winner is not null) return;
+        AiRules rules = sim.Balance.Ai;
+
+        foreach (Squad squad in sim.Squads)
+        {
+            if (!squad.IsAlive || squad.Owner != Owner) continue;
+            if (squad.IsRouting || squad.IsRetreating || squad.IsGuarding) continue;
+            if (!TrySpend(1)) return;
+
+            if (squad.HungerState != SquadHungerState.Normal)
+            {
+                HandleHungry(sim, squad);
+                continue;
+            }
+
+            Battle? battle = FindBattle(sim, squad.Id);
+            if (battle is not null)
+            {
+                int mine = Owner == Faction.Player ? battle.PlayerHealth : battle.EnemyHealth;
+                int theirs = Owner == Faction.Player ? battle.EnemyHealth : battle.PlayerHealth;
+                if (theirs > 0 && mine * 1000 < theirs * rules.RetreatRatioPermille)
+                {
+                    sim.IssueRetreat(new[] { squad.Id }, Owner);
+                    continue;
+                }
+            }
+
+            FocusCounterTarget(sim, squad);
+        }
+
+        ReinforceBattles(sim);
+        RunRaids(sim);
+        RunSiege(sim);
+    }
+
+    private Battle? FindBattle(Simulation sim, int squadId)
+    {
+        foreach (Battle battle in sim.Battles)
+            foreach (int id in battle.ParticipantIds)
+                if (id == squadId)
+                    return battle;
+        return null;
+    }
+
+    private void FocusCounterTarget(Simulation sim, Squad squad)
+    {
+        int radius = sim.Balance.Ai.SearchRadius;
+        Squad? best = null;
+        int bestScore = int.MinValue;
+
+        foreach (Squad enemy in sim.Squads)
+        {
+            if (!enemy.IsAlive || enemy.Owner == Owner || enemy.Owner == Faction.Neutral) continue;
+            int distance = squad.Position.DistanceTo(enemy.Position);
+            if (distance > radius) continue;
+
+            int score = -distance * 40;
+            if (squad.Def.Counters == enemy.Type) score += 1000;
+            else if (enemy.Def.Counters == squad.Type) score -= 800;
+            if (distance <= squad.Def.Range) score += 200;
+            if (enemy.MaxHealthPermille > 0)
+                score += (enemy.MaxHealthPermille - enemy.HealthPermille) * 1000 /
+                         enemy.MaxHealthPermille / 4;
+
+            if (score > bestScore ||
+                (score == bestScore && best is not null && enemy.Id < best.Id))
+            {
+                bestScore = score;
+                best = enemy;
+            }
+        }
+
+        if (best is null) return;
+        if (best.Id == squad.FocusTargetId || best.Id == squad.CombatTargetId) return;
+        sim.IssueFocusOrder(new[] { squad.Id }, best.Id, Owner);
+    }
+
+    private void ReinforceBattles(Simulation sim)
+    {
+        AiRules rules = sim.Balance.Ai;
+        foreach (Battle battle in sim.Battles)
+        {
+            int mine = Owner == Faction.Player ? battle.PlayerHealth : battle.EnemyHealth;
+            int theirs = Owner == Faction.Player ? battle.EnemyHealth : battle.PlayerHealth;
+            if (theirs <= 0 || mine * 1000 < theirs * rules.ReinforcePermille) continue;
+
+            int committed = 0;
+            foreach (Squad squad in sim.Squads)
+            {
+                if (committed >= 2) break;
+                if (!squad.IsAlive ||
+                    squad.Owner != Owner ||
+                    squad.IsRouting ||
+                    squad.IsRetreating ||
+                    squad.IsGuarding ||
+                    squad.IsMoving)
+                    continue;
+                if (FindBattle(sim, squad.Id) is not null) continue;
+                if (squad.Position.DistanceTo(battle.Center) > rules.ReinforceRadius) continue;
+                if (IsTownReserve(sim, squad)) continue;
+                if (!CanReachAndFeed(sim, squad, battle.Center, 0)) continue;
+                if (!TrySpend(10)) return;
+                if (sim.IssueGroupMove(new[] { squad.Id }, battle.Center, Owner))
+                    committed++;
+            }
+        }
+    }
+
+    private bool IsTownReserve(Simulation sim, Squad squad)
+    {
+        Building? town = OwnTown(sim);
+        if (town is null) return false;
+        if (squad.Position.DistanceTo(town.Position) > 2) return false;
+        int threat = int.MaxValue;
+        foreach (Squad enemy in sim.Squads)
+        {
+            if (!enemy.IsAlive || enemy.Owner == Owner || enemy.Owner == Faction.Neutral) continue;
+            threat = Math.Min(threat, enemy.Position.DistanceTo(town.Position));
+        }
+        return threat <= sim.Balance.Ai.ThreatRadius + 2;
+    }
+
+    private Building? OwnTown(Simulation sim)
+    {
+        Building? town = null;
+        foreach (Building building in sim.Buildings)
+        {
+            if (building.Owner == Owner &&
+                building.IsComplete &&
+                building.Def.Key == "town" &&
+                (town is null || building.Id < town.Id))
+                town = building;
+        }
+        return town;
+    }
+
+    // ------------------------------------------------------------ hunger
+
+    private bool HandleHungry(Simulation sim, Squad squad)
+    {
+        Building? feed = NearestFeedingBuilding(sim, squad, squad.Position, out int travelTicks);
+        int budget = FoodTicksLeft(sim, squad) * sim.Balance.Ai.FoodSafetyPermille / 1000;
+
+        if (feed is not null && travelTicks <= budget)
+        {
+            bool alreadyHeading = squad.IsMoving &&
+                                  squad.Path.Count > 0 &&
+                                  squad.Path[^1] == feed.Position;
+            if (!alreadyHeading && !squad.IsHeadingToSupply)
+                sim.IssueGroupMove(new[] { squad.Id }, feed.Position, Owner);
+            return true;
+        }
+
+        if (_requestedDrops.TryGetValue(squad.Id, out Hex requested))
+        {
+            foreach (DropWagon wagon in sim.DropWagons)
+                if (wagon.Owner == Owner && wagon.Target == requested)
+                    return true;
+            _requestedDrops.Remove(squad.Id);
+        }
+
+        return TryRequestDrop(sim, squad, out Hex target) &&
+               StoreDropRequest(squad.Id, target);
+    }
+
+    private bool StoreDropRequest(int squadId, Hex target)
+    {
+        _requestedDrops[squadId] = target;
+        return true;
+    }
+
+    private bool TryRequestDrop(Simulation sim, Squad squad, out Hex usedTarget)
+    {
+        usedTarget = squad.Position;
+        int foodCost = sim.Balance.Logistics.DropOffFood;
+
+        var targets = new List<Hex> { squad.Position };
+        foreach (Hex direction in Hex.Directions)
+            targets.Add(squad.Position + direction);
+
+        foreach (Hex target in targets)
+        {
+            if (!TrySpend(10)) return false;
+
+            Building? bestSource = null;
+            int bestCost = int.MaxValue;
+            foreach (Building source in sim.Buildings)
+            {
+                if (source.Owner != Owner ||
+                    !source.IsComplete ||
+                    source.Def.Key is not ("town" or "warehouse" or "depot") ||
+                    source.FoodStock < foodCost ||
+                    source.Id == squad.Id)
+                    continue;
+                PathResult? path = CachedPath(sim, source.Position, target, wagon: true);
+                if (path is null) continue;
+                if (path.Cost < bestCost ||
+                    (path.Cost == bestCost && bestSource is not null && source.Id < bestSource.Id))
+                {
+                    bestCost = path.Cost;
+                    bestSource = source;
+                }
+            }
+            if (bestSource is null) continue;
+
+            DropPreview? preview = sim.PreviewDropRequest(target, Owner, bestSource.Id);
+            if (preview is null || !preview.Legal) continue;
+            if (!TrySpend(15)) return false;
+            if (sim.TryStartDropRequest(target, Owner, bestSource.Id, out _, out _))
+            {
+                usedTarget = target;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int FoodTicksLeft(Simulation sim, Squad squad)
+    {
+        if (squad.HungerState == SquadHungerState.Normal &&
+            squad.IsSupported)
+            return int.MaxValue / 4;
+        int meal = Math.Max(1, squad.Def.MealSize);
+        int meals = (squad.CarriedFood + meal - 1) / meal;
+        return meals * sim.Balance.Squads.EatFoodEveryTicks;
+    }
+
+    private int EstimateSquadTicks(Simulation sim, Squad squad, int pathCost)
+    {
+        int tps = sim.Balance.TicksPerSecond;
+        int speed = Math.Max(1, sim.Balance.Squads.SpeedPermillePerSecond / tps);
+        speed = Math.Max(1, speed * squad.Def.SpeedPermille / 1000);
+        if (squad.IsSupported)
+            speed = Math.Max(1, speed * (1000 + sim.Balance.Squads.SuppliedSpeedBonusPermille) / 1000);
+        else if (squad.IsOutOfFood && !squad.IsHeadingToSupply)
+            speed = Math.Max(1, speed * (1000 - sim.Balance.Squads.HungrySpeedPenaltyPermille) / 1000);
+        return (pathCost + speed - 1) / speed;
+    }
+
+    private bool IsFeedingHex(Simulation sim, Hex hex)
+    {
+        foreach (Building building in sim.Buildings)
+        {
+            if (building.Owner != Owner ||
+                !building.IsComplete ||
+                building.FoodStock <= 0)
+                continue;
+            if (building.FieldHexes.Contains(hex)) return true;
+        }
+        return false;
+    }
+
+    private Building? NearestFeedingBuilding(
+        Simulation sim,
+        Squad squad,
+        Hex from,
+        out int travelTicks)
+    {
+        travelTicks = int.MaxValue;
+        Building? best = null;
+        foreach (Building building in sim.Buildings)
+        {
+            if (building.Owner != Owner ||
+                !building.IsComplete ||
+                building.FoodStock <= 0 ||
+                building.Def.Key is not ("town" or "warehouse" or "depot" or "camp"))
+                continue;
+            PathResult? path = CachedPath(sim, from, building.Position, wagon: false);
+            if (path is null) continue;
+            int ticks = EstimateSquadTicks(sim, squad, path.Cost);
+            if (ticks < travelTicks ||
+                (ticks == travelTicks && best is not null && building.Id < best.Id))
+            {
+                travelTicks = ticks;
+                best = building;
+            }
+        }
+        return best;
+    }
+
+    private bool CanReachAndFeed(Simulation sim, Squad squad, Hex destination, int extraTicks)
+    {
+        PathResult? path = CachedPath(sim, squad.Position, destination, wagon: false);
+        if (path is null) return false;
+        int travel = EstimateSquadTicks(sim, squad, path.Cost);
+        int need = travel + extraTicks;
+
+        if (!IsFeedingHex(sim, destination))
+        {
+            Building? feed = NearestFeedingBuilding(sim, squad, destination, out int backTicks);
+            if (feed is null) return false;
+            need += backTicks;
+        }
+
+        int budget = FoodTicksLeft(sim, squad) * sim.Balance.Ai.FoodSafetyPermille / 1000;
+        return need <= budget;
+    }
+
+    // ------------------------------------------------------------ raids
+
+    private void RunRaids(Simulation sim)
+    {
+        if (Stance != AiStance.Raid) return;
+        if (sim.TickCount < sim.Balance.Ai.FirstRaidTicks) return;
+        if (!TrySpend(5)) return;
+
+        _raidScratch.Clear();
+        foreach (RoadSegment segment in sim.Roads.Segments.Values)
+        {
+            if (segment.Owner == Owner ||
+                segment.Owner == Faction.Neutral ||
+                segment.State != RoadSegmentState.Active)
+                continue;
+            _raidScratch.Add(segment.Edge);
+        }
+        if (_raidScratch.Count == 0) return;
+        _raidScratch.Sort(static (a, b) =>
+        {
+            int byA = a.A.CompareTo(b.A);
+            return byA != 0 ? byA : a.B.CompareTo(b.B);
+        });
+
+        RoadSegment? bestSegment = null;
+        int bestScore = 2000;
+        int evaluations = Math.Min(sim.Balance.Ai.RaidCandidatesPerTick, _raidScratch.Count);
+        for (int i = 0; i < evaluations; i++)
+        {
+            if (!TrySpend(30)) break;
+            int index = (_raidCursor + i) % _raidScratch.Count;
+            HexEdge edge = _raidScratch[index];
+            RoadSegment? segment = sim.Roads.SegmentAt(edge);
+            if (segment is null) continue;
+            int score = ScoreRaidTarget(sim, segment);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestSegment = segment;
+            }
+        }
+        _raidCursor = (_raidCursor + evaluations) % _raidScratch.Count;
+        if (bestSegment is null) return;
+
+        if (_raidSquadId > 0 &&
+            sim.GetSquad(_raidSquadId) is { IsAlive: true } &&
+            sim.TickCount < _raidUntilTick &&
+            _raidEdge == bestSegment.Edge)
+            return;
+
+        Hex endpoint = ChooseEndpoint(sim, bestSegment.Edge);
+        Squad? squad = NearestAvailableSquad(sim, endpoint, bestSegment.SabotageTicks);
+        if (squad is null) return;
+        if (!TrySpend(15)) return;
+        if (sim.IssueGroupMove(new[] { squad.Id }, endpoint, Owner))
+        {
+            _raidEdge = bestSegment.Edge;
+            _raidSquadId = squad.Id;
+            _raidUntilTick = sim.TickCount + 900;
+        }
+    }
+
+    private int ScoreRaidTarget(Simulation sim, RoadSegment segment)
+    {
+        int value = 0;
+        foreach (Shipment shipment in sim.Shipments)
+        {
+            if (shipment.Owner != segment.Owner) continue;
+            bool uses = false;
+            foreach (HexEdge edge in shipment.CommittedRoadEdges)
+                if (edge.Equals(segment.Edge)) { uses = true; break; }
+            if (!uses) continue;
+
+            int weight = 1;
+            Building? dest = sim.GetBuilding(shipment.DestinationBuildingId);
+            if (dest is not null && dest.Def.FoodStock > 0 &&
+                dest.FoodStock * 4 < dest.Def.FoodStock)
+                weight = 2;
+
+            int current = sim.EstimateWagonTravelTicks(shipment.SourcePosition, shipment.Path);
+            PathResult? alt = CachedWagonPathAvoiding(
+                sim, shipment.SourcePosition, shipment.DestinationPosition, segment.Edge);
+            if (alt is null)
+            {
+                value += 20000 * weight;
+            }
+            else
+            {
+                int altTicks = sim.EstimateWagonTravelTicks(shipment.SourcePosition, alt.Path);
+                value += Math.Max(0, altTicks - current) * 20 * weight;
+            }
+        }
+
+        int discount = sim.Balance.Ai.RaidDefenderDiscountPermille;
+        int radius = sim.Balance.Ai.RaidDefenderRadius;
+        foreach (Squad enemy in sim.Squads)
+        {
+            if (!enemy.IsAlive || enemy.Owner == Owner || enemy.Owner == Faction.Neutral) continue;
+            if (enemy.Position.DistanceTo(segment.Edge.A) <= radius ||
+                enemy.Position.DistanceTo(segment.Edge.B) <= radius)
+                value -= discount;
+        }
+        if (sim.IsEdgeGuarded(segment.Edge))
+            value -= Math.Max(0, value / 2);
+        return value;
+    }
+
+    private Hex ChooseEndpoint(Simulation sim, HexEdge edge)
+    {
+        bool aPassable = sim.Map.IsPassable(edge.A);
+        bool bPassable = sim.Map.IsPassable(edge.B);
+        if (aPassable && !bPassable) return edge.A;
+        if (bPassable && !aPassable) return edge.B;
+        return edge.A;
+    }
+
+    private Squad? NearestAvailableSquad(Simulation sim, Hex endpoint, int extraTicks)
+    {
+        Squad? best = null;
+        int bestDistance = int.MaxValue;
+        foreach (Squad squad in sim.Squads)
+        {
+            if (!squad.IsAlive ||
+                squad.Owner != Owner ||
+                squad.IsRouting ||
+                squad.IsRetreating ||
+                squad.IsGuarding)
+                continue;
+            if (IsTownReserve(sim, squad)) continue;
+            if (!CanReachAndFeed(sim, squad, endpoint, extraTicks)) continue;
+            int distance = squad.Position.DistanceTo(endpoint);
+            if (distance < bestDistance ||
+                (distance == bestDistance && best is not null && squad.Id < best.Id))
+            {
+                bestDistance = distance;
+                best = squad;
+            }
+        }
+        return best;
+    }
+
+    // ------------------------------------------------------------ siege
+
+    private void RunSiege(Simulation sim)
+    {
+        if (Stance != AiStance.Siege) return;
+
+        Hex? townHex = null;
+        foreach (MapSite site in sim.Map.Sites)
+        {
+            if (site.Kind == MapSiteKind.Town && site.Owner != Owner && site.Owner != Faction.Neutral)
+            {
+                townHex = site.Position;
+                break;
+            }
+        }
+        if (townHex is not { } target) return;
+
+        Building? townBuilding = sim.BuildingAt(target);
+        foreach (Squad squad in sim.Squads)
+        {
+            if (!squad.IsAlive ||
+                squad.Owner != Owner ||
+                squad.IsRouting ||
+                squad.IsRetreating ||
+                squad.IsGuarding)
+                continue;
+            if (!TrySpend(5)) return;
+
+            if (squad.Type == SquadType.Catapult && townBuilding is not null)
+            {
+                if (squad.FocusBuildingId != townBuilding.Id &&
+                    sim.IssueBuildingAttackOrder(new[] { squad.Id }, townBuilding.Id, Owner))
+                    continue;
+                if (squad.FocusBuildingId == townBuilding.Id)
+                    continue;
+            }
+
+            bool alreadyHeading = squad.IsMoving &&
+                                  squad.Path.Count > 0 &&
+                                  squad.Path[^1] == target;
+            if (alreadyHeading) continue;
+            if (!CanReachAndFeed(sim, squad, target, 0)) continue;
+            sim.IssueGroupMove(new[] { squad.Id }, target, Owner);
+        }
+    }
+
     // ------------------------------------------------------------ helpers
 
     private bool HasOutgoingShipment(Simulation sim, int extractorId)
@@ -963,7 +1511,13 @@ public sealed class AiController
         return false;
     }
 
-    private PathResult? CachedPath(Simulation sim, Hex from, Hex to, bool wagon)
+    private PathResult? CachedPath(Simulation sim, Hex from, Hex to, bool wagon) =>
+        CachedPathCore(sim, from, to, wagon, banned: null);
+
+    private PathResult? CachedWagonPathAvoiding(Simulation sim, Hex from, Hex to, HexEdge banned) =>
+        CachedPathCore(sim, from, to, wagon: true, banned);
+
+    private PathResult? CachedPathCore(Simulation sim, Hex from, Hex to, bool wagon, HexEdge? banned)
     {
         if (!ReferenceEquals(_pathSim, sim))
         {
@@ -973,13 +1527,19 @@ public sealed class AiController
             _pathInsertion.Clear();
         }
 
-        var key = new PathKey(from, to, wagon, sim.Roads.Revision);
+        var key = new PathKey(
+            from, to, wagon, sim.Roads.Revision,
+            banned.HasValue,
+            banned?.A ?? default,
+            banned?.B ?? default);
         if (_pathCache.TryGetValue(key, out PathResult? cached))
             return cached;
 
-        PathResult? result = wagon
-            ? _pathfinder!.FindWagonPath(from, to)
-            : _pathfinder!.FindPath(from, to);
+        PathResult? result = banned is { } bannedEdge
+            ? _pathfinder!.FindWagonPathAvoiding(from, to, bannedEdge)
+            : wagon
+                ? _pathfinder!.FindWagonPath(from, to)
+                : _pathfinder!.FindPath(from, to);
         _pathCache[key] = result;
         _pathInsertion.Enqueue(key);
         while (_pathCache.Count > sim.Balance.Ai.PathCacheSize && _pathInsertion.Count > 0)

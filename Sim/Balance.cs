@@ -888,6 +888,20 @@ public sealed class Balance
         // ------------------------------------------------------------------ ai
         AiDto aiDto = dto.Ai ?? new AiDto();
         Require(aiDto.StrategySeconds > 0, "ai.strategySeconds must be positive.");
+        Require(aiDto.TacticsSeconds > 0, "ai.tacticsSeconds must be positive.");
+        Require(aiDto.CaptureSeconds > 0, "ai.captureSeconds must be positive.");
+        Require(aiDto.FoodSafetyPermille is >= 100 and <= 1000,
+            "ai.foodSafetyPermille must be between 100 and 1000.");
+        Require(aiDto.RetreatRatioPermille is >= 100 and <= 2000,
+            "ai.retreatRatioPermille must be between 100 and 2000.");
+        Require(aiDto.ReinforcePermille is >= 100 and <= 2000,
+            "ai.reinforcePermille must be between 100 and 2000.");
+        Require(aiDto.SearchRadius >= 0 && aiDto.ReinforceRadius >= 0,
+            "ai radii must not be negative.");
+        Require(aiDto.RaidCandidatesPerTick > 0, "ai.raidCandidatesPerTick must be positive.");
+        Require(aiDto.RaidDefenderRadius >= 0, "ai.raidDefenderRadius must not be negative.");
+        Require(aiDto.RaidDefenderDiscountPermille >= 0,
+            "ai.raidDefenderDiscountPermille must not be negative.");
         Require(aiDto.StanceMinSeconds > 0, "ai.stanceMinSeconds must be positive.");
         Require(aiDto.FirstRaidSeconds >= 0, "ai.firstRaidSeconds must not be negative.");
         Require(aiDto.ThreatRadius >= 0, "ai.threatRadius must not be negative.");
@@ -933,6 +947,16 @@ public sealed class Balance
             "balance.json: ai.profiles needs builder, raider and rusher.");
         var ai = new AiRules(
             Math.Max(1, (int)((long)aiDto.StrategySeconds * ticksPerSecond)),
+            Math.Max(1, (int)((long)aiDto.TacticsSeconds * ticksPerSecond)),
+            Math.Max(1, (int)((long)aiDto.CaptureSeconds * ticksPerSecond)),
+            aiDto.FoodSafetyPermille,
+            aiDto.RetreatRatioPermille,
+            aiDto.ReinforcePermille,
+            aiDto.SearchRadius,
+            aiDto.ReinforceRadius,
+            aiDto.RaidCandidatesPerTick,
+            aiDto.RaidDefenderRadius,
+            aiDto.RaidDefenderDiscountPermille,
             Math.Max(1, (int)((long)aiDto.StanceMinSeconds * ticksPerSecond)),
             (int)((long)aiDto.FirstRaidSeconds * ticksPerSecond),
             aiDto.ThreatRadius,
@@ -1110,6 +1134,16 @@ public sealed class Balance
     private sealed class AiDto
     {
         public int StrategySeconds { get; set; } = 5;
+        public int TacticsSeconds { get; set; } = 1;
+        public int CaptureSeconds { get; set; } = 60;
+        public int FoodSafetyPermille { get; set; } = 800;
+        public int RetreatRatioPermille { get; set; } = 600;
+        public int ReinforcePermille { get; set; } = 900;
+        public int SearchRadius { get; set; } = 6;
+        public int ReinforceRadius { get; set; } = 8;
+        public int RaidCandidatesPerTick { get; set; } = 3;
+        public int RaidDefenderRadius { get; set; } = 2;
+        public int RaidDefenderDiscountPermille { get; set; } = 3000;
         public int StanceMinSeconds { get; set; } = 20;
         public int FirstRaidSeconds { get; set; } = 180;
         public int ThreatRadius { get; set; } = 4;

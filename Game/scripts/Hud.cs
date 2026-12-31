@@ -99,6 +99,7 @@ public sealed partial class Hud : CanvasLayer
     public event Action<SquadType>? RecruitPressed;
     public event Action? RallyPressed;
     public event Action? CancelRecruitPressed;
+    public event Action? RestartPressed;
     public event Action? BuyWagonPressed;
     public event Action<string>? DraftAction;
     public event Action<string>? ShipmentAction;
@@ -119,6 +120,11 @@ public sealed partial class Hud : CanvasLayer
 
     // ---- alert banner
     private PanelContainer _alertPill = null!;
+    private PanelContainer _capturePanel = null!;
+    private Label _captureLabel = null!;
+    private ProgressBar _captureBar = null!;
+    private PanelContainer _victoryPanel = null!;
+    private Label _victoryLabel = null!;
     private Label _alertKindLabel = null!;
     private Label _alertLabel = null!;
     private int _lastAlertId = -1;
@@ -238,6 +244,8 @@ public sealed partial class Hud : CanvasLayer
         Layer = 10;
         BuildTopBar();
         BuildAlertPill();
+        BuildCapturePanel();
+        BuildVictoryPanel();
         BuildTooltip();
         BuildSelectionCard();
         BuildTownCard();
@@ -250,7 +258,72 @@ public sealed partial class Hud : CanvasLayer
         BuildFatalOverlay();
     }
 
-    // ---------------------------------------------------------------- top bar
+    private void BuildCapturePanel()
+    {
+        _capturePanel = new PanelContainer
+        {
+            Name = "CapturePanel",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _capturePanel.AddThemeStyleboxOverride("panel", Box(PanelBg, PanelBorder, 1, 8, 14, 8));
+        AddChild(_capturePanel);
+        _capturePanel.SetAnchorsPreset(Control.LayoutPreset.TopWide);
+        _capturePanel.OffsetTop = 58;
+        _capturePanel.OffsetBottom = 112;
+        _capturePanel.GrowVertical = Control.GrowDirection.End;
+
+        var box = new VBoxContainer();
+        box.AddThemeConstantOverride("separation", 4);
+        _capturePanel.AddChild(box);
+        _captureLabel = MakeLabel("", 15, Parchment);
+        _captureLabel.HorizontalAlignment = HorizontalAlignment.Center;
+        box.AddChild(_captureLabel);
+        _captureBar = MakeBar(TokenArt.Gold);
+        _captureBar.CustomMinimumSize = new Vector2(280f, 8f);
+        box.AddChild(_captureBar);
+    }
+
+    public void SetCapture(string label, float fraction, Color color)
+    {
+        _capturePanel.Visible = label.Length > 0;
+        if (label.Length == 0) return;
+        _captureLabel.Text = label;
+        _captureBar.Value = Mathf.Clamp(fraction, 0f, 1f);
+        SetBarColor(_captureBar, color, ref _progressBarColor);
+    }
+
+    private void BuildVictoryPanel()
+    {
+        _victoryPanel = new PanelContainer
+        {
+            Name = "VictoryPanel",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+        };
+        _victoryPanel.AddThemeStyleboxOverride("panel", Box(PanelBg, Accent, 1, 12, 30, 22));
+        AddChild(_victoryPanel);
+        _victoryPanel.SetAnchorsPreset(Control.LayoutPreset.Center);
+        _victoryPanel.GrowHorizontal = Control.GrowDirection.Both;
+        _victoryPanel.GrowVertical = Control.GrowDirection.Both;
+
+        var box = new VBoxContainer();
+        box.AddThemeConstantOverride("separation", 10);
+        _victoryPanel.AddChild(box);
+        _victoryLabel = MakeLabel("", 26, Parchment);
+        _victoryLabel.HorizontalAlignment = HorizontalAlignment.Center;
+        box.AddChild(_victoryLabel);
+        Button restart = MakeButton("Restart", 120f);
+        restart.Pressed += () => RestartPressed?.Invoke();
+        box.AddChild(restart);
+    }
+
+    public void SetVictory(string text)
+    {
+        _victoryPanel.Visible = text.Length > 0;
+        _victoryLabel.Text = text;
+    }
+
 
     private void BuildTopBar()
     {
