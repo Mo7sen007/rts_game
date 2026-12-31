@@ -65,6 +65,7 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | `R` | Retreat selected squads to the nearest friendly building |
 | Hover a battle banner | Explanation of why one side is winning |
 | `1` – `5` | Toolbar: Warehouse, Depot, Drop point, Road, Route |
+| Drop point (`3`) | Click a town/warehouse/depot source (gold ring), then a target hex |
 | Road tool (`4`) | Drag along hex edges to build or repair a road; release to order it |
 | Shift + drag / left-click | Build several roads / buildings in a row |
 | Route tool (`5`) | Click a source, then a destination, drag waypoints, then confirm |
@@ -281,15 +282,18 @@ edge-triggered per situation:
 - **Economy:** town starts with **300** food (capacity 800) and you start with
   **200** timber. New buildings start empty. Farms make 120 food/min, lumber
   camps 90 timber/min into 120-cap buffers that start at 60.
-- **Drop points:** `3` dispatches a special 70-load wagon from the nearest
-  town/warehouse with 40 food for 30 timber; it arrives with 35% lost
-  (26 food + 19 timber), waits 20 s for a friendly squad within 1 hex, and
-  returns (full refund) otherwise. Accepted drops become camps automatically
-  with a nearby squad and 15 local timber (15 s, pauses without a squad).
-  Camps → depots (60 timber, 30 s) and depots → warehouses (150 timber, 60 s)
-  upgrade in place via the card button or `U`, preserving absolute stock.
+- **Drop points:** `3` opens drop mode. Click one of your completed **towns,
+  warehouses or depots** with at least 40 food (gold rings) to choose the
+  origin, then click a target hex (click another gold ring to change origin).
+  Each drop dispatches a special 70-load wagon for 40 food + 30 timber; it
+  arrives with 35% lost (26 food + 19 timber), waits 20 s for a friendly squad
+  within 1 hex, and returns (full refund) otherwise. Accepted drops become camps
+  automatically with a nearby squad and 15 local timber (15 s, pauses without a
+  squad). Camps → depots (60 timber, 30 s) and depots → warehouses (150 timber,
+  60 s) upgrade in place via the card button or `U`, preserving absolute stock.
 - **Raiding:** any squad adjacent to an enemy wagon destroys it and the cargo
-  drops as loot; adjacent squads eat looted food. No combat or enemy AI yet.
+  drops as loot; adjacent squads eat looted food. Enemy squads fight back
+  automatically; enemy strategic AI is Stage 3.
 
 ## Screen layout and symbols
 
@@ -328,7 +332,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-137 xUnit tests cover balance loading and validation, hex rules and A* (squad
+140 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, full vs effective coverage, per-faction lost/linked
 precedence, edge-squad support across band changes, drop-point micro-fields,
@@ -341,7 +345,8 @@ destination-full warnings, edit/pause/delete, pool growth and buying wagons,
 wait-policy cut blocking + unlink + repair resume, detour re-routing over cut roads
 and over newly built roads, blocked-no-route with bridge loss and recovery, pause/resume
 mid-route, the enemy
-map logistics and cutting its short route, alerts, drop points, camps, upgrades,
+map logistics and cutting its short route, alerts, drop points (including
+explicit town/warehouse/depot sources), camps, upgrades,
 raiding, starvation and deterministic logistics, plus Stage 1 combat (type stats,
 counters, ranges and archer melee penalty, seeded damage, supply/hunger/terrain
 modifiers, retreat penalty, rout destinations and uncontrollability, out-of-combat
@@ -428,6 +433,8 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
   colours. `BP_DEBUG_HOVER=q,r` locks the hover highlight to an axial hex
   (useful for screenshots). `BP_DEBUG_COMBAT=1` focuses your starting squads on
   the nearest enemy so they march into a fight for quick combat testing.
+  `BP_DEBUG_DROP=0` opens drop mode; `BP_DEBUG_DROP=<buildingId>` also selects
+  that building as the drop source.
 
 ## Assumptions and decisions
 
@@ -457,7 +464,9 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 8. **A town is always linked**; drop points are always local-stock. Buildings
    and extractors without any route show "needs route".
 9. **Drop points remain one-off dispatches**, and drop wagons now use the same
-   road/off-road wagon speeds (no loading timer for them).
+   road/off-road wagon speeds (no loading timer for them). **Towns, warehouses
+   and depots** can all dispatch a drop; the player picks the source in drop
+   mode and the chosen building's food is spent. A camp cannot dispatch drops.
 10. **Pause and speed live in the game layer** (`SimClock`); simulation results
     stay deterministic at any speed.
 11. **Top-bar food is total stored food** across your completed buildings.

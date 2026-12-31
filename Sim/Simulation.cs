@@ -2351,7 +2351,7 @@ public sealed class Simulation
         return ticks;
     }
 
-    public DropPreview? PreviewDropRequest(Hex target, Faction owner)
+    public DropPreview? PreviewDropRequest(Hex target, Faction owner, int sourceBuildingId = 0)
     {
         if (!Balance.Buildings.TryGetValue("drop_point", out BuildingDef? dropDef))
             return null;
@@ -2368,7 +2368,28 @@ public sealed class Simulation
         if (rejection == DropRejection.None && !GetEconomy(owner).CanAfford(timberCost))
             rejection = DropRejection.NotEnoughTimber;
 
-        if (rejection == DropRejection.None)
+        if (rejection == DropRejection.None && sourceBuildingId > 0)
+        {
+            source = GetBuilding(sourceBuildingId);
+            if (source is null ||
+                source.Owner != owner ||
+                !source.IsComplete ||
+                source.Def.Key is not ("town" or "warehouse" or "depot"))
+            {
+                source = null;
+                rejection = DropRejection.SourceNotUsable;
+            }
+            else if (source.FoodStock < foodCost)
+            {
+                rejection = DropRejection.NoFoodSource;
+            }
+            else
+            {
+                path = _pathfinder.FindWagonPath(source.Position, target);
+                if (path is null) rejection = DropRejection.NoPath;
+            }
+        }
+        else if (rejection == DropRejection.None)
         {
             source = FindDropSource(target, owner, foodCost, out path, out bool hadFoodCandidate);
             if (source is null)
@@ -2398,10 +2419,18 @@ public sealed class Simulation
         Hex target,
         Faction owner,
         out DropRejection rejection,
+        out DropWagon? wagon) =>
+        TryStartDropRequest(target, owner, 0, out rejection, out wagon);
+
+    public bool TryStartDropRequest(
+        Hex target,
+        Faction owner,
+        int sourceBuildingId,
+        out DropRejection rejection,
         out DropWagon? wagon)
     {
         wagon = null;
-        DropPreview? preview = PreviewDropRequest(target, owner);
+        DropPreview? preview = PreviewDropRequest(target, owner, sourceBuildingId);
         if (preview is null)
         {
             rejection = DropRejection.OutOfBounds;
@@ -2479,7 +2508,7 @@ public sealed class Simulation
             if (building.Owner != owner ||
                 !building.IsComplete ||
                 building.FoodStock < foodCost ||
-                (building.Def.Key != "town" && building.Def.Key != "warehouse"))
+                building.Def.Key is not ("town" or "warehouse" or "depot"))
                 continue;
 
             hadFoodCandidate = true;

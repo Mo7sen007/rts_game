@@ -77,6 +77,8 @@ public sealed partial class GameRoot : Node2D
     private List<ToolbarItemSpec>? _toolbarSpecs;
 
     private bool _dropMode;
+    private int _dropSourceId;
+    private readonly List<int> _dropSourceIds = new();
     private DropPreview? _dropPreview;
     private Hex? _dropHover;
     private long _dropPreviewTick = -1;
@@ -247,6 +249,19 @@ public sealed partial class GameRoot : Node2D
             }
         }
 
+        string debugDrop = OS.GetEnvironment("BP_DEBUG_DROP");
+        if (!string.IsNullOrWhiteSpace(debugDrop))
+        {
+            EnterDropMode();
+            if (int.TryParse(debugDrop, out int dropSourceId) && dropSourceId > 0)
+            {
+                _dropSourceId = dropSourceId;
+                RefreshDropSources();
+                UpdateDropPreview();
+                UpdateDropInfo();
+            }
+        }
+
         if (OS.GetEnvironment("BP_DEBUG_LAYOUT") == "1")
         {
             GD.Print($"Layout: zoom={_projection.Zoom:0.00} fit={_projection.FitZoom:0.00} viewport={GetViewportRect().Size}");
@@ -311,6 +326,10 @@ public sealed partial class GameRoot : Node2D
             _sim.Step();
             _combatFx?.AddStrikes(_sim.StrikesThisTick);
         }
+
+        // Keep drop-source rings live while food is delivered or eaten.
+        if (_dropMode && steps > 0)
+            RefreshDropSources();
 
         if (_middlePanning && !Input.IsMouseButtonPressed(MouseButton.Middle))
             _middlePanning = false;
@@ -1212,7 +1231,10 @@ public sealed partial class GameRoot : Node2D
 
         if (_dropMode)
         {
-            PlaceDropRequestAtMouse(shift);
+            if (_dropSourceId == 0)
+                TryPickDropSource();
+            else
+                PlaceDropRequestAtMouse(shift);
             return;
         }
         if (_buildDef is not null)
@@ -2018,6 +2040,9 @@ public sealed partial class GameRoot : Node2D
         _buildingView?.SetGhost(null);
 
         _dropMode = false;
+        _dropSourceId = 0;
+        _dropSourceIds.Clear();
+        _logisticsView?.SetDropSources(_dropSourceIds, 0);
         _dropHover = null;
         _dropPreview = null;
         _dropPreviewTick = -1;
@@ -2291,18 +2316,99 @@ public sealed partial class GameRoot : Node2D
 
         CancelAllModes();
         _dropMode = true;
+        _dropSourceId = 0;
+        RefreshDropSources();
         _lastToolKey = "drop_point";
         SetSelection(new HashSet<int>());
 
         UpdateDropPreview();
         UpdateDropInfo();
         RefreshToolbar();
-        ShowNotice("Drop mode · 40 food + 30 timber", ConfirmColor, 1.2);
+        ShowNotice("Drop mode · choose a source", ConfirmColor, 1.4);
+    }
+
+    /// <summary>Completed town/warehouse/depot with enough food, highlighted as drop sources.</summary>
+    private void RefreshDropSources()
+    {
+        if (_sim is null) return;
+
+        int food = _sim.Balance.Logistics.DropOffFood;
+        _dropSourceIds.Clear();
+        foreach (Building building in _sim.Buildings)
+        {
+            if (building.Owner != Faction.Player ||
+                !building.IsComplete ||
+                building.Def.Key is not ("town" or "warehouse" or "depot") ||
+                building.FoodStock < food)
+                continue;
+            _dropSourceIds.Add(building.Id);
+        }
+
+        _logisticsView?.SetDropSources(_dropSourceIds, _dropSourceId);
+    }
+
+    /// <summary>Picks a highlighted drop source under the cursor; returns 0 for none.</summary>
+    private int PickDropSourceAtMouse()
+    {
+        if (_sim is null || _projection is null) return 0;
+
+        Vector2 mouse = GetViewport().GetMousePosition();
+        int picked = 0;
+        float best = 1f;
+        foreach (int id in _dropSourceIds)
+        {
+            Building? building = _sim.GetBuilding(id);
+            if (building is null) continue;
+            float score = BuildingView.PickScore(_projection, building, mouse);
+            if (score <= 1f && score < best)
+            {
+                best = score;
+                picked = id;
+            }
+        }
+        return picked;
+    }
+
+    private void TryPickDropSource()
+    {
+        if (_sim is null) return;
+
+        int picked = PickDropSourceAtMouse();
+        if (picked == 0)
+        {
+            ShowNotice(
+                "Click one of your towns, warehouses or depots with 40 food (gold rings).",
+                NoticeColor,
+                2.4);
+            return;
+        }
+
+        Building? building = _sim.GetBuilding(picked);
+        if (building is null) return;
+
+        _dropSourceId = picked;
+        RefreshDropSources();
+        _dropHover = null;
+        _dropPreview = null;
+        _dropPreviewTick = -1;
+        _logisticsView?.SetDropGhost(null);
+        ShowNotice(
+            $"Dispatching from {building.Def.Name} · choose a target",
+            ConfirmColor,
+            1.6);
+        UpdateDropPreview();
+        UpdateDropInfo();
     }
 
     private void UpdateDropPreview()
     {
         if (_sim is null || _projection is null || _hud is null || !_dropMode) return;
+
+        if (_dropSourceId == 0)
+        {
+            ClearDropGhost();
+            return;
+        }
 
         if (_hud.IsPointerOverHud(GetViewport().GetMousePosition()))
         {
@@ -2326,7 +2432,7 @@ public sealed partial class GameRoot : Node2D
 
         _dropHover = coord;
         _dropPreviewTick = _sim.TickCount;
-        _dropPreview = _sim.PreviewDropRequest(coord, Faction.Player);
+        _dropPreview = _sim.PreviewDropRequest(coord, Faction.Player, _dropSourceId);
         _logisticsView?.SetDropGhost(_dropPreview);
         UpdateDropInfo();
     }
@@ -2342,8 +2448,31 @@ public sealed partial class GameRoot : Node2D
 
     private void PlaceDropRequestAtMouse(bool keepActive)
     {
-        if (_sim is null || !_dropMode) return;
+        if (_sim is null || !_dropMode || _dropSourceId == 0) return;
         if (IsPointerOverHud()) return;
+
+        // Clicking another highlighted source switches origin instead of dropping
+        // on its hex (building hexes are not valid drop targets).
+        int otherSource = PickDropSourceAtMouse();
+        if (otherSource > 0 && otherSource != _dropSourceId)
+        {
+            _dropSourceId = otherSource;
+            RefreshDropSources();
+            _dropHover = null;
+            _dropPreview = null;
+            _dropPreviewTick = -1;
+            _logisticsView?.SetDropGhost(null);
+            Building? building = _sim.GetBuilding(otherSource);
+            ShowNotice(
+                building is null
+                    ? "Source changed."
+                    : $"Dispatching from {building.Def.Name}.",
+                ConfirmColor,
+                1.4);
+            UpdateDropPreview();
+            UpdateDropInfo();
+            return;
+        }
 
         UpdateDropPreview();
         if (_dropPreview is null) return;
@@ -2358,6 +2487,7 @@ public sealed partial class GameRoot : Node2D
         if (!_sim.TryStartDropRequest(
                 _dropPreview.Target,
                 Faction.Player,
+                _dropSourceId,
                 out DropRejection rejection,
                 out _))
         {
@@ -2371,6 +2501,7 @@ public sealed partial class GameRoot : Node2D
             2.5);
         RefreshTopBar();
         RefreshToolbar();
+        RefreshDropSources();
 
         if (keepActive && CanUseTool("drop_point", out _))
         {
@@ -2408,26 +2539,47 @@ public sealed partial class GameRoot : Node2D
         string title = $"Drop point  ·  {food} food + {timber} timber";
         string basics = $"Arrives with {retainedFood} food · {retainedTimber} timber (35% lost)";
 
+        if (_dropSourceId == 0)
+        {
+            _hud.SetTooltip(
+                "Drop point · choose a source",
+                "Click one of your towns, warehouses or depots with 40 food (gold rings).\n" +
+                $"{basics}\nEsc / right-click cancels",
+                TokenArt.Gold);
+            return;
+        }
+
         if (_dropPreview is null)
         {
-            _hud.SetTooltip(title, $"{basics}\nMove over the map to choose a target.", BuildWarnColor);
+            _hud.SetTooltip(
+                title,
+                $"{basics}\nFrom {SourceName(_dropSourceId)} · move over the map to choose a target.\n" +
+                "Click another gold ring to change source.",
+                BuildWarnColor);
             return;
         }
 
         if (!_dropPreview.Legal)
         {
-            _hud.SetTooltip(title, $"{basics}\n{DropRejectionText(_dropPreview.Rejection)}", TokenArt.Danger);
+            string reason = _dropPreview.Rejection == DropRejection.NoFoodSource && _dropSourceId > 0
+                ? $"{SourceName(_dropSourceId)} has less than {food} food."
+                : DropRejectionText(_dropPreview.Rejection);
+            _hud.SetTooltip(title, $"{basics}\n{reason}", TokenArt.Danger);
             return;
         }
 
         string source = _dropPreview.Source?.Def.Name ?? "supply";
+        int stock = _dropPreview.Source?.FoodStock ?? 0;
         _hud.SetTooltip(
             title,
-            $"{basics}\nFrom {source} · ETA {FormatTicks(_dropPreview.EtaTicks)}\n" +
+            $"{basics}\nFrom {source} ({stock} food) · ETA {FormatTicks(_dropPreview.EtaTicks)}\n" +
             "Left-click to dispatch  ·  Shift-click for several\n" +
-            "Esc / right-click cancels",
+            "Click another gold ring to change source  ·  Esc / right-click cancels",
             TokenArt.Gold);
     }
+
+    private string SourceName(int buildingId) =>
+        _sim?.GetBuilding(buildingId)?.Def.Name ?? "supply";
 
     private string DropRejectionText(DropRejection rejection) => rejection switch
     {
@@ -2438,7 +2590,9 @@ public sealed partial class GameRoot : Node2D
         DropRejection.OccupiedBySite => "A farm or lumber site is on that hex.",
         DropRejection.OccupiedByEnemySquad => "An enemy squad is on that hex.",
         DropRejection.PendingDrop => "A drop is already heading there.",
-        DropRejection.NoFoodSource => "No town or warehouse has 40 food.",
+        DropRejection.NoFoodSource => "No town, warehouse or depot has 40 food.",
+        DropRejection.SourceNotUsable =>
+            "That building cannot dispatch a drop (use a town, warehouse or depot).",
         DropRejection.NotEnoughTimber =>
             $"Not enough timber (need {_sim?.Balance.Logistics.DropOffTimber ?? 30}).",
         DropRejection.NoPath => "No convoy route to that hex.",

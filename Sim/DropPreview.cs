@@ -10,6 +10,7 @@ public enum DropRejection
     OccupiedByEnemySquad,
     PendingDrop,
     NoFoodSource,
+    SourceNotUsable,
     NotEnoughTimber,
     NoPath,
 }

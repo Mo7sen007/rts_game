@@ -15,6 +15,8 @@ public sealed partial class LogisticsView : Node2D
     private Simulation? _sim;
     private MapProjection? _projection;
     private DropPreview? _dropGhost;
+    private IReadOnlyList<int> _dropSources = System.Array.Empty<int>();
+    private int _selectedDropSourceId;
 
     public void Initialize(Simulation sim, MapProjection projection)
     {
@@ -29,6 +31,14 @@ public sealed partial class LogisticsView : Node2D
         QueueRedraw();
     }
 
+    /// <summary>Highlights buildings that can dispatch a drop and the chosen one.</summary>
+    public void SetDropSources(IReadOnlyList<int> sourceIds, int selectedId)
+    {
+        _dropSources = sourceIds;
+        _selectedDropSourceId = selectedId;
+        QueueRedraw();
+    }
+
     public override void _Process(double delta)
     {
         if (_sim is not null) QueueRedraw();
@@ -40,6 +50,7 @@ public sealed partial class LogisticsView : Node2D
 
         foreach (LootCrate crate in _sim.LootCrates)
             DrawLoot(crate);
+        DrawDropSources();
         DrawDropTargetMarkers();
         foreach (Extractor extractor in _sim.Extractors)
             DrawExtractorOverlay(extractor);
@@ -122,9 +133,37 @@ public sealed partial class LogisticsView : Node2D
         }
     }
 
-    private void DrawDropTargetMarkers()
+    private void DrawDropSources()
     {
-        if (_sim is null || _projection is null) return;
+        if (_sim is null || _projection is null || _dropSources.Count == 0) return;
+
+        foreach (int id in _dropSources)
+        {
+            Building? building = _sim.GetBuilding(id);
+            if (building is null) continue;
+
+            Vector2 center = BuildingView.BadgeScreen(_projection, building);
+            bool selected = id == _selectedDropSourceId;
+            if (selected)
+            {
+                DrawCircle(center, 25f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.14f));
+                TokenArt.DrawSupplyCrate(this, center + new Vector2(0f, -30f), 6f, TokenArt.Gold);
+            }
+
+            TokenArt.DrawDashedCircle(
+                this,
+                center,
+                selected ? 25f : 21f,
+                selected
+                    ? TokenArt.Gold
+                    : new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.7f),
+                selected ? 2.8f : 2f,
+                14);
+        }
+    }
+
+    private void DrawDropTargetMarkers()
+    {        if (_sim is null || _projection is null) return;
 
         foreach (DropWagon wagon in _sim.DropWagons)
         {
