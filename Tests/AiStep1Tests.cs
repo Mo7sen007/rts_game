@@ -90,8 +90,9 @@ public sealed class AiStep1Tests
         Simulation sim = EnemyEconomySim();
         Building depot = Build(sim, "depot", H(5, 0), Faction.Enemy);
 
-        // Strategy is chunked over 5 ticks (shipments execute on phase 4).
-        for (int i = 0; i < 5; i++) sim.Step();
+        // Strategy is chunked over 5 ticks (shipments execute on phase 4)
+        // and commands take effect on the following tick.
+        for (int i = 0; i < 6; i++) sim.Step();
 
         Assert.Contains(sim.Shipments, s =>
             s.Owner == Faction.Enemy &&
@@ -114,9 +115,10 @@ public sealed class AiStep1Tests
         int timberBefore = sim.GetEconomy(Faction.Enemy).Timber;
         int foodBefore = town.FoodStock;
 
-        for (int i = 0; i < 5; i++) sim.Step();
+        for (int i = 0; i < 6; i++) sim.Step();
 
-        // First strategy tick queues one squad and places one warehouse.
+        // First strategy tick queues one squad and places one warehouse; the
+        // commands are applied at the start of the next tick.
         Assert.InRange(timberBefore - sim.GetEconomy(Faction.Enemy).Timber, 20, 170);
         Assert.True(town.FoodStock < foodBefore);
         Assert.True(town.RecruitQueue.Count == 1 || sim.Squads.Any(s => s.Owner == Faction.Enemy));

@@ -1,3 +1,4 @@
+using BreadAndPowder.Protocol;
 using BreadAndPowder.Sim;
 using Godot;
 using System;
@@ -61,6 +62,7 @@ public sealed partial class GameRoot : Node2D
     private SquadView? _squadView;
     private CombatFxView? _combatFx;
     private CombatView? _combatView;
+    private OrderMarkerView? _orderMarkerView;
     private Hud? _hud;
     private SelectionBox? _selectionBox;
 
@@ -133,6 +135,11 @@ public sealed partial class GameRoot : Node2D
     private bool _perfEnabled;
     private double _perfTimer;
     private long _perfAllocBytes;
+    private string _mapKey = string.Empty;
+    private string _mapHash = string.Empty;
+    private string _balanceHash = string.Empty;
+    private MatchRecorder? _recorder;
+    private bool _replaySaved;
 
     public override void _Ready()
     {
@@ -169,6 +176,9 @@ public sealed partial class GameRoot : Node2D
 
         Balance balance = Balance.LoadFromJson(balanceJson);
         HexMap map = HexMap.LoadFromJson(mapJson, balance);
+        _mapKey = mapKey;
+        _balanceHash = Hashes.Sha256Hex(FileAccess.GetFileAsBytes("res://data/balance.json"));
+        _mapHash = Hashes.Sha256Hex(FileAccess.GetFileAsBytes(mapPath));
         _sim = new Simulation(balance, map);
         if (OS.GetEnvironment("BP_NO_AI") != "1")
         {
@@ -190,6 +200,14 @@ public sealed partial class GameRoot : Node2D
             GD.Print("Perf: enabled (BP_PERF=1); averages print every 2 s and appear in F3 debug text.");
         }
         _clock = new SimClock(balance.TicksPerSecond, balance.Clock.SpeedMultipliers, balance.Clock.MaxCatchUpSteps);
+        _recorder = new MatchRecorder(
+            _sim, GameInfo.Version, _mapKey, _mapHash, _balanceHash, _sim.Seed,
+            commandDelay: 0,
+            players: new[]
+            {
+                new ReplayPlayer { Name = "Player", Side = 0, Slot = 0, IsLocal = true },
+                new ReplayPlayer { Name = "AI", Side = 1, Slot = 1, IsLocal = false },
+            });
         _autoSlowEnabled = balance.View.AutoSlowOnBattle;
         string autoSlowEnv = OS.GetEnvironment("BP_AUTOSLOW");
         if (autoSlowEnv == "1") _autoSlowEnabled = true;
@@ -239,6 +257,10 @@ public sealed partial class GameRoot : Node2D
         _combatView = new CombatView { Name = "CombatView" };
         _combatView.Initialize(_sim, _projection);
         AddChild(_combatView);
+
+        _orderMarkerView = new OrderMarkerView { Name = "OrderMarkerView" };
+        _orderMarkerView.Initialize(_projection);
+        AddChild(_orderMarkerView);
 
         var selectionLayer = new CanvasLayer { Name = "SelectionLayer", Layer = 5 };
         AddChild(selectionLayer);
@@ -311,9 +333,10 @@ public sealed partial class GameRoot : Node2D
                 .FirstOrDefault();
             if (nearest is not null)
             {
-                _sim.IssueFocusOrder(
+                Submit(Commands.FocusSquad(
+                    Faction.Player,
                     _sim.Squads.Where(s => s.Owner == Faction.Player).Select(s => s.Id),
-                    nearest.Id);
+                    nearest.Id));
             }
         }
 
@@ -400,6 +423,7 @@ public sealed partial class GameRoot : Node2D
         for (int i = 0; i < steps; i++)
         {
             _sim.Step();
+            _recorder?.CaptureTick();
             _combatFx?.AddStrikes(_sim.StrikesThisTick);
             _combatFx?.AddBuildingStrikes(_sim.BuildingStrikesThisTick);
         }
@@ -575,6 +599,71 @@ public sealed partial class GameRoot : Node2D
     }
 
     /// <summary>The hex under the mouse cursor, using the tilted camera ray.</summary>
+
+    /// <summary>All player actions enter the sim through the command queue.</summary>
+    private void Submit(GameCommand command)
+    {
+        _sim?.SubmitCommand(command);
+        ShowOrderMarker(command);
+    }
+
+    /// <summary>Immediate optimistic marker so a delayed command still feels responsive.</summary>
+    private void ShowOrderMarker(GameCommand command)
+    {
+        if (_orderMarkerView is null || _sim is null) return;
+
+        Hex? target = null;
+        bool attack = false;
+        Color color = TokenArt.Gold;
+        switch (command.KindValue)
+        {
+            case CommandKind.GroupMove:
+                if (command.Hexes.Length > 0) target = ToHex(command.Hexes[0]);
+                attack = command.Values.Length > 0 &&
+                         command.Values[0] == (int)SquadMoveMode.AttackMove;
+                color = attack ? TokenArt.Danger : TokenArt.Gold;
+                break;
+            case CommandKind.FocusSquad:
+                if (command.Values.Length > 0)
+                    target = _sim.GetSquad(command.Values[0])?.Position;
+                attack = true;
+                color = TokenArt.Danger;
+                break;
+            case CommandKind.AttackBuilding:
+                if (command.Values.Length > 0)
+                    target = _sim.GetBuilding(command.Values[0])?.Position;
+                attack = true;
+                color = TokenArt.Danger;
+                break;
+            case CommandKind.Retreat:
+                if (command.Ids.Length > 0)
+                    target = _sim.GetSquad(command.Ids[0])?.Position;
+                break;
+            case CommandKind.GuardRoad:
+            case CommandKind.SetRally:
+            case CommandKind.PlaceBuilding:
+            case CommandKind.PlaceExtractor:
+            case CommandKind.DropRequest:
+                if (command.Hexes.Length > 0) target = ToHex(command.Hexes[0]);
+                color = TokenArt.Good;
+                break;
+            case CommandKind.BuildRoad:
+                if (command.Hexes.Length > 0) target = ToHex(command.Hexes[^1]);
+                color = TokenArt.Good;
+                break;
+            case CommandKind.Recruit:
+            case CommandKind.CancelRecruit:
+            case CommandKind.Upgrade:
+                if (command.Values.Length > 0)
+                    target = _sim.GetBuilding(command.Values[0])?.Position;
+                break;
+        }
+
+        if (target is { } hex)
+            _orderMarkerView.Add(hex, color, attack);
+    }
+
+    private static Hex ToHex(HexDto hex) => new(hex.Q, hex.R);
 
     // ------------------------------------------------------------- clock / HUD
 
@@ -753,23 +842,20 @@ public sealed partial class GameRoot : Node2D
     private void OnBuyWagon()
     {
         if (_sim is null) return;
-        if (_sim.TryBuyExtraWagon(Faction.Player))
+        int cost = _sim.Balance.Routes.ExtraWagonTimberCost;
+        if (!_sim.CanBuyExtraWagon(Faction.Player))
         {
-            ShowNotice(
-                $"Extra wagon bought · pool {_sim.WagonPoolCapacity(Faction.Player)}",
-                ConfirmColor,
-                2.0);
-            RefreshTopBar();
-            RefreshToolbar();
-            RefreshDebugText();
-        }
-        else
-        {
-            int cost = _sim.Balance.Routes.ExtraWagonTimberCost;
             ShowNotice(
                 $"Not enough timber for an extra wagon (need {cost}, have {_sim.GetEconomy(Faction.Player).Timber}).",
                 NoticeColor);
+            return;
         }
+
+        Submit(Commands.BuyWagon(Faction.Player));
+        ShowNotice($"Extra wagon ordered for {cost} timber.", ConfirmColor, 2.0);
+        RefreshTopBar();
+        RefreshToolbar();
+        RefreshDebugText();
     }
 
     private void JumpToLatestAlert()
@@ -1376,6 +1462,11 @@ public sealed partial class GameRoot : Node2D
                     GetViewport().SetInputAsHandled();
                     return;
 
+                case Key.F8:
+                    SaveReplayNow();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
                 case Key.Tab:
                     ToggleSupplyFields();
                     GetViewport().SetInputAsHandled();
@@ -1893,13 +1984,8 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        int issued = _sim.IssueRetreat(_selectedIds, Faction.Player);
-        if (issued <= 0)
-        {
-            ShowNotice("No friendly building to fall back to.", NoticeColor, 2.0);
-            return;
-        }
-
+        int issued = _selectedIds.Count;
+        Submit(Commands.Retreat(Faction.Player, _selectedIds));
         ShowNotice(
             issued == 1 ? "Squad retreating." : $"{issued} squads retreating.",
             ConfirmColor,
@@ -1947,30 +2033,25 @@ public sealed partial class GameRoot : Node2D
         }
 
         Squad? focus = PickEnemySquadAt(GetViewport().GetMousePosition());
-        if (focus is not null && _sim.IssueFocusOrder(_selectedIds, focus.Id))
+        if (focus is not null)
         {
+            Submit(Commands.FocusSquad(Faction.Player, _selectedIds, focus.Id));
             ShowNotice($"Focusing {focus.Name}.", ConfirmColor, 1.5);
             RefreshSelectionPanel();
             return;
         }
 
         Building? siegeTarget = PickEnemyBuildingAt(GetViewport().GetMousePosition());
-        if (siegeTarget is not null &&
-            _sim.IssueBuildingAttackOrder(_selectedIds, siegeTarget.Id, Faction.Player))
+        if (siegeTarget is not null)
         {
+            Submit(Commands.AttackBuilding(Faction.Player, _selectedIds, siegeTarget.Id));
             ShowNotice($"Attacking {siegeTarget.Def.Name}.", ConfirmColor, 1.5);
             RefreshSelectionPanel();
             return;
         }
 
         SquadMoveMode mode = attackMove ? SquadMoveMode.AttackMove : SquadMoveMode.Move;
-        bool issued = _sim.IssueGroupMove(_selectedIds, target, Faction.Player, mode);
-        if (!issued)
-        {
-            ShowNotice("No route to that hex.", NoticeColor);
-            return;
-        }
-
+        Submit(Commands.GroupMove(Faction.Player, _selectedIds, target, mode));
         _squadView?.QueueRedraw();
         string noun = _selectedIds.Count == 1 ? "squad" : "squads";
         string order = attackMove ? "Attack-move" : "Move (hold fire)";
@@ -2125,16 +2206,16 @@ public sealed partial class GameRoot : Node2D
             case "wagons-":
                 if (shipment.WagonCount > 1)
                 {
-                    if (!_sim.TryUpdateShipment(Faction.Player, shipment.Id, shipment.WagonCount - 1,
-                            shipment.Priority, shipment.CutPolicy, shipment.Waypoints, out ShipmentRejection r))
-                        ShowNotice(ShipmentRejectionText(r), NoticeColor);
+                    Submit(Commands.UpdateShipment(Faction.Player, shipment.Id,
+                        shipment.WagonCount - 1, shipment.Priority, shipment.CutPolicy,
+                        shipment.Waypoints));
                 }
                 break;
 
             case "wagons+":
-                if (!_sim.TryUpdateShipment(Faction.Player, shipment.Id, shipment.WagonCount + 1,
-                        shipment.Priority, shipment.CutPolicy, shipment.Waypoints, out ShipmentRejection r2))
-                    ShowNotice(ShipmentRejectionText(r2), NoticeColor);
+                Submit(Commands.UpdateShipment(Faction.Player, shipment.Id,
+                    shipment.WagonCount + 1, shipment.Priority, shipment.CutPolicy,
+                    shipment.Waypoints));
                 break;
 
             case "priority":
@@ -2145,23 +2226,21 @@ public sealed partial class GameRoot : Node2D
                     ShipmentPriority.Normal => ShipmentPriority.High,
                     _ => ShipmentPriority.Low,
                 };
-                if (!_sim.TryUpdateShipment(Faction.Player, shipment.Id, shipment.WagonCount,
-                        next, shipment.CutPolicy, shipment.Waypoints, out ShipmentRejection r3))
-                    ShowNotice(ShipmentRejectionText(r3), NoticeColor);
+                Submit(Commands.UpdateShipment(Faction.Player, shipment.Id,
+                    shipment.WagonCount, next, shipment.CutPolicy, shipment.Waypoints));
                 break;
             }
 
             case "policy":
             {
                 CutPolicy next = shipment.CutPolicy == CutPolicy.Detour ? CutPolicy.Wait : CutPolicy.Detour;
-                if (!_sim.TryUpdateShipment(Faction.Player, shipment.Id, shipment.WagonCount,
-                        shipment.Priority, next, shipment.Waypoints, out ShipmentRejection r4))
-                    ShowNotice(ShipmentRejectionText(r4), NoticeColor);
+                Submit(Commands.UpdateShipment(Faction.Player, shipment.Id,
+                    shipment.WagonCount, shipment.Priority, next, shipment.Waypoints));
                 break;
             }
 
             case "pause":
-                _sim.SetShipmentPaused(Faction.Player, shipment.Id, !shipment.IsPaused, out _);
+                Submit(Commands.PauseShipment(Faction.Player, shipment.Id, !shipment.IsPaused));
                 break;
 
             case "edit":
@@ -2169,12 +2248,10 @@ public sealed partial class GameRoot : Node2D
                 return;
 
             case "delete":
-                if (_sim.TryDeleteShipment(Faction.Player, shipment.Id, out _))
-                {
-                    _selectedShipmentId = 0;
-                    _shipmentView?.SetSelectedShipment(0);
-                    ShowNotice("Shipment deleted — wagons returned to the pool.", ConfirmColor, 2.0);
-                }
+                Submit(Commands.DeleteShipment(Faction.Player, shipment.Id));
+                _selectedShipmentId = 0;
+                _shipmentView?.SetSelectedShipment(0);
+                ShowNotice("Shipment delete ordered — wagons return when applied.", ConfirmColor, 2.0);
                 break;
         }
 
@@ -2426,21 +2503,19 @@ public sealed partial class GameRoot : Node2D
         Building? town = _sim.GetBuilding(_selectedBuildingId);
         if (town is null) return;
 
-        if (!_sim.TryEnqueueRecruit(
-                _selectedBuildingId,
-                type,
-                Faction.Player,
-                out RecruitRejection rejection))
+        RecruitPreview? preview = _sim.PreviewRecruit(_selectedBuildingId, type, Faction.Player);
+        SquadTypeDef previewDef = _sim.Balance.SquadTypes[type];
+        if (preview is null || !preview.Legal)
         {
-            SquadTypeDef def = _sim.Balance.SquadTypes[type];
             ShowNotice(
-                RecruitRejectionText(rejection, def, town),
+                RecruitRejectionText(preview?.Rejection ?? RecruitRejection.UnknownType, previewDef, town),
                 NoticeColor,
                 2.2);
             RefreshSelectionPanel();
             return;
         }
 
+        Submit(Commands.Recruit(Faction.Player, _selectedBuildingId, type));
         int seconds = _sim.Balance.Recruit.TicksPerSquad / _sim.Balance.TicksPerSecond;
         ShowNotice($"{_sim.Balance.SquadTypes[type].Name} queued · {seconds}s", ConfirmColor, 1.4);
         RefreshTopBar();
@@ -2458,13 +2533,15 @@ public sealed partial class GameRoot : Node2D
     private void OnCancelRecruitPressed()
     {
         if (_sim is null || _selectedBuildingId == 0) return;
-        if (!_sim.CancelLastRecruit(_selectedBuildingId, Faction.Player))
+        Building? town = _sim.GetBuilding(_selectedBuildingId);
+        if (town is null || town.RecruitQueue.Count == 0)
         {
             ShowNotice("Nothing queued to cancel.", NoticeColor, 1.5);
             return;
         }
 
-        ShowNotice("Recruitment cancelled · food and timber refunded.", ConfirmColor, 1.6);
+        Submit(Commands.CancelRecruit(Faction.Player, _selectedBuildingId));
+        ShowNotice("Recruitment cancelled · costs refunded.", ConfirmColor, 1.6);
         RefreshTopBar();
         RefreshSelectionPanel();
     }
@@ -2514,12 +2591,13 @@ public sealed partial class GameRoot : Node2D
         if (_sim is null || _projection is null) return;
 
         Hex hex = _projection.ScreenToHex(GetViewport().GetMousePosition());
-        if (!_sim.SetRallyPoint(_rallyTownId, hex, Faction.Player))
+        if (!_sim.Map.Contains(hex) || !_sim.Map.IsPassable(hex))
         {
             ShowNotice("Cannot set a rally point on that hex.", NoticeColor, 1.8);
             return;
         }
 
+        Submit(Commands.SetRally(Faction.Player, _rallyTownId, hex));
         _rallyMode = false;
         _rallyTownId = 0;
         _rallyView?.SetMode(0, null);
@@ -2559,13 +2637,8 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        if (!_sim.TryStartUpgrade(building.Id, Faction.Player, out UpgradeRejection rejection))
-        {
-            ShowNotice(UpgradeRejectionText(rejection, preview.Target), NoticeColor);
-            RefreshSelectionPanel();
-            return;
-        }
-
+        Submit(Commands.Upgrade(Faction.Player, building.Id));
+        ShowNotice($"Upgrade ordered · {preview.Target.Name}.", ConfirmColor, 1.8);
         RefreshTopBar();
         RefreshToolbar();
         RefreshSelectionPanel();
@@ -3046,25 +3119,17 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        if (!_sim.TryPlaceExtractor(
-                _extractorDef.Key,
-                _extractorPreview.Position,
-                Faction.Player,
-                out Extractor? extractor,
-                out BuildRejection rejection))
-        {
-            ShowNotice(ExtractorRejectionText(rejection, _extractorDef), NoticeColor);
-            return;
-        }
-
+        ExtractorDef def = _extractorDef;
+        Submit(Commands.PlaceExtractor(Faction.Player, def.Key, _extractorPreview.Position));
         ShowNotice(
-            $"{extractor!.Def.Name} under construction · {FormatTicks(extractor.Def.BuildTicks)}",
+            $"{def.Name} ordered · {FormatTicks(def.BuildTicks)}",
             ConfirmColor,
             2.2);
         RefreshTopBar();
         RefreshToolbar();
 
-        bool canAffordAnother = _sim.GetEconomy(Faction.Player).Timber >= extractor.Def.TimberCost;
+        int timberNow = _sim.GetEconomy(Faction.Player).Timber;
+        bool canAffordAnother = timberNow >= def.TimberCost * 2;
         if (keepActive && canAffordAnother)
         {
             _lastExtractorTimber = -1;
@@ -3075,7 +3140,7 @@ public sealed partial class GameRoot : Node2D
         }
 
         if (keepActive)
-            ShowNotice($"Not enough timber for another {extractor.Def.Name} (need {extractor.Def.TimberCost}).", NoticeColor, 2.2);
+            ShowNotice($"Not enough timber for another {def.Name} (need {def.TimberCost}).", NoticeColor, 2.2);
 
         ExitPlacementMode();
     }
@@ -3322,19 +3387,9 @@ public sealed partial class GameRoot : Node2D
         }
 
         int etaTicks = _dropPreview.EtaTicks;
-        if (!_sim.TryStartDropRequest(
-                _dropPreview.Target,
-                Faction.Player,
-                _dropSourceId,
-                out DropRejection rejection,
-                out _))
-        {
-            ShowNotice(DropRejectionText(rejection), NoticeColor);
-            return;
-        }
-
+        Submit(Commands.DropRequest(Faction.Player, _dropSourceId, _dropPreview.Target));
         ShowNotice(
-            $"Drop wagon dispatched · ETA {FormatTicks(etaTicks)}",
+            $"Drop wagon ordered · ETA {FormatTicks(etaTicks)}",
             ConfirmColor,
             2.5);
         RefreshTopBar();
@@ -3464,12 +3519,8 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        if (!_sim.TryStartUpgrade(building.Id, Faction.Player, out UpgradeRejection rejection))
-        {
-            ShowNotice(UpgradeRejectionText(rejection, preview.Target), NoticeColor);
-            return;
-        }
-
+        Submit(Commands.Upgrade(Faction.Player, building.Id));
+        ShowNotice($"Upgrade ordered · {preview.Target.Name}.", ConfirmColor, 1.8);
         RefreshTopBar();
         RefreshToolbar();
         RefreshSelectionPanel();
@@ -3560,29 +3611,20 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        if (!_sim.TryPlaceBuilding(
-                _buildDef.Key,
-                _buildPreview.Position,
-                Faction.Player,
-                out Building? building,
-                out BuildRejection rejection))
-        {
-            ShowNotice(BuildRejectionText(rejection, _buildDef), NoticeColor);
-            return;
-        }
-
-        Building placed = building!;
-        string time = FormatBuildTime(placed.Def);
+        BuildingDef placed = _buildDef;
+        Submit(Commands.PlaceBuilding(Faction.Player, placed.Key, _buildPreview.Position));
+        string time = FormatBuildTime(placed);
         ShowNotice(
-            placed.Def.BuildTicks > 0
-                ? $"{placed.Def.Name} under construction · {time}"
-                : $"{placed.Def.Name} built.",
+            placed.BuildTicks > 0
+                ? $"{placed.Name} ordered · {time}"
+                : $"{placed.Name} build ordered.",
             ConfirmColor,
             2.5);
         RefreshTopBar();
         RefreshToolbar();
 
-        bool canAffordAnother = _sim.GetEconomy(Faction.Player).Timber >= placed.Def.TimberCost;
+        int timberNow = _sim.GetEconomy(Faction.Player).Timber;
+        bool canAffordAnother = timberNow >= placed.TimberCost * 2;
         if (keepActive && canAffordAnother)
         {
             _lastPreviewTimber = -1;
@@ -3593,10 +3635,9 @@ public sealed partial class GameRoot : Node2D
         }
 
         if (keepActive)
-            ShowNotice($"Not enough timber for another {placed.Def.Name} (need {placed.Def.TimberCost}).", NoticeColor, 2.2);
+            ShowNotice($"Not enough timber for another {placed.Name} (need {placed.TimberCost}).", NoticeColor, 2.2);
 
         ExitPlacementMode();
-        SelectBuilding(placed.Id);
     }
 
     private void UpdateBuildInfo()
@@ -3814,21 +3855,13 @@ public sealed partial class GameRoot : Node2D
         if (skipped > 0)
             summary += $" · {skipped} existing skipped";
 
-        if (!_sim!.TryBuildRoad(Faction.Player, _roadPath, out _, out RoadRejection rejection))
-        {
-            ShowNotice(RoadRejectionText(rejection, preview), NoticeColor, 2.6);
-            _roadPath.Clear();
-            _roadPreview = null;
-            _roadView?.SetPreview(null);
-            UpdateRoadPreview();
-            return;
-        }
-
-        ShowNotice(summary, ConfirmColor, 2.8);
+        Submit(Commands.BuildRoad(Faction.Player, _roadPath.ToList()));
+        ShowNotice(summary + " · ordered", ConfirmColor, 2.8);
         RefreshTopBar();
         RefreshToolbar();
 
-        bool keepActive = _roadKeepActive && _sim.GetEconomy(Faction.Player).Timber >= _sim.Balance.Road.MinTimberCost;
+        bool keepActive = _roadKeepActive && _sim is not null &&
+                          _sim.GetEconomy(Faction.Player).Timber >= _sim.Balance.Road.MinTimberCost;
         if (keepActive)
         {
             _roadPath.Clear();
@@ -4293,33 +4326,22 @@ public sealed partial class GameRoot : Node2D
         if (_draft.EditingShipmentId > 0)
         {
             int id = _draft.EditingShipmentId;
-            if (!_sim.TryUpdateShipment(
-                    Faction.Player, id, _draft.Wagons, _draft.Priority, _draft.CutPolicy,
-                    _draft.Waypoints, out ShipmentRejection rejection))
-            {
-                ShowNotice(ShipmentRejectionText(rejection), NoticeColor);
-                return;
-            }
+            Submit(Commands.UpdateShipment(
+                Faction.Player, id, _draft.Wagons, _draft.Priority, _draft.CutPolicy,
+                _draft.Waypoints));
             CancelAllModes();
             RefreshToolbar();
             SelectShipment(id);
-            ShowNotice("Shipment updated.", ConfirmColor, 2.0);
+            ShowNotice("Shipment update ordered.", ConfirmColor, 2.0);
         }
         else
         {
-            if (!_sim.TryCreateShipment(
-                    Faction.Player, _draft.Source, _draft.DestinationBuildingId, _draft.Wagons,
-                    _draft.Priority, _draft.CutPolicy, _draft.Waypoints,
-                    out Shipment? shipment, out ShipmentRejection rejection))
-            {
-                ShowNotice(ShipmentRejectionText(rejection), NoticeColor);
-                return;
-            }
-            int id = shipment!.Id;
-            string created = $"Shipment created · {shipment.WagonCount} wagon{(shipment.WagonCount == 1 ? "" : "s")}";
+            Submit(Commands.CreateShipment(
+                Faction.Player, _draft.Source, _draft.DestinationBuildingId, _draft.Wagons,
+                _draft.Priority, _draft.CutPolicy, _draft.Waypoints));
+            string created = $"Shipment ordered · {_draft.Wagons} wagon{(_draft.Wagons == 1 ? "" : "s")}";
             CancelAllModes();
             RefreshToolbar();
-            SelectShipment(id);
             ShowNotice(created, ConfirmColor, 2.2);
         }
 
@@ -4426,13 +4448,8 @@ public sealed partial class GameRoot : Node2D
         }
 
         int count = _selectedIds.Count;
-        if (!_sim.IssueGuardOrder(_selectedIds, edge.Value, Faction.Player))
-        {
-            ShowNotice("No selected squad can guard that segment.", NoticeColor);
-            return;
-        }
-
-        ShowNotice($"Guarding road · {count} squad{(count == 1 ? "" : "s")}", ConfirmColor, 2.0);
+        Submit(Commands.GuardRoad(Faction.Player, _selectedIds, edge.Value));
+        ShowNotice($"Guard order sent · {count} squad{(count == 1 ? "" : "s")}", ConfirmColor, 2.0);
         CancelAllModes();
         RefreshToolbar();
         RefreshSelectionPanel();
@@ -4450,6 +4467,7 @@ public sealed partial class GameRoot : Node2D
         {
             _hud.SetCapture(string.Empty, 0f, TokenArt.Gold);
             _hud.SetVictory(winner == Faction.Player ? "VICTORY" : "DEFEAT");
+            SaveReplayNow();
             return;
         }
 
@@ -4473,7 +4491,28 @@ public sealed partial class GameRoot : Node2D
 
     private void RestartMatch()
     {
+        if (!_replaySaved) SaveReplayNow(manual: true);
         GetTree().ReloadCurrentScene();
+    }
+
+    private void SaveReplayNow(bool manual = false)
+    {
+        if (_recorder is null || _sim is null) return;
+        if (!manual && _replaySaved) return;
+
+        string directory = ProjectSettings.GlobalizePath("user://replays");
+        System.IO.Directory.CreateDirectory(directory);
+        string result = _sim.Winner switch
+        {
+            Faction.Player => "victory",
+            Faction.Enemy => "defeat",
+            _ => manual ? "manual" : "incomplete",
+        };
+        string path = System.IO.Path.Combine(directory,
+            $"replay-{_mapKey}-{_sim.Seed}-{_sim.TickCount}.json");
+        _recorder.Save(path, result);
+        if (!manual) _replaySaved = true;
+        ShowNotice($"Replay saved · {path}", ConfirmColor, 4.0);
     }
 
     private void HandleEvents()

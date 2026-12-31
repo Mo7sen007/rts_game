@@ -19,6 +19,7 @@ public sealed class Building
     public int MaxHealth => Def.MaxHealth;
     public bool IsDestroyed => Health <= 0;
     private int _damageMilliHp;
+    internal int DamageMilliHp => _damageMilliHp;
     public int ConstructionRemainingTicks { get; private set; }
     public bool IsComplete => ConstructionRemainingTicks == 0;
     /// <summary>True while an unblocked, active incoming shipment links this building.</summary>

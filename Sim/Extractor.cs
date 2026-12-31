@@ -22,6 +22,7 @@ public sealed class Extractor
     public bool HasFiniteReserve => Reserve >= 0;
 
     private int _productionAccumulator;
+    internal int ProductionAccumulator => _productionAccumulator;
 
     internal Extractor(
         int id,

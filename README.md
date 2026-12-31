@@ -2,9 +2,10 @@
 
 A logistics-first RTS prototype in Godot 4.8 (.NET) and C#.
 
-**Current stage: Milestone 6, Stage 3 Step 2 — AI tactics, raids and capture.**
-The headless runner/report/overlay (Step 3) is not started. The three logistics
-and combat-clarity fixes from the current feedback pass are in.
+**Current stage: online PvP Stage 1 — command layer, replays and determinism.**
+Stages 2 (relay server + two local clients) and 3 (lobby, reconnect, VPS) are
+not started yet. Milestone 6 Stage 3 Step 3 (headless runner/report) also
+remains pending.
 
 Milestone 6 Stage 1 added three unit types, seeded combat, counters, terrain
 defence, supply/hunger modifiers, routs, retreats, supply healing, auto-attacks,
@@ -96,6 +97,7 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | `Tab` | Show / hide supply fields |
 | `F6` | Toggle the optional battle auto-slow (drop to 1× for a few seconds) |
 | `F7` | Show / hide attack range rings for selected and hovered squads |
+| `F8` | Save the current match replay immediately |
 | `H` | Show / hide the controls overlay |
 | `F3` | Show / hide the debug overlay |
 | `WASD` / arrows, middle-drag, wheel, `Home` | Pan, zoom, fit the whole map |
@@ -179,6 +181,35 @@ top-right; `[G]` jumps to the latest alert.
   field disappears and any recruits queued there are lost.
 - **Town walls:** squads within **1 hex** of a living friendly town take **25%**
   less damage. The battle tooltip and squad icons show the bonus.
+
+## Commands, replays and determinism (PvP Stage 1)
+
+Every player and AI action is now a **command**, not a direct state mutation.
+`GameRoot` and `AiController` submit `GameCommand` objects through
+`Simulation.SubmitCommand`; the command is applied at the start of a future tick
+(local single-player: next tick; online: the server-assigned tick). The
+`Protocol` project holds the versioned command/replay DTOs so the relay server
+can use them without referencing the simulation.
+
+- **Replays** record the match config, every applied command (including AI
+  commands) and a state hash every 50 ticks. They are saved to
+  `user://replays/` on victory or with `F8`.
+- The CLI verifier rebuilds the match from tick 0 and checks every recorded
+  hash:
+  ```bash
+  dotnet run --project Tools/Replay -- user://replays/replay-....json
+  ```
+  Pass a second argument to point at a data directory if the default
+  `Game/data` lookup is not right.
+- **State hashes** use a stable FNV-1a 64 implementation, sort dictionaries
+  before hashing and never use `System.HashCode`. They cover buildings,
+  extractors, squads, shipments, wagons, roads/projects, loot, economies,
+  capture progress and the combat RNG state.
+- Determinism fixes in this pass: AI road/guard iteration is sorted, AI plans
+  have a unique sequence tie-breaker, the town-definition fallback is sorted,
+  and `Hex.Line` uses integer cube rounding instead of doubles.
+- The simulation remains integer-based; the only floats are presentation
+  getters and the optional perf counters.
 
 ## Roads
 
@@ -442,7 +473,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-190 xUnit tests cover balance loading and validation, hex rules and A* (squad
+199 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, hysteresis, full vs effective coverage, per-faction
 lost/linked precedence, edge-squad support across band changes, drop-point
@@ -458,7 +489,9 @@ mid-route, the enemy
 map logistics and cutting its short route, alerts, drop points (including
 explicit town/warehouse/depot sources), camps, upgrades,
 raiding, starvation, iron mine placement/reserves/delivery/refunds, AI vein
-expansion, the two maps and their contested-iron layout, and deterministic
+expansion, the two maps and their contested-iron layout, command ordering and
+next-tick application, replay round-trips and hash mismatch detection, integer
+hex lines, AI determinism across road insertion order, and deterministic
 logistics, plus Stage 1 combat (type stats,
 counters, ranges and archer melee penalty, seeded damage, supply/hunger/terrain
 modifiers, retreat penalty, rout destinations and uncontrollability, out-of-combat
@@ -473,6 +506,9 @@ override, operation budgets and determinism).
 
 ## Data
 
+- `Protocol/`: command, replay, protocol-version and stable hash types shared
+  with the future relay server.
+- `Tools/Replay/`: replay verifier console.
 - `Game/data/balance.json`
   - `road`: `supplyCost` 600; `terrainCosts` G5 F8 H8 S12 M15; `bridgeCost` 30;
     `buildSecondsPerSegment` 2; `repairSecondsPerSegment` 3;

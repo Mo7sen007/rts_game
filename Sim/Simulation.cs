@@ -1,7 +1,9 @@
 namespace BreadAndPowder.Sim;
 
+using BreadAndPowder.Protocol;
 using System;
 using System.Diagnostics;
+using System.Linq;
 
 /// <summary>
 /// Root of the deterministic simulation. Rendering code may read state and
@@ -12,7 +14,20 @@ public sealed class Simulation
     public Balance Balance { get; }
     public HexMap Map { get; }
     public SimRandom Random { get; }
+    public ulong Seed { get; }
     public long TickCount { get; private set; }
+    /// <summary>Commands applied at the start of the most recent tick.</summary>
+    public IReadOnlyList<GameCommand> AppliedCommandsThisTick => _appliedCommands;
+    public int PendingCommandCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (List<GameCommand> list in _scheduledCommands.Values)
+                count += list.Count;
+            return count;
+        }
+    }
     public RoadNetwork Roads { get; }
     public SupplySystem Supply { get; }
 
@@ -44,6 +59,9 @@ public sealed class Simulation
     private readonly List<CombatStrike> _strikes = new();
     private readonly List<BuildingStrike> _buildingStrikes = new();
     private readonly Dictionary<Faction, AiController> _aiControllers = new();
+    private readonly Dictionary<long, List<GameCommand>> _scheduledCommands = new();
+    private readonly Dictionary<int, int> _nextCommandSequence = new();
+    private readonly List<GameCommand> _appliedCommands = new();
 
     // Reused hot-path buffers (cleared per use; the sim is single-threaded).
     private readonly List<Squad> _aliveScratch = new();
@@ -121,7 +139,8 @@ public sealed class Simulation
     {
         Balance = balance;
         Map = map;
-        Random = new SimRandom(seed ?? balance.Seed);
+        Seed = seed ?? balance.Seed;
+        Random = new SimRandom(Seed);
         Roads = new RoadNetwork(map);
         _pathfinder = new HexPathfinder(map, balance, Roads);
         Supply = new SupplySystem(map, balance, Roads);
@@ -174,7 +193,10 @@ public sealed class Simulation
     {
         BuildingDef? townDef = Balance.Buildings.TryGetValue("town", out BuildingDef? town)
             ? town
-            : Balance.Buildings.Values.FirstOrDefault(b => b.IsStarting);
+            : Balance.Buildings
+                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                .Select(pair => pair.Value)
+                .FirstOrDefault(b => b.IsStarting);
 
         if (townDef is not null)
         {
@@ -384,12 +406,422 @@ public sealed class Simulation
         GetEconomy(owner).CanAfford(Balance.Routes.ExtraWagonTimberCost);
 
     /// <summary>Buys one extra wagon for the faction's shared pool.</summary>
-    public bool TryBuyExtraWagon(Faction owner)
+    internal bool TryBuyExtraWagon(Faction owner)
     {
         if (!GetEconomy(owner).TrySpendTimber(Balance.Routes.ExtraWagonTimberCost))
             return false;
         _extraWagons[owner]++;
         return true;
+    }
+
+    // ------------------------------------------------------------ commands
+
+    /// <summary>
+    /// Queues a command for the next tick. Player UI, AI and tests all use this
+    /// path so the simulation has one deterministic mutation entry point.
+    /// </summary>
+    public void SubmitCommand(GameCommand command) =>
+        ScheduleCommandAt(TickCount + 1, command);
+
+    /// <summary>
+    /// Queues a command for an exact tick (used by replay playback and the
+    /// online session). Late ticks clamp to the next future tick.
+    /// </summary>
+    public void ScheduleCommandAt(long tick, GameCommand command)
+    {
+        if (command is null) throw new ArgumentNullException(nameof(command));
+        if (command.Owner is < (int)Faction.Player or > (int)Faction.Enemy)
+            throw new ArgumentOutOfRangeException(nameof(command), "command owner must be player or enemy");
+        if (command.Ids.Length > 256 || command.Values.Length > 64 ||
+            command.Hexes.Length > 2048 || command.Key.Length > 64)
+            throw new ArgumentException("command payload is too large", nameof(command));
+
+        long target = Math.Max(tick, TickCount + 1);
+        GameCommand copy = command.Clone();
+        copy.Tick = target;
+        if (copy.Sequence <= 0)
+        {
+            _nextCommandSequence.TryGetValue(copy.Owner, out int next);
+            copy.Sequence = next + 1;
+            _nextCommandSequence[copy.Owner] = copy.Sequence;
+        }
+
+        if (!_scheduledCommands.TryGetValue(target, out List<GameCommand>? list))
+        {
+            list = new List<GameCommand>();
+            _scheduledCommands[target] = list;
+        }
+        list.Add(copy);
+    }
+
+    private void ApplyScheduledCommands()
+    {
+        _appliedCommands.Clear();
+        if (!_scheduledCommands.TryGetValue(TickCount, out List<GameCommand>? commands))
+            return;
+
+        _scheduledCommands.Remove(TickCount);
+        commands.Sort(static (a, b) =>
+        {
+            int byOwner = a.Owner.CompareTo(b.Owner);
+            return byOwner != 0 ? byOwner : a.Sequence.CompareTo(b.Sequence);
+        });
+
+        foreach (GameCommand command in commands)
+        {
+            _appliedCommands.Add(command);
+            ApplyCommand(command);
+        }
+    }
+
+    /// <summary>Applies one already-ordered command. Rejections are no-ops.</summary>
+    private void ApplyCommand(GameCommand command)
+    {
+        Faction owner = (Faction)command.Owner;
+        switch (command.KindValue)
+        {
+            case CommandKind.GroupMove:
+                if (command.Hexes.Length < 1 || command.Values.Length < 1) return;
+                IssueGroupMove(command.Ids, ToHex(command.Hexes[0]), owner,
+                    (SquadMoveMode)command.Values[0]);
+                return;
+            case CommandKind.FocusSquad:
+                if (command.Values.Length < 1) return;
+                IssueFocusOrder(command.Ids, command.Values[0], owner);
+                return;
+            case CommandKind.AttackBuilding:
+                if (command.Values.Length < 1) return;
+                IssueBuildingAttackOrder(command.Ids, command.Values[0], owner);
+                return;
+            case CommandKind.Retreat:
+                IssueRetreat(command.Ids, owner);
+                return;
+            case CommandKind.GuardRoad:
+                if (command.Hexes.Length < 2) return;
+                IssueGuardOrder(command.Ids, new HexEdge(ToHex(command.Hexes[0]), ToHex(command.Hexes[1])), owner);
+                return;
+            case CommandKind.SetRally:
+                if (command.Values.Length < 2) return;
+                SetRallyPoint(command.Values[0],
+                    command.Values[1] != 0 && command.Hexes.Length > 0 ? ToHex(command.Hexes[0]) : null,
+                    owner);
+                return;
+            case CommandKind.Recruit:
+                if (command.Values.Length < 2) return;
+                TryEnqueueRecruit(command.Values[0], (SquadType)command.Values[1], owner, out _);
+                return;
+            case CommandKind.CancelRecruit:
+                if (command.Values.Length < 1) return;
+                CancelLastRecruit(command.Values[0], owner);
+                return;
+            case CommandKind.Upgrade:
+                if (command.Values.Length < 1) return;
+                TryStartUpgrade(command.Values[0], owner, out _);
+                return;
+            case CommandKind.BuyWagon:
+                TryBuyExtraWagon(owner);
+                return;
+            case CommandKind.PlaceBuilding:
+                if (command.Hexes.Length < 1) return;
+                TryPlaceBuilding(command.Key, ToHex(command.Hexes[0]), owner, out _, out _);
+                return;
+            case CommandKind.PlaceExtractor:
+                if (command.Hexes.Length < 1) return;
+                TryPlaceExtractor(command.Key, ToHex(command.Hexes[0]), owner, out _, out _);
+                return;
+            case CommandKind.BuildRoad:
+                if (command.Hexes.Length < 2) return;
+                TryBuildRoad(owner, command.Hexes.Select(ToHex).ToList(), out _, out _);
+                return;
+            case CommandKind.CreateShipment:
+                ApplyCreateShipment(command, owner);
+                return;
+            case CommandKind.UpdateShipment:
+                ApplyUpdateShipment(command, owner);
+                return;
+            case CommandKind.PauseShipment:
+                if (command.Values.Length < 2) return;
+                SetShipmentPaused(owner, command.Values[0], command.Values[1] != 0, out _);
+                return;
+            case CommandKind.DeleteShipment:
+                if (command.Values.Length < 1) return;
+                TryDeleteShipment(owner, command.Values[0], out _);
+                return;
+            case CommandKind.DropRequest:
+                if (command.Hexes.Length < 1) return;
+                TryStartDropRequest(
+                    ToHex(command.Hexes[0]), owner,
+                    command.Values.Length > 0 ? command.Values[0] : 0,
+                    out _, out _);
+                return;
+        }
+    }
+
+    private void ApplyCreateShipment(GameCommand command, Faction owner)
+    {
+        if (command.Values.Length < 6) return;
+        RouteEndpoint source = command.Values[0] != 0
+            ? RouteEndpoint.FromExtractor(command.Values[1])
+            : RouteEndpoint.FromBuilding(command.Values[1]);
+        TryCreateShipment(
+            owner, source, command.Values[2], command.Values[3],
+            (ShipmentPriority)command.Values[4], (CutPolicy)command.Values[5],
+            command.Hexes.Select(ToHex).ToList(), out _, out _);
+    }
+
+    private void ApplyUpdateShipment(GameCommand command, Faction owner)
+    {
+        if (command.Values.Length < 4) return;
+        TryUpdateShipment(
+            owner, command.Values[0], command.Values[1],
+            (ShipmentPriority)command.Values[2], (CutPolicy)command.Values[3],
+            command.Hexes.Select(ToHex).ToList(), out _);
+    }
+
+    private static Hex ToHex(HexDto hex) => new(hex.Q, hex.R);
+
+    // ------------------------------------------------------------ state hash
+
+    /// <summary>
+    /// Canonical hash of every piece of simulation state that can affect future
+    /// ticks. Dictionaries are sorted before hashing; AI internals are excluded
+    /// because AI actions are recorded as commands in replays.
+    /// </summary>
+    public ulong ComputeStateHash()
+    {
+        StateHasher h = StateHasher.Create();
+        h.AddLong(TickCount);
+        h.AddInt(Winner is null ? -1 : (int)Winner.Value);
+        h.AddULong(Random.State);
+
+        foreach (Faction faction in new[] { Faction.Player, Faction.Enemy, Faction.Neutral })
+        {
+            FactionEconomy economy = _economies[faction];
+            h.AddInt((int)faction);
+            h.AddInt(economy.Timber);
+            h.AddInt(economy.Iron);
+            _extraWagons.TryGetValue(faction, out int extra);
+            h.AddInt(extra);
+        }
+
+        h.AddInt(_nextSquadId);
+        h.AddInt(_nextBuildingId);
+        h.AddInt(_nextExtractorId);
+        h.AddInt(_nextWagonId);
+        h.AddInt(_nextLootId);
+        h.AddInt(_nextDropWagonId);
+        h.AddInt(_nextShipmentId);
+        h.AddInt(_nextRoadProjectId);
+        h.AddInt(_nextAlertId);
+
+        foreach (var pair in _recruitSerial.OrderBy(p => (int)p.Key.Owner).ThenBy(p => (int)p.Key.Type))
+        {
+            h.AddInt((int)pair.Key.Owner);
+            h.AddInt((int)pair.Key.Type);
+            h.AddInt(pair.Value);
+        }
+
+        foreach (Building building in _buildings)
+        {
+            h.AddInt(building.Id);
+            h.AddString(building.Def.Key);
+            h.AddInt((int)building.Owner);
+            AddHex(h, building.Position);
+            h.AddInt(building.FoodStock);
+            h.AddInt(building.TimberStock);
+            h.AddInt(building.Health);
+            h.AddInt(building.DamageMilliHp);
+            h.AddInt(building.ConstructionRemainingTicks);
+            h.AddBool(building.IsLinked);
+            h.AddBool(building.HasIncomingRoute);
+            h.AddString(building.UpgradeToDef?.Key);
+            h.AddInt(building.UpgradeRemainingTicks);
+            h.AddInt(building.UpgradeTotalTicks);
+            h.AddBool(building.UpgradeRequiresSquad);
+            h.AddBool(building.RallyPoint.HasValue);
+            if (building.RallyPoint is { } rally) AddHex(h, rally);
+            h.AddInt(building.RecruitQueue.Count);
+            foreach (RecruitOrder order in building.RecruitQueue)
+            {
+                h.AddInt((int)order.Type);
+                h.AddInt(order.TicksRemaining);
+                h.AddInt(order.TotalTicks);
+            }
+        }
+
+        foreach (Extractor extractor in _extractors)
+        {
+            h.AddInt(extractor.Id);
+            h.AddString(extractor.Def.Key);
+            h.AddInt((int)extractor.Owner);
+            AddHex(h, extractor.Position);
+            h.AddInt(extractor.Buffer);
+            h.AddInt(extractor.ConstructionRemainingTicks);
+            h.AddInt(extractor.RemainingReserve);
+            h.AddInt(extractor.ProductionAccumulator);
+        }
+
+        foreach (Squad squad in _squads)
+        {
+            h.AddInt(squad.Id);
+            h.AddInt((int)squad.Owner);
+            h.AddInt((int)squad.Type);
+            AddHex(h, squad.Position);
+            AddPath(h, squad.Path);
+            h.AddInt(squad.StepProgress);
+            h.AddInt(squad.CurrentStepCost);
+            h.AddInt(squad.CarriedFood);
+            h.AddInt(squad.HealthPermille);
+            h.AddInt(squad.TicksWithoutFood);
+            h.AddBool(squad.IsSupported);
+            h.AddBool(squad.IsHeadingToSupply);
+            h.AddInt((int)squad.MoveMode);
+            h.AddInt(squad.PaceLimit);
+            h.AddBool(squad.HoldingForCombat);
+            h.AddInt(squad.CombatTargetId);
+            h.AddInt(squad.FocusTargetId);
+            h.AddInt(squad.FocusBuildingId);
+            h.AddLong(squad.LastCombatTick);
+            h.AddLong(squad.NextFocusPathTick);
+            h.AddBool(squad.IsRouting);
+            h.AddInt(squad.RoutBuildingId);
+            h.AddBool(squad.RoutArmed);
+            h.AddInt(squad.RetreatTicksRemaining);
+            h.AddInt(squad.DamageMilliCarry);
+            h.AddInt(squad.EatCounter);
+            h.AddInt(squad.GuardIndex);
+            h.AddInt(squad.GuardTargets.Count);
+            foreach (Hex guard in squad.GuardTargets) AddHex(h, guard);
+        }
+
+        foreach (Shipment shipment in _shipments)
+        {
+            h.AddInt(shipment.Id);
+            h.AddInt((int)shipment.Owner);
+            h.AddInt(shipment.Source.ExtractorId);
+            h.AddInt(shipment.Source.BuildingId);
+            h.AddInt(shipment.DestinationBuildingId);
+            h.AddInt((int)shipment.CargoType);
+            h.AddInt(shipment.WagonCount);
+            h.AddInt((int)shipment.Priority);
+            h.AddInt((int)shipment.CutPolicy);
+            h.AddBool(shipment.IsPaused);
+            h.AddInt((int)shipment.Warning);
+            h.AddBool(shipment.RouteBlockedCut);
+            h.AddBool(shipment.RouteBlockedNoPath);
+            h.AddInt(shipment.PathCost);
+            AddPath(h, shipment.Waypoints);
+            AddPath(h, shipment.Path);
+            h.AddInt(shipment.CommittedRoadEdges.Count);
+            foreach (HexEdge edge in shipment.CommittedRoadEdges) AddEdge(h, edge);
+            h.AddInt(shipment._respawnTicks.Count);
+            foreach (int ticks in shipment._respawnTicks) h.AddInt(ticks);
+
+            foreach (ShipmentWagon wagon in shipment._wagons.OrderBy(w => w.Id))
+            {
+                h.AddInt(wagon.Id);
+                h.AddInt(wagon.ShipmentId);
+                h.AddInt((int)wagon.State);
+                h.AddInt(wagon.Cargo);
+                AddHex(h, wagon.Position);
+                AddPath(h, wagon.Path);
+                h.AddInt(wagon.StepProgress);
+                h.AddInt(wagon.CurrentStepCost);
+                h.AddInt(wagon.TimerTicks);
+                h.AddInt(wagon.TimerTotalTicks);
+                h.AddInt(wagon.Targets.Count);
+                foreach (Hex target in wagon.Targets) AddHex(h, target);
+                h.AddLong(wagon.NextLegRetryTick);
+            }
+        }
+
+        foreach (DropWagon wagon in _dropWagons)
+        {
+            h.AddInt(wagon.Id);
+            h.AddInt((int)wagon.Owner);
+            h.AddInt(wagon.SourceBuildingId);
+            h.AddInt(wagon.DropPointBuildingId);
+            AddHex(h, wagon.Target);
+            AddHex(h, wagon.Position);
+            AddPath(h, wagon.Path);
+            h.AddInt(wagon.StepProgress);
+            h.AddInt(wagon.CurrentStepCost);
+            h.AddInt(wagon.FoodCargo);
+            h.AddInt(wagon.TimberCargo);
+            h.AddInt((int)wagon.Phase);
+            h.AddInt(wagon.WaitTicksRemaining);
+        }
+
+        foreach (LootCrate crate in _lootCrates)
+        {
+            h.AddInt(crate.Id);
+            AddHex(h, crate.Position);
+            h.AddInt(crate.Food);
+            h.AddInt(crate.Timber);
+        }
+
+        foreach (RoadSegment segment in _roadsSorted())
+        {
+            AddEdge(h, segment.Edge);
+            h.AddInt((int)segment.Owner);
+            h.AddInt((int)segment.Kind);
+            h.AddInt((int)segment.State);
+            h.AddInt(segment.BuildCost);
+            h.AddInt(segment.BuildTicksTotal);
+            h.AddInt(segment.BuildTicksRemaining);
+            h.AddBool(segment.IsCurrentWork);
+            h.AddBool(segment.IsRepair);
+            h.AddInt(segment.SabotageProgress);
+            h.AddInt(segment.SabotageTicks);
+        }
+
+        foreach (RoadProject project in Roads.Projects.OrderBy(p => p.Id))
+        {
+            h.AddInt(project.Id);
+            h.AddInt((int)project.Owner);
+            h.AddInt(project.CurrentIndex);
+            h.AddInt(project.Paid);
+            h.AddInt(project.Items.Count);
+            foreach (RoadWorkItem item in project.Items)
+            {
+                AddEdge(h, item.Edge);
+                h.AddInt((int)item.Kind);
+                h.AddInt(item.Cost);
+                h.AddInt(item.Ticks);
+            }
+        }
+
+        foreach (Faction faction in new[] { Faction.Player, Faction.Enemy })
+        {
+            h.AddInt((int)faction);
+            h.AddInt(CaptureProgressTicks(faction));
+        }
+
+        foreach (int id in _engagedLastTick.OrderBy(id => id))
+            h.AddInt(id);
+
+        return h.Value;
+    }
+
+    private IEnumerable<RoadSegment> _roadsSorted() =>
+        Roads.Segments.Values.OrderBy(s => s.Edge.A).ThenBy(s => s.Edge.B);
+
+    private static void AddHex(StateHasher h, Hex hex)
+    {
+        h.AddInt(hex.Q);
+        h.AddInt(hex.R);
+    }
+
+    private static void AddEdge(StateHasher h, HexEdge edge)
+    {
+        AddHex(h, edge.A);
+        AddHex(h, edge.B);
+    }
+
+    private static void AddPath(StateHasher h, IReadOnlyList<Hex> path)
+    {
+        h.AddInt(path.Count);
+        foreach (Hex hex in path) AddHex(h, hex);
     }
 
     // ------------------------------------------------------------ tick
@@ -403,11 +835,17 @@ public sealed class Simulation
     public void Step()
     {
         TickCount++;
+        if (Winner is not null)
+        {
+            _appliedCommands.Clear();
+            return;
+        }
+
+        ApplyScheduledCommands();
         bool supplyDirty = false;
         bool networkChanged = false;
         _strikes.Clear();
         _buildingStrikes.Clear();
-        if (Winner is not null) return;
 
         long perfStart = PerfEnabled ? Stopwatch.GetTimestamp() : 0;
 
@@ -1326,10 +1764,10 @@ public sealed class Simulation
     /// Right-click order: prioritise one enemy squad and close in if out of range.
     /// Returns true when at least one selected squad accepted the order.
     /// </summary>
-    public bool IssueFocusOrder(IEnumerable<int> squadIds, int targetSquadId) =>
+    internal bool IssueFocusOrder(IEnumerable<int> squadIds, int targetSquadId) =>
         IssueFocusOrder(squadIds, targetSquadId, Faction.Player);
 
-    public bool IssueFocusOrder(IEnumerable<int> squadIds, int targetSquadId, Faction owner)
+    internal bool IssueFocusOrder(IEnumerable<int> squadIds, int targetSquadId, Faction owner)
     {
         Squad? target = GetSquad(targetSquadId);
         if (target is null || !target.IsAlive ||
@@ -1371,7 +1809,7 @@ public sealed class Simulation
     /// Right-click order against an enemy building. Catapults and melee squads
     /// close in if needed; the order clears when the building falls.
     /// </summary>
-    public bool IssueBuildingAttackOrder(IEnumerable<int> squadIds, int buildingId, Faction owner)
+    internal bool IssueBuildingAttackOrder(IEnumerable<int> squadIds, int buildingId, Faction owner)
     {
         Building? target = GetBuilding(buildingId);
         if (target is null ||
@@ -1416,7 +1854,7 @@ public sealed class Simulation
     /// Orders squads to disengage toward the nearest friendly building. They take
     /// extra damage for the retreat window and stop attacking while falling back.
     /// </summary>
-    public int IssueRetreat(IEnumerable<int> squadIds, Faction owner)
+    internal int IssueRetreat(IEnumerable<int> squadIds, Faction owner)
     {
         int issued = 0;
         foreach (int id in squadIds.Distinct())
@@ -1527,7 +1965,7 @@ public sealed class Simulation
             rejection);
     }
 
-    public bool TryEnqueueRecruit(
+    internal bool TryEnqueueRecruit(
         int townId,
         SquadType type,
         Faction owner,
@@ -1581,7 +2019,7 @@ public sealed class Simulation
         return true;
     }
 
-    public bool CancelLastRecruit(int townId, Faction owner)
+    internal bool CancelLastRecruit(int townId, Faction owner)
     {
         Building? town = GetBuilding(townId);
         if (town is null ||
@@ -1602,7 +2040,7 @@ public sealed class Simulation
         return true;
     }
 
-    public bool SetRallyPoint(int townId, Hex? hex, Faction owner)
+    internal bool SetRallyPoint(int townId, Hex? hex, Faction owner)
     {
         Building? town = GetBuilding(townId);
         if (town is null ||
@@ -1813,7 +2251,7 @@ public sealed class Simulation
             rejection);
     }
 
-    public bool TryBuildRoad(
+    internal bool TryBuildRoad(
         Faction owner,
         IReadOnlyList<Hex> path,
         out RoadProject? project,
@@ -2038,7 +2476,7 @@ public sealed class Simulation
     /// They alternate between the passable endpoints; a guarding squad blocks
     /// enemy sabotage on segments within the guard radius of its position.
     /// </summary>
-    public bool IssueGuardOrder(IEnumerable<int> squadIds, HexEdge edge, Faction owner)
+    internal bool IssueGuardOrder(IEnumerable<int> squadIds, HexEdge edge, Faction owner)
     {
         var targets = new List<Hex>();
         if (Map.IsPassable(edge.A)) targets.Add(edge.A);
@@ -2291,7 +2729,7 @@ public sealed class Simulation
             rejection);
     }
 
-    public bool TryCreateShipment(
+    internal bool TryCreateShipment(
         Faction owner,
         RouteEndpoint source,
         int destinationBuildingId,
@@ -2460,7 +2898,7 @@ public sealed class Simulation
     /// Edits wagon count, priority, cut policy and waypoints of an existing
     /// shipment. Endpoints stay fixed; delete and recreate to change them.
     /// </summary>
-    public bool TryUpdateShipment(
+    internal bool TryUpdateShipment(
         Faction owner,
         int shipmentId,
         int wagons,
@@ -2544,7 +2982,7 @@ public sealed class Simulation
         }
     }
 
-    public bool SetShipmentPaused(
+    internal bool SetShipmentPaused(
         Faction owner,
         int shipmentId,
         bool paused,
@@ -2577,7 +3015,7 @@ public sealed class Simulation
         return true;
     }
 
-    public bool TryDeleteShipment(Faction owner, int shipmentId, out ShipmentRejection rejection)
+    internal bool TryDeleteShipment(Faction owner, int shipmentId, out ShipmentRejection rejection)
     {
         Shipment? shipment = GetShipment(shipmentId);
         if (shipment is null)
@@ -3197,14 +3635,14 @@ public sealed class Simulation
             etaTicks);
     }
 
-    public bool TryStartDropRequest(
+    internal bool TryStartDropRequest(
         Hex target,
         Faction owner,
         out DropRejection rejection,
         out DropWagon? wagon) =>
         TryStartDropRequest(target, owner, 0, out rejection, out wagon);
 
-    public bool TryStartDropRequest(
+    internal bool TryStartDropRequest(
         Hex target,
         Faction owner,
         int sourceBuildingId,
@@ -3524,7 +3962,7 @@ public sealed class Simulation
         return new UpgradePreview(building, target, rejection == UpgradeRejection.None, rejection);
     }
 
-    public bool TryStartUpgrade(
+    internal bool TryStartUpgrade(
         int buildingId,
         Faction owner,
         out UpgradeRejection rejection)
@@ -3743,10 +4181,10 @@ public sealed class Simulation
 
     // ------------------------------------------------------------ squad orders
 
-    public bool IssueMoveOrder(int squadId, Hex target) =>
+    internal bool IssueMoveOrder(int squadId, Hex target) =>
         IssueGroupMove(new[] { squadId }, target, Faction.Player, SquadMoveMode.Move);
 
-    public bool IssueGroupMove(IEnumerable<int> squadIds, Hex target) =>
+    internal bool IssueGroupMove(IEnumerable<int> squadIds, Hex target) =>
         IssueGroupMove(squadIds, target, Faction.Player, SquadMoveMode.AttackMove);
 
     /// <summary>
@@ -3757,7 +4195,7 @@ public sealed class Simulation
     /// A move order replaces any Guard road order. Returns true if at least one
     /// squad received a path.
     /// </summary>
-    public bool IssueGroupMove(
+    internal bool IssueGroupMove(
         IEnumerable<int> squadIds,
         Hex target,
         Faction owner,
@@ -3883,7 +4321,7 @@ public sealed class Simulation
             field);
     }
 
-    public bool TryPlaceBuilding(
+    internal bool TryPlaceBuilding(
         string defKey,
         Hex target,
         Faction owner,
@@ -3937,7 +4375,7 @@ public sealed class Simulation
         return new ExtractorPreview(def, target, owner, rejection == BuildRejection.None, rejection);
     }
 
-    public bool TryPlaceExtractor(
+    internal bool TryPlaceExtractor(
         string key,
         Hex target,
         Faction owner,

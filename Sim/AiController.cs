@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace BreadAndPowder.Sim;
 
@@ -49,6 +50,7 @@ public sealed class AiController
     private readonly List<AiTaskPlan> _plans = new();
     private readonly List<Shipment> _shipmentScratch = new();
     private readonly Dictionary<HexEdge, int> _edgeUseScratch = new();
+    private bool _roadOrderPending;
 
     private readonly record struct PathKey(
         Hex From, Hex To, bool Wagon, long Revision, bool HasBanned, Hex BannedA, Hex BannedB);
@@ -57,6 +59,7 @@ public sealed class AiController
     {
         public AiTaskKind Kind;
         public int Score;
+        public int Sequence;
         public string Description = string.Empty;
         public int BuildingId;
         public int DestinationId;
@@ -177,6 +180,8 @@ public sealed class AiController
                 _strategyPhase = 4;
                 break;
             default:
+                for (int i = 0; i < _plans.Count; i++)
+                    _plans[i].Sequence = i;
                 _plans.Sort(ComparePlans);
                 ExecutePlans(sim, metrics, rules);
                 PublishSnapshot();
@@ -472,7 +477,8 @@ public sealed class AiController
     private void GenerateRoadTasks(Simulation sim, Metrics metrics, AiProfileWeights weights)
     {
         // Repairs for destroyed segments on our own committed routes.
-        foreach (RoadSegment segment in sim.Roads.Segments.Values)
+        foreach (RoadSegment segment in sim.Roads.Segments.Values
+                     .OrderBy(s => s.Edge.A).ThenBy(s => s.Edge.B))
         {
             if (segment.Owner != Owner || segment.State != RoadSegmentState.Destroyed) continue;
             if (!TrySpend(2)) return;
@@ -859,8 +865,10 @@ public sealed class AiController
 
         HexEdge? bestEdge = null;
         int bestValue = int.MinValue;
-        foreach ((HexEdge edge, int used) in _edgeUseScratch)
+        foreach (HexEdge edge in _edgeUseScratch.Keys
+                     .OrderBy(e => e.A).ThenBy(e => e.B))
         {
+            int used = _edgeUseScratch[edge];
             if (!TrySpend(1)) return;
             if (!sim.Roads.HasActiveRoad(edge)) continue;
             if (sim.IsEdgeGuarded(edge)) continue;
@@ -958,33 +966,59 @@ public sealed class AiController
 
     private void ExecutePlans(Simulation sim, Metrics metrics, AiRules rules)
     {
+        _roadOrderPending = false;
         foreach (AiTaskPlan plan in _plans)
         {
             if (plan.Score <= 0) continue;
             if (!TrySpend(10)) break;
 
-            bool ok = plan.Kind switch
+            bool ok;
+            switch (plan.Kind)
             {
-                AiTaskKind.Shipment => sim.TryCreateShipment(
-                    Owner, plan.Source, plan.DestinationId, plan.Wagons, plan.Priority,
-                    CutPolicy.Detour, Array.Empty<Hex>(), out _, out _),
-                AiTaskKind.BuildRoad => ExecuteRoad(sim, plan, critical: false),
-                AiTaskKind.RepairRoad => ExecuteRoad(sim, plan, critical: true),
-                AiTaskKind.BuildBuilding => ExecuteBuilding(sim, plan, rules),
-                AiTaskKind.BuildExtractor => ExecuteExtractor(sim, plan, rules),
-                AiTaskKind.UpgradeBuilding => sim.TryStartUpgrade(plan.BuildingId, Owner, out _),
-                AiTaskKind.Recruit => ExecuteRecruit(sim, plan, metrics, rules),
-                AiTaskKind.Guard => sim.IssueGuardOrder(new[] { plan.SquadId }, plan.Edge, Owner),
-                AiTaskKind.Rally => sim.SetRallyPoint(plan.BuildingId, plan.TargetHex, Owner),
-                _ => false,
-            };
+                case AiTaskKind.Shipment:
+                    sim.SubmitCommand(Commands.CreateShipment(
+                        Owner, plan.Source, plan.DestinationId, plan.Wagons, plan.Priority,
+                        CutPolicy.Detour, Array.Empty<Hex>()));
+                    ok = true;
+                    break;
+                case AiTaskKind.BuildRoad:
+                    ok = ExecuteRoad(sim, plan, critical: false);
+                    break;
+                case AiTaskKind.RepairRoad:
+                    ok = ExecuteRoad(sim, plan, critical: true);
+                    break;
+                case AiTaskKind.BuildBuilding:
+                    ok = ExecuteBuilding(sim, plan, rules);
+                    break;
+                case AiTaskKind.BuildExtractor:
+                    ok = ExecuteExtractor(sim, plan, rules);
+                    break;
+                case AiTaskKind.UpgradeBuilding:
+                    sim.SubmitCommand(Commands.Upgrade(Owner, plan.BuildingId));
+                    ok = true;
+                    break;
+                case AiTaskKind.Recruit:
+                    ok = ExecuteRecruit(sim, plan, metrics, rules);
+                    break;
+                case AiTaskKind.Guard:
+                    sim.SubmitCommand(Commands.GuardRoad(Owner, new[] { plan.SquadId }, plan.Edge));
+                    ok = true;
+                    break;
+                case AiTaskKind.Rally:
+                    sim.SubmitCommand(Commands.SetRally(Owner, plan.BuildingId, plan.TargetHex));
+                    ok = true;
+                    break;
+                default:
+                    ok = false;
+                    break;
+            }
             if (!ok) FailedCommands++;
         }
     }
 
     private bool ExecuteRoad(Simulation sim, AiTaskPlan plan, bool critical)
     {
-        if (plan.Path is null) return false;
+        if (plan.Path is null || _roadOrderPending) return false;
         if (HasActiveOwnRoadProject(sim)) return false;
 
         RoadPreview preview = sim.PreviewRoad(Owner, plan.Path);
@@ -994,7 +1028,9 @@ public sealed class AiController
         int timber = sim.GetEconomy(Owner).Timber;
         if (timber - preview.TotalCost < reserve && plan.Score < 8000) return false;
 
-        return sim.TryBuildRoad(Owner, plan.Path, out _, out _);
+        sim.SubmitCommand(Commands.BuildRoad(Owner, plan.Path));
+        _roadOrderPending = true;
+        return true;
     }
 
     private bool ExecuteExtractor(Simulation sim, AiTaskPlan plan, AiRules rules)
@@ -1004,7 +1040,8 @@ public sealed class AiController
         int timber = sim.GetEconomy(Owner).Timber;
         if (timber - def.TimberCost < rules.TimberReserve && plan.Score < 8000)
             return false;
-        return sim.TryPlaceExtractor(plan.BuildingKey, plan.TargetHex, Owner, out _, out _);
+        sim.SubmitCommand(Commands.PlaceExtractor(Owner, plan.BuildingKey, plan.TargetHex));
+        return true;
     }
 
     private bool ExecuteBuilding(Simulation sim, AiTaskPlan plan, AiRules rules)
@@ -1014,7 +1051,8 @@ public sealed class AiController
         int timber = sim.GetEconomy(Owner).Timber;
         if (timber - def.TimberCost < rules.TimberReserve && plan.Score < 8000)
             return false;
-        return sim.TryPlaceBuilding(plan.BuildingKey, plan.TargetHex, Owner, out _, out _);
+        sim.SubmitCommand(Commands.PlaceBuilding(Owner, plan.BuildingKey, plan.TargetHex));
+        return true;
     }
 
     private bool ExecuteRecruit(Simulation sim, AiTaskPlan plan, Metrics metrics, AiRules rules)
@@ -1029,7 +1067,8 @@ public sealed class AiController
             if (metrics.Town.FoodStock - preview.FoodCost < rules.FoodReserve) return false;
             if (sim.GetEconomy(Owner).Timber - preview.TimberCost < rules.TimberReserve) return false;
         }
-        return sim.TryEnqueueRecruit(plan.BuildingId, plan.SquadType, Owner, out _);
+        sim.SubmitCommand(Commands.Recruit(Owner, plan.BuildingId, plan.SquadType));
+        return true;
     }
 
     private bool HasActiveOwnRoadProject(Simulation sim)
@@ -1100,7 +1139,7 @@ public sealed class AiController
                 int theirs = Owner == Faction.Player ? battle.EnemyHealth : battle.PlayerHealth;
                 if (theirs > 0 && mine * 1000 < theirs * rules.RetreatRatioPermille)
                 {
-                    sim.IssueRetreat(new[] { squad.Id }, Owner);
+                    sim.SubmitCommand(Commands.Retreat(Owner, new[] { squad.Id }));
                     continue;
                 }
             }
@@ -1152,7 +1191,7 @@ public sealed class AiController
 
         if (best is null) return;
         if (best.Id == squad.FocusTargetId || best.Id == squad.CombatTargetId) return;
-        sim.IssueFocusOrder(new[] { squad.Id }, best.Id, Owner);
+        sim.SubmitCommand(Commands.FocusSquad(Owner, new[] { squad.Id }, best.Id));
     }
 
     private void ReinforceBattles(Simulation sim)
@@ -1180,8 +1219,9 @@ public sealed class AiController
                 if (IsTownReserve(sim, squad)) continue;
                 if (!CanReachAndFeed(sim, squad, battle.Center, 0)) continue;
                 if (!TrySpend(10)) return;
-                if (sim.IssueGroupMove(new[] { squad.Id }, battle.Center, Owner))
-                    committed++;
+                sim.SubmitCommand(Commands.GroupMove(
+                    Owner, new[] { squad.Id }, battle.Center, SquadMoveMode.AttackMove));
+                committed++;
             }
         }
     }
@@ -1227,7 +1267,8 @@ public sealed class AiController
                                   squad.Path.Count > 0 &&
                                   squad.Path[^1] == feed.Position;
             if (!alreadyHeading && !squad.IsHeadingToSupply)
-                sim.IssueGroupMove(new[] { squad.Id }, feed.Position, Owner);
+                sim.SubmitCommand(Commands.GroupMove(
+                    Owner, new[] { squad.Id }, feed.Position, SquadMoveMode.AttackMove));
             return true;
         }
 
@@ -1286,11 +1327,9 @@ public sealed class AiController
             DropPreview? preview = sim.PreviewDropRequest(target, Owner, bestSource.Id);
             if (preview is null || !preview.Legal) continue;
             if (!TrySpend(15)) return false;
-            if (sim.TryStartDropRequest(target, Owner, bestSource.Id, out _, out _))
-            {
-                usedTarget = target;
-                return true;
-            }
+            sim.SubmitCommand(Commands.DropRequest(Owner, bestSource.Id, target));
+            usedTarget = target;
+            return true;
         }
         return false;
     }
@@ -1385,7 +1424,8 @@ public sealed class AiController
         if (!TrySpend(5)) return;
 
         _raidScratch.Clear();
-        foreach (RoadSegment segment in sim.Roads.Segments.Values)
+        foreach (RoadSegment segment in sim.Roads.Segments.Values
+                     .OrderBy(s => s.Edge.A).ThenBy(s => s.Edge.B))
         {
             if (segment.Owner == Owner ||
                 segment.Owner == Faction.Neutral ||
@@ -1430,12 +1470,11 @@ public sealed class AiController
         Squad? squad = NearestAvailableSquad(sim, endpoint, bestSegment.SabotageTicks);
         if (squad is null) return;
         if (!TrySpend(15)) return;
-        if (sim.IssueGroupMove(new[] { squad.Id }, endpoint, Owner))
-        {
-            _raidEdge = bestSegment.Edge;
-            _raidSquadId = squad.Id;
-            _raidUntilTick = sim.TickCount + 900;
-        }
+        sim.SubmitCommand(Commands.GroupMove(
+            Owner, new[] { squad.Id }, endpoint, SquadMoveMode.AttackMove));
+        _raidEdge = bestSegment.Edge;
+        _raidSquadId = squad.Id;
+        _raidUntilTick = sim.TickCount + 900;
     }
 
     private int ScoreRaidTarget(Simulation sim, RoadSegment segment)
@@ -1547,11 +1586,10 @@ public sealed class AiController
 
             if (squad.Type == SquadType.Catapult && townBuilding is not null)
             {
-                if (squad.FocusBuildingId != townBuilding.Id &&
-                    sim.IssueBuildingAttackOrder(new[] { squad.Id }, townBuilding.Id, Owner))
-                    continue;
                 if (squad.FocusBuildingId == townBuilding.Id)
                     continue;
+                sim.SubmitCommand(Commands.AttackBuilding(Owner, new[] { squad.Id }, townBuilding.Id));
+                continue;
             }
 
             bool alreadyHeading = squad.IsMoving &&
@@ -1559,7 +1597,8 @@ public sealed class AiController
                                   squad.Path[^1] == target;
             if (alreadyHeading) continue;
             if (!CanReachAndFeed(sim, squad, target, 0)) continue;
-            sim.IssueGroupMove(new[] { squad.Id }, target, Owner);
+            sim.SubmitCommand(Commands.GroupMove(
+                Owner, new[] { squad.Id }, target, SquadMoveMode.AttackMove));
         }
     }
 

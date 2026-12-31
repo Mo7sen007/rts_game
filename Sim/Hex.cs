@@ -50,8 +50,9 @@ public readonly record struct Hex(int Q, int R) : IComparable<Hex>
     public override string ToString() => $"({Q},{R})";
 
     /// <summary>
-    /// Hexes along the straight line from a to b (inclusive), deterministic.
-    /// Used to fill gaps when a road or waypoint drag jumps several hexes.
+    /// Hexes along the straight line from a to b (inclusive), using integer
+    /// cube rounding. No floating point is involved, so a line generated on
+    /// x64 and ARM is identical.
     /// </summary>
     public static List<Hex> Line(Hex a, Hex b)
     {
@@ -65,31 +66,41 @@ public readonly record struct Hex(int Q, int R) : IComparable<Hex>
 
         for (int i = 0; i <= distance; i++)
         {
-            double t = (double)i / distance;
-            double fq = Lerp(a.Q + 1e-6, b.Q + 1e-6, t);
-            double fr = Lerp(a.R + 2e-6, b.R + 2e-6, t);
-            result.Add(CubeRound(fq, fr));
+            long fq = (long)a.Q * (distance - i) + (long)b.Q * i;
+            long fr = (long)a.R * (distance - i) + (long)b.R * i;
+            result.Add(CubeRoundScaled(fq, fr, distance));
         }
+
         return result;
     }
 
-    private static double Lerp(double a, double b, double t) => a + (b - a) * t;
-
-    private static Hex CubeRound(double fq, double fr)
+    private static Hex CubeRoundScaled(long fq, long fr, int divisor)
     {
-        double fs = -fq - fr;
-        int rq = (int)Math.Round(fq, MidpointRounding.AwayFromZero);
-        int rr = (int)Math.Round(fr, MidpointRounding.AwayFromZero);
-        int rs = (int)Math.Round(fs, MidpointRounding.AwayFromZero);
-        double dq = Math.Abs(rq - fq);
-        double dr = Math.Abs(rr - fr);
-        double ds = Math.Abs(rs - fs);
+        long fs = -fq - fr;
+        long q = RoundDiv(fq, divisor);
+        long r = RoundDiv(fr, divisor);
+        long s = RoundDiv(fs, divisor);
+
+        long dq = Math.Abs(q * divisor - fq);
+        long dr = Math.Abs(r * divisor - fr);
+        long ds = Math.Abs(s * divisor - fs);
+
         if (dq > dr && dq > ds)
-            rq = -rr - rs;
+            q = -r - s;
         else if (dr > ds)
-            rr = -rq - rs;
-        return new Hex(rq, rr);
+            r = -q - s;
+
+        return new Hex((int)q, (int)r);
     }
+
+    private static long RoundDiv(long value, long divisor)
+    {
+        if (divisor <= 0) return value;
+        return value >= 0
+            ? (value + divisor / 2) / divisor
+            : -((-value + divisor / 2) / divisor);
+    }
+
 }
 
 /// <summary>

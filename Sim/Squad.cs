@@ -79,6 +79,7 @@ public sealed class Squad
     public bool HoldingForCombat { get; private set; }
 
     private int _damageMilliCarry;
+    internal int DamageMilliCarry => _damageMilliCarry;
 
     private readonly List<Hex> _guardTargets = new();
     public IReadOnlyList<Hex> GuardTargets => _guardTargets;
@@ -96,6 +97,7 @@ public sealed class Squad
             : SquadHungerState.Normal;
 
     private int _eatCounter;
+    internal int EatCounter => _eatCounter;
 
     internal Squad(
         int id,
