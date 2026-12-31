@@ -7,6 +7,7 @@ public enum BuildTool
     DropPoint,
     Road,
     Route,
+    SiegeWorkshop,
 }
 
 /// <summary>Whether a toolbar tool can be chosen right now, with a short reason if not.</summary>
@@ -21,9 +22,9 @@ public static class BuildToolRules
         switch (tool)
         {
             case BuildTool.Warehouse:
-                return CheckBuilding(sim, timber, "warehouse");
+                return CheckBuilding(sim, owner, timber, "warehouse");
             case BuildTool.Depot:
-                return CheckBuilding(sim, timber, "depot");
+                return CheckBuilding(sim, owner, timber, "depot");
             case BuildTool.DropPoint:
                 return CheckDrop(sim, owner, timber);
             case BuildTool.Road:
@@ -38,19 +39,46 @@ public static class BuildToolRules
                 return new ToolAvailability(false,
                     $"No free wagons ({sim.WagonsInUse(owner)}/{sim.WagonPoolCapacity(owner)})");
             }
+            case BuildTool.SiegeWorkshop:
+            {
+                if (!sim.Balance.Buildings.TryGetValue("siege_workshop", out BuildingDef? def) ||
+                    !def.Buildable)
+                    return new ToolAvailability(false, string.Empty);
+                if (!HasCompletedWarehouse(sim, owner))
+                    return new ToolAvailability(false, "Requires a completed Warehouse");
+                return timber >= def.TimberCost
+                    ? new ToolAvailability(true, string.Empty)
+                    : new ToolAvailability(false,
+                        $"Need {def.TimberCost} timber (have {timber})");
+            }
             default:
                 return new ToolAvailability(false, string.Empty);
         }
     }
 
-    private static ToolAvailability CheckBuilding(Simulation sim, int timber, string key)
+    private static ToolAvailability CheckBuilding(Simulation sim, Faction owner, int timber, string key)
     {
         if (!sim.Balance.Buildings.TryGetValue(key, out BuildingDef? def) || !def.Buildable)
             return new ToolAvailability(false, string.Empty);
 
+        if (def.RequiresWarehouse && !HasCompletedWarehouse(sim, owner))
+            return new ToolAvailability(false, "Requires a completed Warehouse");
+
         return timber >= def.TimberCost
             ? new ToolAvailability(true, string.Empty)
             : new ToolAvailability(false, $"Need {def.TimberCost} timber (have {timber})");
+    }
+
+    private static bool HasCompletedWarehouse(Simulation sim, Faction owner)
+    {
+        foreach (Building building in sim.Buildings)
+        {
+            if (building.Owner == owner &&
+                building.IsComplete &&
+                building.Def.Key == "warehouse")
+                return true;
+        }
+        return false;
     }
 
     private static ToolAvailability CheckDrop(Simulation sim, Faction owner, int timber)
@@ -63,7 +91,7 @@ public static class BuildToolRules
         foreach (Building building in sim.Buildings)
         {
             if (building.Owner != owner || !building.IsComplete) continue;
-            if (building.Def.Key != "town" && building.Def.Key != "warehouse") continue;
+            if (building.Def.Key is not ("town" or "warehouse" or "depot")) continue;
             if (building.FoodStock >= foodCost)
                 return new ToolAvailability(true, string.Empty);
         }

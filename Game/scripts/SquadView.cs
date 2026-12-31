@@ -151,7 +151,22 @@ public sealed partial class SquadView : Node2D
     /// <summary>Selected squads draw a red line to the enemy they were ordered to focus.</summary>
     private void DrawFocusLine(Squad squad)
     {
-        if (_sim is null || squad.FocusTargetId <= 0) return;
+        if (_sim is null) return;
+
+        if (squad.FocusBuildingId > 0 &&
+            _sim.GetBuilding(squad.FocusBuildingId) is { IsComplete: true } building)
+        {
+            Vector2 siegeFrom = VisualWorldPosition(squad);
+            Vector2 siegeTo = BuildingView.BadgeScreen(_projection!, building);
+            var siegeColor = new Color(TokenArt.Danger.R, TokenArt.Danger.G, TokenArt.Danger.B, 0.6f);
+            TokenArt.DrawDashedLine(this, siegeFrom, siegeTo, siegeColor, 2f, 0f);
+            DrawArc(siegeTo, 24f, 0f, Mathf.Tau, 24, siegeColor, 1.8f, true);
+            DrawLine(siegeTo + new Vector2(-8f, 0f), siegeTo + new Vector2(8f, 0f), siegeColor, 1.6f, true);
+            DrawLine(siegeTo + new Vector2(0f, -8f), siegeTo + new Vector2(0f, 8f), siegeColor, 1.6f, true);
+            return;
+        }
+
+        if (squad.FocusTargetId <= 0) return;
         Squad? target = _sim.GetSquad(squad.FocusTargetId);
         if (target is null || !target.IsAlive) return;
 
@@ -280,6 +295,9 @@ public sealed partial class SquadView : Node2D
         if (defense != 0)
             icons.Add(('D', defense > 0 ? TokenArt.Good : TokenArt.Danger));
 
+        if (HasTownWallBonus(squad))
+            icons.Add(('W', TokenArt.Gold));
+
         Squad? target = squad.CombatTargetId > 0 ? _sim.GetSquad(squad.CombatTargetId) : null;
         if (target is not null && target.Owner != squad.Owner)
         {
@@ -318,6 +336,15 @@ public sealed partial class SquadView : Node2D
                 case 'D':
                     TokenArt.DrawDefenseShield(this, point, size * 0.86f, icons[i].Color);
                     break;
+                case 'W':
+                    TokenArt.DrawDefenseShield(this, point, size * 0.86f, icons[i].Color);
+                    DrawLine(
+                        point + new Vector2(0f, -size * 0.55f),
+                        point + new Vector2(0f, size * 0.45f),
+                        TokenArt.Ink,
+                        1.4f,
+                        true);
+                    break;
                 case 'A':
                     TokenArt.DrawCrossedSwords(this, point, size * 0.82f, icons[i].Color);
                     break;
@@ -326,6 +353,22 @@ public sealed partial class SquadView : Node2D
                     break;
             }
         }
+    }
+
+    private bool HasTownWallBonus(Squad squad)
+    {
+        if (_sim is null) return false;
+
+        int radius = _sim.Balance.Combat.TownWallRadius;
+        foreach (Building building in _sim.Buildings)
+        {
+            if (!building.IsComplete ||
+                building.Owner != squad.Owner ||
+                building.Def.Key != "town")
+                continue;
+            if (squad.Position.DistanceTo(building.Position) <= radius) return true;
+        }
+        return false;
     }
 
     private void DrawHungerMarker(Squad squad, Vector2 center, Font font, float scale)

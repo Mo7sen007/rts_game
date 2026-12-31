@@ -17,6 +17,7 @@ public sealed partial class CombatFxView : Node2D
         Melee,
         Arrow,
         Charge,
+        Stone,
         Rout,
         Death,
     }
@@ -32,6 +33,7 @@ public sealed partial class CombatFxView : Node2D
         public float Age;
         public float Life;
         public int Seed;
+        public bool Big;
     }
 
     private MapProjection? _projection;
@@ -51,6 +53,7 @@ public sealed partial class CombatFxView : Node2D
             {
                 CombatAttackKind.Arrow => FxKind.Arrow,
                 CombatAttackKind.Charge => FxKind.Charge,
+                CombatAttackKind.Catapult => FxKind.Stone,
                 _ => FxKind.Melee,
             };
             Add(new Effect
@@ -62,6 +65,7 @@ public sealed partial class CombatFxView : Node2D
                 Life = kind switch
                 {
                     FxKind.Arrow => 0.42f,
+                    FxKind.Stone => 0.5f,
                     FxKind.Charge => 0.3f,
                     _ => 0.22f,
                 },
@@ -70,11 +74,37 @@ public sealed partial class CombatFxView : Node2D
         }
     }
 
+    /// <summary>Adds impact effects for attacks against buildings.</summary>
+    public void AddBuildingStrikes(IReadOnlyList<BuildingStrike> strikes)
+    {
+        foreach (BuildingStrike strike in strikes)
+        {
+            bool stone = strike.Kind == CombatAttackKind.Catapult;
+            Add(new Effect
+            {
+                Kind = stone ? FxKind.Stone : FxKind.Melee,
+                From = strike.From,
+                To = strike.To,
+                Owner = strike.AttackerOwner,
+                Life = stone ? 0.5f : 0.24f,
+                Seed = strike.AttackerId * 37 + strike.BuildingId,
+            });
+        }
+    }
+
     public void AddRout(Hex position, Faction owner) =>
         Add(new Effect { Kind = FxKind.Rout, From = position, To = position, Owner = owner, Life = 0.9f });
 
-    public void AddDeath(Hex position, Faction owner) =>
-        Add(new Effect { Kind = FxKind.Death, From = position, To = position, Owner = owner, Life = 0.9f });
+    public void AddDeath(Hex position, Faction owner, bool big = false) =>
+        Add(new Effect
+        {
+            Kind = FxKind.Death,
+            From = position,
+            To = position,
+            Owner = owner,
+            Life = big ? 1.2f : 0.9f,
+            Big = big,
+        });
 
     private void Add(Effect effect)
     {
@@ -118,6 +148,9 @@ public sealed partial class CombatFxView : Node2D
                     break;
                 case FxKind.Arrow:
                     DrawVolley(from, to, effect, t);
+                    break;
+                case FxKind.Stone:
+                    DrawStone(from, to, effect, t);
                     break;
                 case FxKind.Rout:
                     DrawBurst(from, effect, t, TokenArt.Gold, ringOnly: true);
@@ -215,12 +248,38 @@ public sealed partial class CombatFxView : Node2D
         }
     }
 
+    private void DrawStone(Vector2 from, Vector2 to, Effect effect, float t)
+    {
+        float distance = from.DistanceTo(to);
+        Vector2 control = (from + to) * 0.5f + new Vector2(0f, -Mathf.Min(120f, distance * 0.85f));
+        float u = Mathf.Clamp(t * 1.35f, 0f, 1f);
+        Vector2 p = Quadratic(from, control, to, u);
+
+        for (int i = 1; i <= 3; i++)
+        {
+            Vector2 trail = Quadratic(from, control, to, Mathf.Clamp(u - i * 0.05f, 0f, 1f));
+            DrawCircle(trail, 3.1f - i * 0.6f, new Color(0.3f, 0.28f, 0.24f, 0.25f));
+        }
+
+        DrawCircle(p, 5.2f, new Color(0.16f, 0.15f, 0.13f));
+        DrawCircle(p - new Vector2(1f, 1f), 3.2f, new Color(0.42f, 0.39f, 0.34f));
+
+        if (u > 0.72f)
+        {
+            float impact = (u - 0.72f) / 0.28f;
+            DrawArc(to, 4f + 14f * impact, 0f, Mathf.Tau, 18,
+                new Color(0.55f, 0.5f, 0.42f, (1f - impact) * 0.7f), 2.2f, true);
+            DrawSparks(to, effect.Seed, impact, new Color(0.5f, 0.46f, 0.38f), 6, 22f);
+        }
+    }
+
     private void DrawBurst(Vector2 center, Effect effect, float t, Color color, bool ringOnly)
     {
         float alpha = 1f - t;
-        float radius = 10f + 34f * t;
+        float scale = effect.Big ? 1.8f : 1f;
+        float radius = (10f + 34f * t) * scale;
         DrawArc(center, radius, 0f, Mathf.Tau, 28,
-            new Color(color.R, color.G, color.B, 0.65f * alpha), 2.6f, true);
+            new Color(color.R, color.G, color.B, 0.65f * alpha), effect.Big ? 3.6f : 2.6f, true);
 
         if (ringOnly)
         {
@@ -229,7 +288,7 @@ public sealed partial class CombatFxView : Node2D
             return;
         }
 
-        DrawSparks(center, effect.Seed, t, color, 8, 30f);
+        DrawSparks(center, effect.Seed, t, color, effect.Big ? 14 : 8, effect.Big ? 52f : 30f);
         DrawLine(center + new Vector2(-7f, -7f), center + new Vector2(7f, 7f),
             new Color(0.1f, 0.08f, 0.07f, 0.55f * alpha), 2.2f, true);
         DrawLine(center + new Vector2(-7f, 7f), center + new Vector2(7f, -7f),

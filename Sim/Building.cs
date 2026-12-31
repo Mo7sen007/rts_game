@@ -14,6 +14,11 @@ public sealed class Building
     public int FoodStock { get; private set; }
     /// <summary>Local building timber, currently used by drop points for camps.</summary>
     public int TimberStock { get; private set; }
+    /// <summary>Structural hit points. Full at construction completion.</summary>
+    public int Health { get; private set; }
+    public int MaxHealth => Def.MaxHealth;
+    public bool IsDestroyed => Health <= 0;
+    private int _damageMilliHp;
     public int ConstructionRemainingTicks { get; private set; }
     public bool IsComplete => ConstructionRemainingTicks == 0;
     /// <summary>True while an unblocked, active incoming shipment links this building.</summary>
@@ -28,6 +33,13 @@ public sealed class Building
     public int UpgradeTotalTicks { get; private set; }
     public bool UpgradeRequiresSquad { get; private set; }
     public bool IsUpgrading => UpgradeToDef is not null;
+
+    private readonly List<RecruitOrder> _recruitQueue = new();
+    /// <summary>Paid squad orders, oldest first.</summary>
+    public IReadOnlyList<RecruitOrder> RecruitQueue => _recruitQueue;
+    /// <summary>Newly spawned squads path to this hex; null means stay at the town.</summary>
+    public Hex? RallyPoint { get; private set; }
+    public RecruitOrder? CurrentRecruit => _recruitQueue.Count > 0 ? _recruitQueue[0] : null;
 
     private readonly HashSet<Hex> _fieldHexes = new();
     private readonly HashSet<Hex> _fullFieldHexes = new();
@@ -48,6 +60,7 @@ public sealed class Building
         Def = def;
         Owner = owner;
         Position = position;
+        Health = def.MaxHealth;
 
         if (complete)
         {
@@ -127,6 +140,11 @@ public sealed class Building
         UpgradeRemainingTicks--;
         if (UpgradeRemainingTicks > 0) return false;
 
+        int oldMax = Def.MaxHealth;
+        int newMax = UpgradeToDef!.MaxHealth;
+        if (oldMax > 0 && newMax != oldMax)
+            Health = Math.Clamp((int)((long)Health * newMax / oldMax), 1, newMax);
+
         Def = UpgradeToDef!;
         FoodStock = Math.Min(FoodStock, Def.FoodStock);
         TimberStock = 0;
@@ -140,6 +158,53 @@ public sealed class Building
     public double UpgradeProgress => UpgradeTotalTicks <= 0
         ? 0.0
         : 1.0 - (double)UpgradeRemainingTicks / UpgradeTotalTicks;
+
+    /// <summary>
+    /// Damage arrives in thousandths of a hit point so seeded damage variance
+    /// survives integer math. Returns the whole HP actually removed.
+    /// </summary>
+    internal int ApplyDamage(int milliHp)
+    {
+        if (milliHp <= 0 || !IsComplete || IsDestroyed) return 0;
+        _damageMilliHp += milliHp;
+        int whole = _damageMilliHp / 1000;
+        if (whole <= 0) return 0;
+        _damageMilliHp -= whole * 1000;
+        int before = Health;
+        Health = Math.Max(0, Health - whole);
+        return before - Health;
+    }
+
+    public float HealthFraction => MaxHealth <= 0
+        ? 0f
+        : Math.Clamp((float)Health / MaxHealth, 0f, 1f);
+
+    internal void EnqueueRecruit(RecruitOrder order) => _recruitQueue.Add(order);
+
+    internal RecruitOrder? RemoveLastRecruit()
+    {
+        if (_recruitQueue.Count == 0) return null;
+        RecruitOrder order = _recruitQueue[^1];
+        _recruitQueue.RemoveAt(_recruitQueue.Count - 1);
+        return order;
+    }
+
+    internal void RemoveRecruitAt(int index)
+    {
+        if (index < 0 || index >= _recruitQueue.Count) return;
+        _recruitQueue.RemoveAt(index);
+    }
+
+    internal void ClearRecruitQueue() => _recruitQueue.Clear();
+
+    internal void SetRallyPoint(Hex? hex) => RallyPoint = hex;
+
+    internal void TickRecruit()
+    {
+        if (_recruitQueue.Count == 0) return;
+        RecruitOrder order = _recruitQueue[0];
+        if (order.TicksRemaining > 0) order.TicksRemaining--;
+    }
 
     internal void SetSupply(bool linked, HashSet<Hex> fieldHexes, HashSet<Hex> fullFieldHexes)
     {

@@ -44,6 +44,10 @@ public sealed class BuildingDef
     public bool IsStarting { get; }
     public bool Buildable { get; }
     public string? UpgradesTo { get; }
+    /// <summary>Structural hit points.</summary>
+    public int MaxHealth { get; }
+    /// <summary>Placement unlocks only after the owner completes a warehouse.</summary>
+    public bool RequiresWarehouse { get; }
 
     internal BuildingDef(
         string key,
@@ -56,7 +60,9 @@ public sealed class BuildingDef
         int buildTicks,
         bool isStarting,
         bool buildable,
-        string? upgradesTo)
+        string? upgradesTo,
+        int maxHealth,
+        bool requiresWarehouse)
     {
         Key = key;
         Letter = letter;
@@ -69,6 +75,8 @@ public sealed class BuildingDef
         IsStarting = isStarting;
         Buildable = buildable;
         UpgradesTo = upgradesTo;
+        MaxHealth = maxHealth;
+        RequiresWarehouse = requiresWarehouse;
     }
 }
 
@@ -388,6 +396,7 @@ public sealed class Balance
     public IReadOnlyDictionary<string, ExtractorDef> Extractors { get; }
     public SquadRules Squads { get; }
     public CombatRules Combat { get; }
+    public RecruitRules Recruit { get; }
     public IReadOnlyDictionary<SquadType, SquadTypeDef> SquadTypes { get; }
     public LogisticsRules Logistics { get; }
     public EconomyRules Economy { get; }
@@ -409,6 +418,7 @@ public sealed class Balance
         IReadOnlyDictionary<string, ExtractorDef> extractors,
         SquadRules squads,
         CombatRules combat,
+        RecruitRules recruit,
         IReadOnlyDictionary<SquadType, SquadTypeDef> squadTypes,
         LogisticsRules logistics,
         EconomyRules economy,
@@ -429,6 +439,7 @@ public sealed class Balance
         Extractors = extractors;
         Squads = squads;
         Combat = combat;
+        Recruit = recruit;
         SquadTypes = squadTypes;
         Logistics = logistics;
         Economy = economy;
@@ -544,10 +555,11 @@ public sealed class Balance
             Require(!buildings.ContainsKey(key), $"duplicate building key '{key}'.");
             Require(b.Letter.Length == 1, $"building '{key}' letter must be one character.");
             Require(!string.IsNullOrWhiteSpace(b.Name), $"building '{key}' needs a name.");
-            Require(b.Reach > 0, $"building '{key}' reach must be positive.");
-            Require(b.FoodStock > 0, $"building '{key}' foodStock must be positive.");
+            Require(b.Reach >= 0, $"building '{key}' reach must not be negative.");
+            Require(b.FoodStock >= 0, $"building '{key}' foodStock must not be negative.");
             Require(b.WastePermille is >= 0 and <= 1000,
                 $"building '{key}' wastePermille must be between 0 and 1000.");
+            Require(b.MaxHealth > 0, $"building '{key}' maxHealth must be positive.");
             Require(b.TimberCost >= 0, $"building '{key}' timberCost must not be negative.");
             Require(b.BuildTimeSeconds >= 0, $"building '{key}' buildTimeSeconds must not be negative.");
             Require((long)ticksPerSecond * b.BuildTimeSeconds <= int.MaxValue,
@@ -568,7 +580,9 @@ public sealed class Balance
                 ticksPerSecond * b.BuildTimeSeconds,
                 b.Starting,
                 b.Buildable,
-                upgradesTo);
+                upgradesTo,
+                b.MaxHealth,
+                b.RequiresWarehouse);
 
             buildings.Add(key, def);
             if (def.Buildable) buildableBuildings.Add(def);
@@ -748,6 +762,11 @@ public sealed class Balance
         Require(cb.OutOfCombatSeconds >= 0, "combat.outOfCombatSeconds must not be negative.");
         Require(cb.BattleRadius is >= 1 and <= 6,
             "combat.battleRadius must be between 1 and 6.");
+        Require(cb.BuildingDamagePermille is >= 0 and <= 1000,
+            "combat.buildingDamagePermille must be between 0 and 1000.");
+        Require(cb.TownWallDefensePermille is >= 100 and <= 1000,
+            "combat.townWallDefensePermille must be between 100 and 1000.");
+        Require(cb.TownWallRadius >= 0, "combat.townWallRadius must not be negative.");
 
         var combat = new CombatRules(
             cb.DamagePerSecond,
@@ -763,7 +782,21 @@ public sealed class Balance
             cb.RetreatDamageTakenPermille,
             cb.RegenPerSecond,
             (int)((long)cb.OutOfCombatSeconds * ticksPerSecond),
-            cb.BattleRadius);
+            cb.BattleRadius,
+            cb.BuildingDamagePermille,
+            cb.TownWallDefensePermille,
+            cb.TownWallRadius);
+
+        // -------------------------------------------------------------- recruit
+        RecruitDto rc = dto.Recruit ?? new RecruitDto();
+        Require(rc.SecondsPerSquad > 0, "recruit.secondsPerSquad must be positive.");
+        Require(rc.BaseSquadLimit > 0, "recruit.baseSquadLimit must be positive.");
+        Require(rc.WarehouseSquadLimitBonus >= 0,
+            "recruit.warehouseSquadLimitBonus must not be negative.");
+        var recruit = new RecruitRules(
+            (int)((long)rc.SecondsPerSquad * ticksPerSecond),
+            rc.BaseSquadLimit,
+            rc.WarehouseSquadLimitBonus);
 
         // ---------------------------------------------------------- squad types
         var squadTypes = new Dictionary<SquadType, SquadTypeDef>();
@@ -774,6 +807,7 @@ public sealed class Balance
                 "pikeman" or "pikemen" => SquadType.Pikeman,
                 "cavalry" => SquadType.Cavalry,
                 "archer" or "archers" => SquadType.Archer,
+                "catapult" or "catapults" => SquadType.Catapult,
                 _ => throw new InvalidDataException(
                     $"balance.json: unknown squad type '{st.Key}'."),
             };
@@ -790,6 +824,12 @@ public sealed class Balance
                 $"squadTypes[{st.Key}].range must be between 1 and 5.");
             Require(st.MeleeDamagePermille is >= 100 and <= 1000,
                 $"squadTypes[{st.Key}].meleeDamagePermille must be between 100 and 1000.");
+            Require(st.DamagePerSecond >= 0,
+                $"squadTypes[{st.Key}].damagePerSecond must not be negative.");
+            Require(st.BuildingDamagePerSecond >= 0,
+                $"squadTypes[{st.Key}].buildingDamagePerSecond must not be negative.");
+            Require(st.MaxHealthPermille > 0,
+                $"squadTypes[{st.Key}].maxHealthPermille must be positive.");
             Require(!squadTypes.ContainsKey(type), $"duplicate squad type '{st.Key}'.");
 
             SquadType? counters = st.Counters is null
@@ -807,13 +847,21 @@ public sealed class Balance
                 st.MealSize,
                 st.Range,
                 st.MeleeDamagePermille,
+                st.DamagePerSecond,
+                st.BuildingDamagePerSecond,
+                st.MaxHealthPermille,
                 counters);
         }
 
-        Require(squadTypes.Count == 3,
+        Require(squadTypes.ContainsKey(SquadType.Pikeman) &&
+                squadTypes.ContainsKey(SquadType.Cavalry) &&
+                squadTypes.ContainsKey(SquadType.Archer),
             "balance.json: squadTypes needs pikeman, cavalry and archer.");
+        Require(squadTypes.ContainsKey(SquadType.Catapult),
+            "balance.json: squadTypes needs catapult for siege.");
         foreach (SquadTypeDef def in squadTypes.Values)
         {
+            if (def.Type == SquadType.Catapult) continue;
             Require(def.Counters is not null, $"squadTypes[{def.Key}] needs a countered type.");
             SquadTypeDef countered = squadTypes[def.Counters!.Value];
             Require(countered.CounteredBy is null,
@@ -841,6 +889,7 @@ public sealed class Balance
                 sq.StarveDamageEveryTicks,
                 sq.MaxHealthPermille),
             combat,
+            recruit,
             squadTypes,
             new LogisticsRules(
                 lg.WagonCapacity,
@@ -915,6 +964,7 @@ public sealed class Balance
         public AlertDto? Alerts { get; set; } = new();
         public SupplyDto? Supply { get; set; } = new();
         public CombatDto? Combat { get; set; } = new();
+        public RecruitDto? Recruit { get; set; } = new();
         public List<SquadTypeDto>? SquadTypes { get; set; } = new();
     }
 
@@ -967,6 +1017,16 @@ public sealed class Balance
         public int RegenPerSecond { get; set; } = 2;
         public int OutOfCombatSeconds { get; set; } = 2;
         public int BattleRadius { get; set; } = 3;
+        public int BuildingDamagePermille { get; set; } = 250;
+        public int TownWallDefensePermille { get; set; } = 750;
+        public int TownWallRadius { get; set; } = 1;
+    }
+
+    private sealed class RecruitDto
+    {
+        public int SecondsPerSquad { get; set; } = 10;
+        public int BaseSquadLimit { get; set; } = 8;
+        public int WarehouseSquadLimitBonus { get; set; } = 2;
     }
 
     private sealed class SquadTypeDto
@@ -979,6 +1039,9 @@ public sealed class Balance
         public int MealSize { get; set; } = 1;
         public int Range { get; set; } = 1;
         public int MeleeDamagePermille { get; set; } = 1000;
+        public int DamagePerSecond { get; set; } = 4;
+        public int BuildingDamagePerSecond { get; set; }
+        public int MaxHealthPermille { get; set; } = 1000;
         public string? Counters { get; set; }
     }
 
@@ -995,6 +1058,8 @@ public sealed class Balance
         public bool Starting { get; set; }
         public bool Buildable { get; set; }
         public string? UpgradesTo { get; set; }
+        public int MaxHealth { get; set; } = 100;
+        public bool RequiresWarehouse { get; set; }
     }
 
     private sealed class ExtractorDto

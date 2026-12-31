@@ -84,7 +84,8 @@
       "timberCost": 0,
       "buildTimeSeconds": 0,
       "starting": true,
-      "buildable": false
+      "buildable": false,
+      "maxHealth": 600
     },
     {
       "key": "warehouse",
@@ -96,7 +97,8 @@
       "timberCost": 150,
       "buildTimeSeconds": 60,
       "upgradesTo": null,
-      "buildable": true
+      "buildable": true,
+      "maxHealth": 300
     },
     {
       "key": "depot",
@@ -108,7 +110,8 @@
       "timberCost": 60,
       "buildTimeSeconds": 30,
       "upgradesTo": "warehouse",
-      "buildable": true
+      "buildable": true,
+      "maxHealth": 200
     },
     {
       "key": "camp",
@@ -120,7 +123,22 @@
       "timberCost": 15,
       "buildTimeSeconds": 15,
       "upgradesTo": "depot",
-      "buildable": false
+      "buildable": false,
+      "maxHealth": 80
+    },
+    {
+      "key": "siege_workshop",
+      "letter": "S",
+      "name": "Siege Workshop",
+      "reach": 0,
+      "foodStock": 0,
+      "wastePermille": 0,
+      "timberCost": 200,
+      "buildTimeSeconds": 45,
+      "starting": false,
+      "buildable": true,
+      "requiresWarehouse": true,
+      "maxHealth": 200
     },
     {
       "key": "drop_point",
@@ -132,7 +150,8 @@
       "timberCost": 0,
       "buildTimeSeconds": 0,
       "upgradesTo": null,
-      "buildable": false
+      "buildable": false,
+      "maxHealth": 40
     }
   ],
   "squads": {
@@ -160,7 +179,15 @@
     "retreatDamageTakenPermille": 1250,
     "regenPerSecond": 2,
     "outOfCombatSeconds": 2,
-    "battleRadius": 3
+    "battleRadius": 3,
+    "buildingDamagePermille": 250,
+    "townWallDefensePermille": 750,
+    "townWallRadius": 1
+  },
+  "recruit": {
+    "secondsPerSquad": 10,
+    "baseSquadLimit": 8,
+    "warehouseSquadLimitBonus": 2
   },
   "squadTypes": [
     {
@@ -172,7 +199,10 @@
       "mealSize": 1,
       "range": 1,
       "meleeDamagePermille": 1000,
-      "counters": "cavalry"
+      "counters": "cavalry",
+      "maxHealthPermille": 1000,
+      "damagePerSecond": 4,
+      "buildingDamagePerSecond": 0
     },
     {
       "key": "cavalry",
@@ -183,7 +213,10 @@
       "mealSize": 2,
       "range": 1,
       "meleeDamagePermille": 1000,
-      "counters": "archer"
+      "counters": "archer",
+      "maxHealthPermille": 1000,
+      "damagePerSecond": 4,
+      "buildingDamagePerSecond": 0
     },
     {
       "key": "archer",
@@ -194,7 +227,23 @@
       "mealSize": 1,
       "range": 3,
       "meleeDamagePermille": 500,
-      "counters": "pikeman"
+      "counters": "pikeman",
+      "maxHealthPermille": 1000,
+      "damagePerSecond": 4,
+      "buildingDamagePerSecond": 0
+    },
+    {
+      "key": "catapult",
+      "name": "Catapults",
+      "foodCost": 40,
+      "timberCost": 120,
+      "speedPermille": 500,
+      "mealSize": 1,
+      "range": 4,
+      "meleeDamagePermille": 1000,
+      "maxHealthPermille": 250,
+      "damagePerSecond": 1,
+      "buildingDamagePerSecond": 20
     }
   ],
   "logistics": {

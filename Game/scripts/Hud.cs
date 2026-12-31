@@ -21,6 +21,26 @@ public sealed record BuildingCardModel(
     bool ActionEnabled,
     string? ActionReason);
 
+/// <summary>One recruiting button on the town card.</summary>
+public sealed record RecruitButtonModel(
+    SquadType Type,
+    string Text,
+    bool Enabled,
+    string Reason);
+
+/// <summary>Content of the town card: recruiting, queue, rally point and army cap.</summary>
+public sealed record TownCardModel(
+    string Title,
+    string Subtitle,
+    string ArmyText,
+    string? ProgressLabel,
+    float ProgressFraction,
+    IReadOnlyList<RecruitButtonModel> Buttons,
+    string QueueText,
+    bool CanCancel,
+    string RallyText,
+    bool HasRally);
+
 /// <summary>Content of the route draft panel (new shipment or waypoint edit).</summary>
 public sealed record RouteDraftModel(
     string Title,
@@ -76,6 +96,9 @@ public sealed partial class Hud : CanvasLayer
     public event Action<int>? ToolbarSelected;
     public event Action? SelectionActionPressed;
     public event Action? RetreatPressed;
+    public event Action<SquadType>? RecruitPressed;
+    public event Action? RallyPressed;
+    public event Action? CancelRecruitPressed;
     public event Action? BuyWagonPressed;
     public event Action<string>? DraftAction;
     public event Action<string>? ShipmentAction;
@@ -86,6 +109,7 @@ public sealed partial class Hud : CanvasLayer
     private Label _timberValue = null!;
     private Label _foodValue = null!;
     private Label _wagonValue = null!;
+    private Label _squadValue = null!;
     private Button _buyWagonButton = null!;
     private bool? _buyWagonAffordable;
     private Button _pauseButton = null!;
@@ -145,8 +169,7 @@ public sealed partial class Hud : CanvasLayer
     private ColorRect _tooltipSwatch = null!;
 
     // ---- selection card
-    private PanelContainer _selectionCard = null!;
-    private Label _selectionTitle = null!;
+    private PanelContainer _selectionCard = null!;    private Label _selectionTitle = null!;
     private Label _selectionBody = null!;
     private ProgressBar _cardStockBar = null!;
     private Label _cardProgressLabel = null!;
@@ -158,6 +181,20 @@ public sealed partial class Hud : CanvasLayer
     private Color _stockBarColor;
     private Color _progressBarColor;
     private bool? _cardActionEnabled;
+
+    // ---- town card
+    private PanelContainer _townCard = null!;
+    private Label _townTitle = null!;
+    private Label _townBody = null!;
+    private Label _townArmy = null!;
+    private Label _townProgressLabel = null!;
+    private ProgressBar _townProgressBar = null!;
+    private Label _townQueue = null!;
+    private Label _townRallyText = null!;
+    private Button _townRallyButton = null!;
+    private Button _townCancelButton = null!;
+    private readonly Dictionary<SquadType, Button> _recruitButtons = new();
+    private Color _townBarColor;
 
     // ---- notice + overlays
     private PanelContainer _noticePill = null!;
@@ -203,6 +240,7 @@ public sealed partial class Hud : CanvasLayer
         BuildAlertPill();
         BuildTooltip();
         BuildSelectionCard();
+        BuildTownCard();
         BuildDraftPanel();
         BuildShipmentCard();
         BuildToolbar();
@@ -256,6 +294,11 @@ public sealed partial class Hud : CanvasLayer
         _wagonValue = MakeLabel("wagons 0/0", 13, Body);
         row.AddChild(_wagonValue);
 
+        row.AddChild(MakeSeparator());
+
+        _squadValue = MakeLabel("squads 0/8", 13, Body);
+        row.AddChild(_squadValue);
+
         _buyWagonButton = MakeButton("+ Wagon \u00b7 40", 118);
         _buyWagonButton.Pressed += () => BuyWagonPressed?.Invoke();
         row.AddChild(_buyWagonButton);
@@ -270,6 +313,13 @@ public sealed partial class Hud : CanvasLayer
         _speedGroup = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         _speedGroup.AddThemeConstantOverride("separation", 4);
         row.AddChild(_speedGroup);
+    }
+
+    public void SetSquadCount(int current, int limit)
+    {
+        string text = $"squads {current}/{limit}";
+        if (_squadValue.Text != text)
+            _squadValue.Text = text;
     }
 
     public void SetWagonPool(int used, int capacity, bool canBuy)
@@ -710,6 +760,7 @@ public sealed partial class Hud : CanvasLayer
     /// </summary>
     public void SetSelection(string title, string body, string? actionText = null, string? actionHint = null)
     {
+        HideTownCard();
         if (string.IsNullOrEmpty(title))
         {
             _selectionCard.Visible = false;
@@ -756,9 +807,129 @@ public sealed partial class Hud : CanvasLayer
         _cardRetreatButton.Visible = available;
     }
 
+    // ------------------------------------------------------------ town card
+
+    private void BuildTownCard()
+    {
+        _townCard = new PanelContainer
+        {
+            Name = "TownCard",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+        };
+        _townCard.AddThemeStyleboxOverride("panel", Box(PanelBg, PanelBorder, 1, 8, 13, 10));
+        AddChild(_townCard);
+        _townCard.SetAnchorsPreset(Control.LayoutPreset.BottomLeft);
+        _townCard.OffsetLeft = 14;
+        _townCard.OffsetRight = 14;
+        _townCard.OffsetTop = -98;
+        _townCard.OffsetBottom = -98;
+        _townCard.GrowHorizontal = Control.GrowDirection.End;
+        _townCard.GrowVertical = Control.GrowDirection.Begin;
+
+        var vbox = new VBoxContainer();
+        vbox.AddThemeConstantOverride("separation", 5);
+        _townCard.AddChild(vbox);
+
+        _townTitle = MakeLabel("YOUR TOWN", 10, Color.FromHtml("d8c58f"));
+        vbox.AddChild(_townTitle);
+
+        _townBody = MakeLabel(string.Empty, 12, Body);
+        vbox.AddChild(_townBody);
+
+        _townArmy = MakeLabel(string.Empty, 12, Parchment);
+        vbox.AddChild(_townArmy);
+
+        _townProgressLabel = MakeLabel(string.Empty, 11, Muted);
+        vbox.AddChild(_townProgressLabel);
+
+        _townProgressBar = MakeBar(TokenArt.Gold);
+        vbox.AddChild(_townProgressBar);
+
+        var grid = new GridContainer { Columns = 2 };
+        grid.AddThemeConstantOverride("h_separation", 6);
+        grid.AddThemeConstantOverride("v_separation", 4);
+        vbox.AddChild(grid);
+
+        foreach (SquadType type in new[]
+                 {
+                     SquadType.Pikeman, SquadType.Cavalry,
+                     SquadType.Archer, SquadType.Catapult,
+                 })
+        {
+            Button button = MakeButton(string.Empty, 0f);
+            button.CustomMinimumSize = new Vector2(0f, 28f);
+            button.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            SquadType captured = type;
+            button.Pressed += () => RecruitPressed?.Invoke(captured);
+            grid.AddChild(button);
+            _recruitButtons[type] = button;
+        }
+
+        _townQueue = MakeLabel(string.Empty, 11, Muted);
+        _townQueue.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _townQueue.CustomMinimumSize = new Vector2(330f, 0f);
+        vbox.AddChild(_townQueue);
+
+        _townRallyText = MakeLabel(string.Empty, 11, Body);
+        vbox.AddChild(_townRallyText);
+
+        var actions = new HBoxContainer();
+        actions.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(actions);
+
+        _townRallyButton = MakeButton("Set rally point", 0f);
+        _townRallyButton.CustomMinimumSize = new Vector2(150f, 28f);
+        _townRallyButton.Pressed += () => RallyPressed?.Invoke();
+        actions.AddChild(_townRallyButton);
+
+        _townCancelButton = MakeButton("Cancel last", 0f);
+        _townCancelButton.CustomMinimumSize = new Vector2(110f, 28f);
+        _townCancelButton.Pressed += () => CancelRecruitPressed?.Invoke();
+        actions.AddChild(_townCancelButton);
+    }
+
+    public void SetTownCard(TownCardModel model)
+    {
+        _townTitle.Text = model.Title;
+        _townBody.Text = model.Subtitle;
+        _townArmy.Text = model.ArmyText;
+
+        bool hasProgress = model.ProgressLabel is not null;
+        _townProgressLabel.Visible = hasProgress;
+        _townProgressBar.Visible = hasProgress;
+        if (hasProgress)
+        {
+            _townProgressLabel.Text = model.ProgressLabel!;
+            _townProgressBar.Value = Mathf.Clamp(model.ProgressFraction, 0f, 1f);
+        }
+
+        foreach (RecruitButtonModel button in model.Buttons)
+        {
+            if (!_recruitButtons.TryGetValue(button.Type, out Button? widget)) continue;
+            if (widget.Text != button.Text)
+                widget.Text = button.Text;
+            widget.Disabled = !button.Enabled;
+            widget.TooltipText = button.Enabled ? string.Empty : button.Reason;
+        }
+
+        _townQueue.Text = model.QueueText;
+        _townRallyText.Text = model.RallyText;
+        _townRallyButton.Text = model.HasRally ? "Change rally point" : "Set rally point";
+        _townCancelButton.Disabled = !model.CanCancel;
+        _townCard.Visible = true;
+        _selectionCard.Visible = false;
+    }
+
+    public void HideTownCard()
+    {
+        if (_townCard is not null) _townCard.Visible = false;
+    }
+
     /// <summary>Building selection card: stock, construction/upgrade progress and an upgrade button.</summary>
     public void SetBuildingCard(BuildingCardModel model)
     {
+        HideTownCard();
         if (_cardRetreatButton is not null) _cardRetreatButton.Visible = false;
         _selectionTitle.Text = model.Title;
         _selectionBody.Text = model.Subtitle;
@@ -904,6 +1075,7 @@ public sealed partial class Hud : CanvasLayer
 
     public void SetDraft(RouteDraftModel model)
     {
+        HideTownCard();
         _draftTitle.Text = model.Title;
         _draftRoute.Text = model.RouteText;
         _draftStats.Text = model.StatsText;
@@ -1023,6 +1195,7 @@ public sealed partial class Hud : CanvasLayer
 
     public void SetShipmentCard(ShipmentCardModel model)
     {
+        HideTownCard();
         _shipTitle.Text = model.Title;
         _shipName.Text = model.Name;
         _shipRoute.Text = model.RouteText;
@@ -1170,14 +1343,17 @@ public sealed partial class Hud : CanvasLayer
             ("Middle-drag", "Pan the camera"),
             ("Mouse wheel", "Zoom toward the cursor"),
             ("Home", "Fit the whole map on screen"),
-            ("Left-click / drag", "Select squads (Shift adds or toggles)"),
-            ("Right-click", "Move selected squads; right-click an enemy to focus it"),
-            ("Click building / route", "Inspect it; buildings show stock and the upgrade button"),
+            ("Left-click / drag", "Select squads or buildings (Shift adds or toggles)"),
+            ("Right-click", "Move selected squads; right-click an enemy squad to focus, an enemy building to attack"),
+            ("Click building / route", "Inspect it; towns open the recruit/rally card"),
+            ("Town card", "Recruit pikemen, cavalry, archers and catapults; cancel the last order"),
+            ("Set rally point", "Town card button, then click a passable hex"),
             ("R", "Retreat selected squads to the nearest friendly building"),
             ("Battle banner", "Hover it to see why one side is winning"),
-            ("1 \u2013 5", "Toolbar: Warehouse, Depot, Drop point, Road, Route"),
+            ("1 \u2013 6", "Toolbar: Warehouse, Depot, Drop point, Road, Route, Siege Workshop"),
             ("Road tool (4)", "Drag along hex edges to build or repair roads"),
             ("Route tool (5)", "Click a source, then a destination; drag on the map for waypoints"),
+            ("Siege Workshop (6)", "Unlocks catapult recruiting; requires a completed Warehouse"),
             ("Right-click (draft)", "Remove the last waypoint; with none, cancel the draft"),
             ("Enter (draft)", "Confirm the shipment"),
             ("Guard road", "Select squads, click the card button, then click a road segment"),
@@ -1305,6 +1481,7 @@ public sealed partial class Hud : CanvasLayer
         if (_topBar.Visible && _topBar.GetGlobalRect().HasPoint(screenPosition)) return true;
         if (_toolbar.Visible && _toolbar.GetGlobalRect().HasPoint(screenPosition)) return true;
         if (_selectionCard.Visible && _selectionCard.GetGlobalRect().HasPoint(screenPosition)) return true;
+        if (_townCard.Visible && _townCard.GetGlobalRect().HasPoint(screenPosition)) return true;
         if (_draftPanel.Visible && _draftPanel.GetGlobalRect().HasPoint(screenPosition)) return true;
         if (_shipmentCard.Visible && _shipmentCard.GetGlobalRect().HasPoint(screenPosition)) return true;
         return false;

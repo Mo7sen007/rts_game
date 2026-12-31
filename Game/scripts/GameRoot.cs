@@ -54,6 +54,7 @@ public sealed partial class GameRoot : Node2D
     private RoadView? _roadView;
     private SupplyView? _supplyView;
     private BuildingView? _buildingView;
+    private RallyView? _rallyView;
     private LogisticsView? _logisticsView;
     private ShipmentView? _shipmentView;
     private SquadView? _squadView;
@@ -96,6 +97,10 @@ public sealed partial class GameRoot : Node2D
     // Guard road mode
     private bool _guardMode;
     private HexEdge? _guardHoverEdge;
+
+    // Rally point mode
+    private bool _rallyMode;
+    private int _rallyTownId;
 
     private readonly HashSet<int> _selectedIds = new();
     private int _selectedBuildingId;
@@ -162,6 +167,10 @@ public sealed partial class GameRoot : Node2D
         _buildingView.Initialize(_sim, _projection);
         AddChild(_buildingView);
 
+        _rallyView = new RallyView { Name = "RallyView" };
+        _rallyView.Initialize(_sim, _projection);
+        AddChild(_rallyView);
+
         _logisticsView = new LogisticsView { Name = "LogisticsView" };
         _logisticsView.Initialize(_sim, _projection);
         AddChild(_logisticsView);
@@ -200,6 +209,9 @@ public sealed partial class GameRoot : Node2D
         _hud.DraftAction += OnDraftAction;
         _hud.ShipmentAction += OnShipmentAction;
         _hud.RetreatPressed += OrderRetreat;
+        _hud.RecruitPressed += OnRecruitPressed;
+        _hud.RallyPressed += OnRallyPressed;
+        _hud.CancelRecruitPressed += OnCancelRecruitPressed;
         _hud.SetSelection(string.Empty, string.Empty);
         _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
 
@@ -260,6 +272,14 @@ public sealed partial class GameRoot : Node2D
                 UpdateDropPreview();
                 UpdateDropInfo();
             }
+        }
+
+        if (OS.GetEnvironment("BP_DEBUG_TOWN") == "1")
+        {
+            Building? town = _sim.Buildings
+                .FirstOrDefault(b => b.Owner == Faction.Player && b.Def.Key == "town");
+            if (town is not null)
+                SelectBuilding(town.Id);
         }
 
         if (OS.GetEnvironment("BP_DEBUG_LAYOUT") == "1")
@@ -325,6 +345,7 @@ public sealed partial class GameRoot : Node2D
         {
             _sim.Step();
             _combatFx?.AddStrikes(_sim.StrikesThisTick);
+            _combatFx?.AddBuildingStrikes(_sim.BuildingStrikesThisTick);
         }
 
         // Keep drop-source rings live while food is delivered or eaten.
@@ -370,6 +391,8 @@ public sealed partial class GameRoot : Node2D
         }
         else if (_guardMode)
             UpdateGuardPreview();
+        else if (_rallyMode)
+            UpdateRallyPreview();
 
         UpdateNotice(delta);
         UpdateViewFocus();
@@ -531,6 +554,9 @@ public sealed partial class GameRoot : Node2D
             _sim.WagonsInUse(Faction.Player),
             _sim.WagonPoolCapacity(Faction.Player),
             _sim.CanBuyExtraWagon(Faction.Player));
+        _hud.SetSquadCount(
+            _sim.SquadCount(Faction.Player),
+            _sim.SquadLimit(Faction.Player));
     }
 
     private void RefreshAlert()
@@ -594,7 +620,7 @@ public sealed partial class GameRoot : Node2D
 
     // ------------------------------------------------------------- hover / tooltip
 
-    private bool IsAnyModal => _buildDef is not null || _dropMode || _roadMode || _draft is not null || _guardMode;
+    private bool IsAnyModal => _buildDef is not null || _dropMode || _roadMode || _draft is not null || _guardMode || _rallyMode;
 
     private bool IsPlacementMode => _buildDef is not null || _dropMode;
 
@@ -708,6 +734,9 @@ public sealed partial class GameRoot : Node2D
             else if (squad.IsSupported)
                 AddUnique(modifiers, $"{side} {unit} are supplied (+20% damage, -10% taken)");
 
+            if (HasTownWallBonus(squad))
+                AddUnique(modifiers, $"{side} {unit} are behind town walls (-25% damage taken)");
+
             if (squad.IsRetreating)
                 AddUnique(modifiers, $"{side} {unit} are retreating (+25% damage taken)");
             if (squad.IsRouting)
@@ -726,6 +755,22 @@ public sealed partial class GameRoot : Node2D
     private static void AddUnique(List<string> list, string value)
     {
         if (!list.Contains(value)) list.Add(value);
+    }
+
+    private bool HasTownWallBonus(Squad squad)
+    {
+        if (_sim is null) return false;
+
+        int radius = _sim.Balance.Combat.TownWallRadius;
+        foreach (Building building in _sim.Buildings)
+        {
+            if (!building.IsComplete ||
+                building.Owner != squad.Owner ||
+                building.Def.Key != "town")
+                continue;
+            if (squad.Position.DistanceTo(building.Position) <= radius) return true;
+        }
+        return false;
     }
 
     private void RefreshHoverPanel()
@@ -1129,6 +1174,11 @@ public sealed partial class GameRoot : Node2D
                     GetViewport().SetInputAsHandled();
                     return;
 
+                case Key.Key6:
+                    OnToolbarSelected(5);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
                 case Key.U:
                     TryUpgradeHoveredBuilding();
                     GetViewport().SetInputAsHandled();
@@ -1229,6 +1279,11 @@ public sealed partial class GameRoot : Node2D
     {
         if (IsPointerOverHud()) return;
 
+        if (_rallyMode)
+        {
+            PlaceRallyPointAtMouse();
+            return;
+        }
         if (_dropMode)
         {
             if (_dropSourceId == 0)
@@ -1310,6 +1365,12 @@ public sealed partial class GameRoot : Node2D
         }
 
         if (_guardMode)
+        {
+            CancelActiveModal();
+            return;
+        }
+
+        if (_rallyMode)
         {
             CancelActiveModal();
             return;
@@ -1506,6 +1567,26 @@ public sealed partial class GameRoot : Node2D
         return point.DistanceTo(a + ab * t);
     }
 
+    /// <summary>Enemy building under the cursor, for right-click siege orders.</summary>
+    private Building? PickEnemyBuildingAt(Vector2 screen)
+    {
+        if (_sim is null || _projection is null) return null;
+
+        Building? best = null;
+        float bestScore = 1f;
+        foreach (Building building in _sim.Buildings)
+        {
+            if (building.Owner != Faction.Enemy || !building.IsComplete) continue;
+            float score = BuildingView.PickScore(_projection, building, screen);
+            if (score <= 1f && score < bestScore)
+            {
+                bestScore = score;
+                best = building;
+            }
+        }
+        return best;
+    }
+
     /// <summary>Enemy squad token under the cursor, for right-click focus orders.</summary>
     private Squad? PickEnemySquadAt(Vector2 screen)
     {
@@ -1599,6 +1680,15 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
+        Building? siegeTarget = PickEnemyBuildingAt(GetViewport().GetMousePosition());
+        if (siegeTarget is not null &&
+            _sim.IssueBuildingAttackOrder(_selectedIds, siegeTarget.Id, Faction.Player))
+        {
+            ShowNotice($"Attacking {siegeTarget.Def.Name}.", ConfirmColor, 1.5);
+            RefreshSelectionPanel();
+            return;
+        }
+
         bool issued = _sim.IssueGroupMove(_selectedIds, target);
         if (!issued)
         {
@@ -1654,11 +1744,19 @@ public sealed partial class GameRoot : Node2D
             Building? building = _sim.GetBuilding(_selectedBuildingId);
             if (building is not null)
             {
+                if (building.Owner == Faction.Player && building.Def.Key == "town")
+                {
+                    _hud.SetTownCard(BuildTownCard(building));
+                    return;
+                }
+
+                _hud.HideTownCard();
                 _hud.SetBuildingCard(BuildBuildingCard(building));
                 return;
             }
             _selectedBuildingId = 0;
         }
+        _hud.HideTownCard();
 
         List<Squad> selected = _selectedIds
             .OrderBy(id => id)
@@ -1834,9 +1932,9 @@ public sealed partial class GameRoot : Node2D
         }
 
         string subtitle = complete
-            ? $"Food {building.FoodStock} / {building.Def.FoodStock}  ·  {link}"
-            : $"Under construction  ·  starts empty  ·  {link}";
-        float stockFraction = complete
+            ? $"HP {building.Health} / {building.MaxHealth}  ·  Food {building.FoodStock} / {building.Def.FoodStock}  ·  {link}"
+            : $"Under construction (invulnerable)  ·  starts empty  ·  {link}";
+        float stockFraction = complete && building.Def.FoodStock > 0
             ? Mathf.Clamp((float)building.FoodStock / building.Def.FoodStock, 0f, 1f)
             : 0f;
 
@@ -1890,6 +1988,10 @@ public sealed partial class GameRoot : Node2D
         {
             notes.Add("Feeds nearby squads within 1 hex");
         }
+        else if (building.Def.Key == "siege_workshop")
+        {
+            notes.Add("Unlocks catapult recruiting at your town");
+        }
         else if (complete && building.Def.Key is "warehouse" or "depot" or "camp" && !building.HasIncomingRoute)
         {
             notes.Add("Create a shipment from a town or warehouse to link this field");
@@ -1927,6 +2029,221 @@ public sealed partial class GameRoot : Node2D
     {
         if (building.Def.BuildTicks <= 0) return 1f;
         return 1f - (float)building.ConstructionRemainingTicks / building.Def.BuildTicks;
+    }
+
+    // ------------------------------------------------------------ recruiting UI
+
+    private TownCardModel BuildTownCard(Building town)
+    {
+        Balance balance = _sim!.Balance;
+        int count = _sim.SquadCount(Faction.Player);
+        int limit = _sim.SquadLimit(Faction.Player);
+        int secondsPerSquad = balance.Recruit.TicksPerSquad / balance.TicksPerSecond;
+
+        string link = town.IsComplete ? "linked" : "not built yet";
+        string subtitle =
+            $"HP {town.Health}/{town.MaxHealth}  ·  Food {town.FoodStock}/{town.Def.FoodStock}  ·  {link}";
+
+        string army =
+            $"Army {count}/{limit}  ·  {_sim.QueuedSquads(Faction.Player)} in training";
+
+        var buttons = new List<RecruitButtonModel>();
+        foreach (SquadType type in new[]
+                 {
+                     SquadType.Pikeman, SquadType.Cavalry,
+                     SquadType.Archer, SquadType.Catapult,
+                 })
+        {
+            SquadTypeDef def = balance.SquadTypes[type];
+            RecruitPreview? preview = _sim.PreviewRecruit(town.Id, type, Faction.Player);
+            bool enabled = preview?.Legal == true;
+            string reason = preview is null
+                ? "Unavailable"
+                : RecruitRejectionText(preview.Rejection, def, town);
+            buttons.Add(new RecruitButtonModel(
+                type,
+                $"{def.Name}  ·  {def.FoodCost}f + {def.TimberCost}t  ·  {secondsPerSquad}s",
+                enabled,
+                reason));
+        }
+
+        string? progressLabel = null;
+        float progress = 0f;
+        RecruitOrder? current = town.CurrentRecruit;
+        if (current is not null)
+        {
+            if (current.ReadyToDeploy)
+            {
+                progressLabel = $"{current.Name} ready · waiting for a free hex";
+                progress = 1f;
+            }
+            else
+            {
+                int total = Math.Max(1, current.TotalTicks);
+                double seconds = current.TicksRemaining / (double)balance.TicksPerSecond;
+                progressLabel =
+                    $"Training {current.Name}  ·  {Mathf.RoundToInt(100f * (1f - (float)current.TicksRemaining / total))}%  ·  {seconds:0.0}s left";
+                progress = 1f - (float)current.TicksRemaining / total;
+            }
+        }
+
+        var queued = town.RecruitQueue.Skip(1).Select(order => order.Name).ToList();
+        string queue = queued.Count > 0
+            ? "Queue: " + string.Join(", ", queued)
+            : "Queue empty.";
+
+        string rally = town.RallyPoint is { } rallyHex
+            ? $"Rally: {(rallyHex.ToOddROffset().Col, rallyHex.ToOddROffset().Row)}"
+            : "Rally: not set · new squads stay at the town";
+
+        if (town.RecruitQueue.Count == 0 && !_sim.HasCompletedWorkshop(Faction.Player))
+            queue += "  ·  Build a Siege Workshop to unlock catapults.";
+        else if (!_sim.HasCompletedWorkshop(Faction.Player))
+            queue += "  ·  Catapults need a Siege Workshop.";
+
+        return new TownCardModel(
+            "YOUR TOWN",
+            subtitle,
+            army,
+            progressLabel,
+            progress,
+            buttons,
+            queue,
+            town.RecruitQueue.Count > 0,
+            rally,
+            town.RallyPoint is not null);
+    }
+
+    private string RecruitRejectionText(
+        RecruitRejection rejection,
+        SquadTypeDef def,
+        Building town)
+    {
+        return rejection switch
+        {
+            RecruitRejection.None => "Ready to recruit.",
+            RecruitRejection.NotFound => "Town not found.",
+            RecruitRejection.WrongOwner => "That town is not yours.",
+            RecruitRejection.NotTown => "Only towns can recruit.",
+            RecruitRejection.NotComplete => "The town is not built yet.",
+            RecruitRejection.LimitReached =>
+                $"Army limit reached ({_sim?.SquadCount(Faction.Player)}/{_sim?.SquadLimit(Faction.Player)}).",
+            RecruitRejection.NotEnoughFood =>
+                $"The town needs {def.FoodCost} food (has {town.FoodStock}).",
+            RecruitRejection.NotEnoughTimber =>
+                $"Need {def.TimberCost} timber (have {_sim?.GetEconomy(Faction.Player).Timber}).",
+            RecruitRejection.RequiresWorkshop => "Build a completed Siege Workshop first.",
+            _ => "Cannot recruit that unit.",
+        };
+    }
+
+    private void OnRecruitPressed(SquadType type)
+    {
+        if (_sim is null || _selectedBuildingId == 0) return;
+
+        Building? town = _sim.GetBuilding(_selectedBuildingId);
+        if (town is null) return;
+
+        if (!_sim.TryEnqueueRecruit(
+                _selectedBuildingId,
+                type,
+                Faction.Player,
+                out RecruitRejection rejection))
+        {
+            SquadTypeDef def = _sim.Balance.SquadTypes[type];
+            ShowNotice(
+                RecruitRejectionText(rejection, def, town),
+                NoticeColor,
+                2.2);
+            RefreshSelectionPanel();
+            return;
+        }
+
+        int seconds = _sim.Balance.Recruit.TicksPerSquad / _sim.Balance.TicksPerSecond;
+        ShowNotice($"{_sim.Balance.SquadTypes[type].Name} queued · {seconds}s", ConfirmColor, 1.4);
+        RefreshTopBar();
+        RefreshSelectionPanel();
+    }
+
+    private void OnRallyPressed()
+    {
+        if (_sim is null || _selectedBuildingId == 0) return;
+        Building? town = _sim.GetBuilding(_selectedBuildingId);
+        if (town is null || town.Owner != Faction.Player || town.Def.Key != "town") return;
+        EnterRallyMode(town.Id);
+    }
+
+    private void OnCancelRecruitPressed()
+    {
+        if (_sim is null || _selectedBuildingId == 0) return;
+        if (!_sim.CancelLastRecruit(_selectedBuildingId, Faction.Player))
+        {
+            ShowNotice("Nothing queued to cancel.", NoticeColor, 1.5);
+            return;
+        }
+
+        ShowNotice("Recruitment cancelled · food and timber refunded.", ConfirmColor, 1.6);
+        RefreshTopBar();
+        RefreshSelectionPanel();
+    }
+
+    // ------------------------------------------------------------ rally point
+
+    private void EnterRallyMode(int townId)
+    {
+        if (_sim is null || _hud is null || _rallyView is null) return;
+
+        Building? town = _sim.GetBuilding(townId);
+        if (town is null || town.Owner != Faction.Player || town.Def.Key != "town") return;
+
+        CancelAllModes();
+        _rallyMode = true;
+        _rallyTownId = townId;
+        _rallyView.SetMode(townId, null);
+        ShowNotice("Choose a rally hex for new squads.", ConfirmColor, 1.4);
+        UpdateRallyPreview();
+    }
+
+    private void UpdateRallyPreview()
+    {
+        if (_sim is null || _projection is null || _hud is null || !_rallyMode) return;
+
+        Hex hex = _projection.ScreenToHex(GetViewport().GetMousePosition());
+        bool legal = _sim.Map.Contains(hex) && _sim.Map.IsPassable(hex);
+        _rallyView?.SetHover(hex);
+
+        if (IsPointerOverHud())
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        _hud.SetTooltip(
+            "Set rally point",
+            legal
+                ? "Left-click to send new squads from this town here.\n" +
+                  "Right-click / Esc cancels."
+                : "Choose a passable hex inside the map.\nRight-click / Esc cancels.",
+            legal ? TokenArt.Gold : TokenArt.Danger);
+    }
+
+    private void PlaceRallyPointAtMouse()
+    {
+        if (_sim is null || _projection is null) return;
+
+        Hex hex = _projection.ScreenToHex(GetViewport().GetMousePosition());
+        if (!_sim.SetRallyPoint(_rallyTownId, hex, Faction.Player))
+        {
+            ShowNotice("Cannot set a rally point on that hex.", NoticeColor, 1.8);
+            return;
+        }
+
+        _rallyMode = false;
+        _rallyTownId = 0;
+        _rallyView?.SetMode(0, null);
+        ShowNotice("Rally point set.", ConfirmColor, 1.4);
+        RefreshSelectionPanel();
+        RefreshHoverPanel();
     }
 
     private void OnSelectionAction()
@@ -2063,6 +2380,10 @@ public sealed partial class GameRoot : Node2D
         _guardHoverEdge = null;
         _roadView?.SetGuardHighlight(null);
 
+        _rallyMode = false;
+        _rallyTownId = 0;
+        _rallyView?.SetMode(0, null);
+
         _leftDown = false;
         _boxSelecting = false;
         _selectionBox?.HideRect();
@@ -2129,6 +2450,14 @@ public sealed partial class GameRoot : Node2D
             "route", (hotkey++).ToString(), "Route",
             $"{balance.Routes.MinWagonsPerRoute}\u2013{balance.Routes.MaxWagonsPerRoute} wagons · pool {balance.Routes.WagonPool}"));
 
+        if (balance.Buildings.TryGetValue("siege_workshop", out BuildingDef? workshop) &&
+            workshop.Buildable)
+        {
+            specs.Add(new ToolbarItemSpec(
+                "siege_workshop", (hotkey++).ToString(), workshop.Name,
+                $"{workshop.TimberCost} timber · {FormatBuildTime(workshop)} · needs Warehouse"));
+        }
+
         return specs;
     }
 
@@ -2141,6 +2470,7 @@ public sealed partial class GameRoot : Node2D
         {
             "warehouse" => BuildTool.Warehouse,
             "depot" => BuildTool.Depot,
+            "siege_workshop" => BuildTool.SiegeWorkshop,
             "drop_point" => BuildTool.DropPoint,
             "road" => BuildTool.Road,
             "route" => BuildTool.Route,
@@ -2186,16 +2516,16 @@ public sealed partial class GameRoot : Node2D
         {
             case "warehouse":
             case "depot":
+            case "siege_workshop":
             {
                 if (!_sim.Balance.Buildings.TryGetValue(key, out BuildingDef? def) || !def.Buildable)
                 {
                     ShowNotice("That building is not available.", NoticeColor);
                     return;
                 }
-                if (!CanUseTool(key, out _))
+                if (!CanUseTool(key, out string reason))
                 {
-                    int timber = _sim.GetEconomy(Faction.Player).Timber;
-                    ShowNotice($"Not enough timber for a {def.Name} (need {def.TimberCost}, have {timber}).", NoticeColor);
+                    ShowNotice(reason, NoticeColor);
                     return;
                 }
                 EnterBuildMode(key);
@@ -2816,6 +3146,7 @@ public sealed partial class GameRoot : Node2D
             BuildRejection.PendingDrop => "A drop is already heading to that hex.",
             BuildRejection.NotEnoughTimber =>
                 $"Not enough timber (need {def.TimberCost}, have {timber}).",
+            BuildRejection.RequiresWarehouse => "Requires a completed Warehouse.",
             _ => "Cannot build there.",
         };
     }
@@ -3627,6 +3958,12 @@ public sealed partial class GameRoot : Node2D
                     ($"Enemy {simEvent.Subject} routed.", ConfirmColor),
                 SimEventKind.BattleStarted =>
                     (BattleStartText(simEvent), BuildWarnColor),
+                SimEventKind.RecruitCompleted =>
+                    ($"{simEvent.Subject} ready at the town.", ConfirmColor),
+                SimEventKind.BuildingDestroyed when simEvent.Faction == Faction.Player =>
+                    ($"{simEvent.Subject} was destroyed!", NoticeColor),
+                SimEventKind.BuildingDestroyed =>
+                    ($"Enemy {simEvent.Subject} destroyed.", ConfirmColor),
                 SimEventKind.DropArrived =>
                     ("Drop point delivered — waiting for a friendly squad.", BuildWarnColor),
                 SimEventKind.DropAccepted =>
@@ -3664,6 +4001,9 @@ public sealed partial class GameRoot : Node2D
                     break;
                 case SimEventKind.SquadRouted:
                     _combatFx?.AddRout(simEvent.Position, simEvent.Faction);
+                    break;
+                case SimEventKind.BuildingDestroyed:
+                    _combatFx?.AddDeath(simEvent.Position, simEvent.Faction, big: true);
                     break;
             }
         }

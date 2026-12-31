@@ -520,6 +520,31 @@ public static class TokenArt
                     color, Mathf.Max(1f, weight * 0.7f), true);
                 break;
             }
+            case SquadType.Catapult:
+            {
+                // A-frame with a throwing arm and a stone.
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.75f, size * 0.7f),
+                    center + new Vector2(0f, -size * 0.45f),
+                    color, weight, true);
+                canvas.DrawLine(
+                    center + new Vector2(size * 0.75f, size * 0.7f),
+                    center + new Vector2(0f, -size * 0.45f),
+                    color, weight, true);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.9f, size * 0.5f),
+                    center + new Vector2(size * 0.9f, size * 0.5f),
+                    color, weight, true);
+                canvas.DrawLine(
+                    center + new Vector2(0f, size * 0.5f),
+                    center + new Vector2(size * 0.65f, -size * 0.85f),
+                    color, weight, true);
+                canvas.DrawCircle(
+                    center + new Vector2(size * 0.7f, -size * 0.9f),
+                    size * 0.28f,
+                    color);
+                break;
+            }
         }
     }
 

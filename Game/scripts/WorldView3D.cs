@@ -534,6 +534,7 @@ public sealed partial class WorldView3D : Node3D
             "warehouse" => "building-market",
             "depot" => "building-house",
             "camp" => "building-cabin",
+            "siege_workshop" => "building-smelter",
             _ => "building-house",
         };
 

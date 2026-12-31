@@ -80,7 +80,8 @@ public sealed class Milestone1Tests
         Assert.True(balance.Buildings["depot"].Buildable);
         Assert.False(balance.Buildings["camp"].Buildable);
         Assert.False(balance.Buildings["drop_point"].Buildable);
-        Assert.Equal(new[] { "warehouse", "depot" },
+        Assert.True(balance.Buildings["siege_workshop"].Buildable);
+        Assert.Equal(new[] { "warehouse", "depot", "siege_workshop" },
             balance.BuildableBuildings.Select(b => b.Key));
         Assert.Equal(200, balance.Economy.StartingTimber);
         Assert.Equal(300, balance.Economy.TownStartingFood);

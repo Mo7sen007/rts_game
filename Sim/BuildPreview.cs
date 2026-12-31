@@ -12,6 +12,7 @@ public enum BuildRejection
     OccupiedBySquad,
     PendingDrop,
     NotEnoughTimber,
+    RequiresWarehouse,
 }
 
 /// <summary>

@@ -53,6 +53,7 @@ public sealed partial class BuildingView : Node2D
             "depot" => 0.78f,
             "camp" => 0.94f,
             "drop_point" => 0.62f,
+            "siege_workshop" => 0.86f,
             _ => 0.72f,
         };
     }
@@ -149,6 +150,51 @@ public sealed partial class BuildingView : Node2D
         float barTop = anchor.Y + radius + 6f;
         DrawStockBar(anchor, building, barTop);
 
+        if (building.Health < building.MaxHealth)
+        {
+            float fraction = building.HealthFraction;
+            Color hpColor = fraction > 0.5f
+                ? TokenArt.Good
+                : fraction > 0.25f
+                    ? TokenArt.Warning
+                    : TokenArt.Danger;
+            TokenArt.DrawBar(
+                this,
+                new Vector2(anchor.X - BarWidth * 0.5f, anchor.Y - radius - 10f),
+                BarWidth,
+                4f,
+                fraction,
+                hpColor);
+        }
+
+        if (isTown && building.CurrentRecruit is { } recruit)
+        {
+            float fraction = recruit.TotalTicks <= 0
+                ? 1f
+                : 1f - (float)recruit.TicksRemaining / recruit.TotalTicks;
+            TokenArt.DrawBar(
+                this,
+                new Vector2(anchor.X - BarWidth * 0.5f, barTop + 7f),
+                BarWidth,
+                3.5f,
+                fraction,
+                TokenArt.Gold);
+
+            if (building.RecruitQueue.Count > 0)
+            {
+                Vector2 pip = anchor + new Vector2(-radius * 0.86f, -radius * 0.86f);
+                DrawCircle(pip, 6.4f, TokenArt.Ink);
+                DrawCircle(pip, 5f, TokenArt.Gold);
+                TokenArt.DrawCenteredText(
+                    this,
+                    font,
+                    building.RecruitQueue.Count.ToString(),
+                    pip,
+                    9,
+                    TokenArt.Ink);
+            }
+        }
+
         if (isDropPoint)
         {
             if (building.IsUpgrading)
@@ -189,7 +235,8 @@ public sealed partial class BuildingView : Node2D
                     BarWidth, 4f, (float)building.UpgradeProgress, TokenArt.Gold);
             }
 
-            DrawStatusDot(anchor, radius, building.IsLinked);
+            if (building.Def.Key != "siege_workshop")
+                DrawStatusDot(anchor, radius, building.IsLinked);
         }
 
         if (building.Def.Key is "warehouse" or "depot" or "camp" && !building.HasIncomingRoute)

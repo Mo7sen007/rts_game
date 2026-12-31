@@ -46,6 +46,8 @@ public sealed class Squad
     public int CombatTargetId { get; private set; }
     /// <summary>Player-ordered priority target; cleared when it dies or a move is ordered.</summary>
     public int FocusTargetId { get; private set; }
+    /// <summary>Player-ordered building target (siege); cleared when it falls.</summary>
+    public int FocusBuildingId { get; private set; }
     /// <summary>Simulation tick of the last attack dealt or taken.</summary>
     public long LastCombatTick { get; private set; }
     public bool IsRouting { get; private set; }
@@ -89,8 +91,8 @@ public sealed class Squad
         _mover = new PathMover(position);
         CarriedFood = rules.CarriedFood;
         MaxCarriedFood = rules.CarriedFood;
-        HealthPermille = rules.MaxHealthPermille;
-        MaxHealthPermille = rules.MaxHealthPermille;
+        HealthPermille = def.MaxHealthPermille;
+        MaxHealthPermille = def.MaxHealthPermille;
         HungryTicks = rules.HungryTicks;
     }
 
@@ -181,9 +183,22 @@ public sealed class Squad
 
     internal void SetCombatTarget(int squadId) => CombatTargetId = squadId;
 
-    internal void SetFocusTarget(int squadId) => FocusTargetId = squadId;
+    internal void SetFocusTarget(int squadId)
+    {
+        FocusTargetId = squadId;
+        FocusBuildingId = 0;
+    }
+
+    internal void SetFocusBuilding(int buildingId)
+    {
+        FocusBuildingId = buildingId;
+        FocusTargetId = 0;
+        CombatTargetId = 0;
+    }
 
     internal void ClearFocusTarget() => FocusTargetId = 0;
+
+    internal void ClearFocusBuilding() => FocusBuildingId = 0;
 
     internal void BeginRout(int buildingId)
     {
@@ -191,6 +206,7 @@ public sealed class Squad
         RoutBuildingId = buildingId;
         RoutArmed = false;
         FocusTargetId = 0;
+        FocusBuildingId = 0;
         CombatTargetId = 0;
         ClearGuardOrder();
     }
@@ -208,6 +224,7 @@ public sealed class Squad
         if (ticks <= 0) return;
         RetreatTicksRemaining = ticks;
         FocusTargetId = 0;
+        FocusBuildingId = 0;
         IsHeadingToSupply = false;
     }
 

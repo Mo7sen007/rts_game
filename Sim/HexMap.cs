@@ -286,6 +286,7 @@ public sealed class HexMap
                 "pikeman" or "pikemen" => SquadType.Pikeman,
                 "cavalry" => SquadType.Cavalry,
                 "archer" or "archers" => SquadType.Archer,
+                "catapult" or "catapults" => SquadType.Catapult,
                 _ => throw new InvalidDataException(
                     $"squad '{s.Name}' has unknown type '{s.Type}'."),
             };

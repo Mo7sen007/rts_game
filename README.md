@@ -2,12 +2,14 @@
 
 A logistics-first RTS prototype in Godot 4.8 (.NET) and C#.
 
-**Current stage: Milestone 6, Stage 1 — units and battles.** Recruiting, siege,
-enemy AI and victory are Stage 2/3 and not started.
+**Current stage: Milestone 6, Stage 2 — recruiting and siege.** Enemy AI and
+victory are Stage 3 and not started.
 
-Milestone 6 Stage 1 adds three unit types (pikemen, cavalry, archers), seeded
-combat, counters, terrain defence, supply/hunger modifiers, routs, retreats,
-supply healing, auto-attacks, focus orders and battle presentation.
+Milestone 6 Stage 1 added three unit types, seeded combat, counters, terrain
+defence, supply/hunger modifiers, routs, retreats, supply healing, auto-attacks,
+focus orders and battle presentation. **Stage 2** adds town recruiting queues,
+army limits, rally points, building hit points and destruction, the Siege
+Workshop and catapults.
 
 The map now renders as a 3D Kenney hex-tile world under a fixed, slightly tilted
 orthographic camera. Rules and controls are unchanged; overlays project onto the
@@ -58,17 +60,20 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | Left-click a squad | Select it |
 | Left-drag | Box-select your squads |
 | Shift + click / drag | Add to / toggle selection |
-| Left-click a building | Select it: stock, construction progress and upgrade button |
+| Left-click a building | Select it; towns open the recruit/rally card |
 | Left-click a route arrow | Select that shipment: edit, pause, delete, waypoints |
 | Right-click a hex | Move selected squads there (replaces a Guard road order) |
 | Right-click an enemy squad | Focus that enemy; squads close in and prioritise it |
+| Right-click an enemy building | Attack it; catapults bombard from range, others close in |
+| Town card | Recruit units, cancel the last order, or set a rally point |
 | `R` | Retreat selected squads to the nearest friendly building |
 | Hover a battle banner | Explanation of why one side is winning |
-| `1` – `5` | Toolbar: Warehouse, Depot, Drop point, Road, Route |
+| `1` – `6` | Toolbar: Warehouse, Depot, Drop point, Road, Route, Siege Workshop |
 | Drop point (`3`) | Click a town/warehouse/depot source (gold ring), then a target hex |
 | Road tool (`4`) | Drag along hex edges to build or repair a road; release to order it |
 | Shift + drag / left-click | Build several roads / buildings in a row |
 | Route tool (`5`) | Click a source, then a destination, drag waypoints, then confirm |
+| Siege Workshop (`6`) | Build it after a completed Warehouse to unlock catapults |
 | Right-click in route draft | Remove the last waypoint (cancels the draft if none) |
 | `Enter` in route draft | Confirm the shipment |
 | Guard road | Select squads → card button → click a road segment |
@@ -97,9 +102,9 @@ top-right; `[G]` jumps to the latest alert.
   | Pikemen | 60 food + 20 timber | 0.9× | 1 | counters cavalry |
   | Cavalry | 90 food + 30 timber | 1.6× | 1 | counters archers, eats 2 rations per meal |
   | Archers | 50 food + 40 timber | 1.0× | 3 | counters pikemen, half damage in melee |
+  | Catapults | 40 food + 120 timber | 0.5× | 4 | 20 HP/s to buildings, 1 HP/s to squads, 25 HP |
 
-  Costs are already in `balance.json` for Stage 2 recruiting; there is no
-  recruiting yet. Countering deals **1.6×**; the countered side deals **0.7×**.
+  Countering deals **1.6×**; the countered side deals **0.7×**.
 - **Ranges.** Melee starts when enemies are adjacent. Archers shoot at 3 hexes.
   Every squad auto-attacks the nearest enemy in range without orders; nearby
   squads join a fight whenever they come into range.
@@ -123,6 +128,33 @@ top-right; `[G]` jumps to the latest alert.
   floating two-colour strength banner; hovering it explains the current
   modifiers. Melee clashes, arrow volleys, cavalry charges, routs and deaths have
   short code-drawn effects, and a battle start raises an alert (`G` jumps).
+
+## Recruiting and siege (Milestone 6, Stage 2)
+
+- **Recruit at the town.** Select your town to open its card. Four buttons queue
+  pikemen, cavalry, archers or catapults. Each squad takes **10 s**; food is
+  spent from that town and timber from the faction pool when queued. Cancelling
+  the last order refunds both.
+- **Army limit** is **8 squads**, **+2 per completed warehouse**. Living and
+  queued squads both count. If a warehouse is lost the limit drops and new
+  orders are blocked until you are back under it.
+- **Rally point.** The town card's *Set rally point* button, then click a
+  passable hex. New squads spawn on a free hex beside the town and march to the
+  rally. A gold flag marks it.
+- **Building HP:** town **600**, warehouse **300**, depot **200**, camp **80**,
+  drop point **40**, siege workshop **200**. Construction sites are invulnerable
+  until complete. Upgrades preserve the damaged fraction. A red bar appears over
+  damaged buildings, and the building card shows the exact HP.
+- **Siege Workshop:** **200 timber**, **45 s**, requires a **completed
+  warehouse**. It unlocks catapult recruiting at the town; destroying it stops
+  new catapults but does not delete existing ones.
+- **Attacking buildings:** right-click an enemy building to order an attack.
+  Pikemen, cavalry and archers only damage buildings **in melee**, for **25%**
+  of their normal damage. Catapults bombard from **range 4** for **20 HP/s** and
+  also hit squads for **1 HP/s**. A destroyed building is removed, its supply
+  field disappears and any recruits queued there are lost.
+- **Town walls:** squads within **1 hex** of a living friendly town take **25%**
+  less damage. The battle tooltip and squad icons show the bonus.
 
 ## Roads
 
@@ -332,7 +364,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-140 xUnit tests cover balance loading and validation, hex rules and A* (squad
+156 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, full vs effective coverage, per-faction lost/linked
 precedence, edge-squad support across band changes, drop-point micro-fields,
@@ -351,7 +383,10 @@ raiding, starvation and deterministic logistics, plus Stage 1 combat (type stats
 counters, ranges and archer melee penalty, seeded damage, supply/hunger/terrain
 modifiers, retreat penalty, rout destinations and uncontrollability, out-of-combat
 regen, focus orders and chasing, battle clusters and one-shot battle alerts,
-cavalry rations and unit speeds).
+cavalry rations and unit speeds), plus Stage 2 siege (building HP, the workshop
+warehouse gate, recruiting payment/refunds/limits, catapult unlock and stats,
+rally spawning, melee damage to buildings, catapult bombardment, town walls,
+destruction cleanup and invulnerable construction sites).
 
 ## Data
 
@@ -384,11 +419,18 @@ cavalry rations and unit speeds).
     `hungryDamagePermille` 750; `starvingDamagePermille` 600;
     `routHealthPermille` 250; `retreatSeconds` 3;
     `retreatDamageTakenPermille` 1250; `regenPerSecond` 2;
-    `outOfCombatSeconds` 2; `battleRadius` 3.
+    `outOfCombatSeconds` 2; `battleRadius` 3; `buildingDamagePermille` 250;
+    `townWallDefensePermille` 750; `townWallRadius` 1.
+  - `recruit`: `secondsPerSquad` 10; `baseSquadLimit` 8;
+    `warehouseSquadLimitBonus` 2.
   - `squadTypes`: pikeman 60 food / 20 timber, speed 900, meal 1, range 1,
     counters cavalry; cavalry 90/30, speed 1600, meal 2, range 1, counters
     archers; archer 50/40, speed 1000, meal 1, range 3, melee damage 500,
-    counters pikemen.
+    counters pikemen; catapult 40/120, speed 500, range 4, 1 HP/s to squads,
+    20 HP/s to buildings, 25 HP.
+  - `buildings.*.maxHealth`: town 600, warehouse 300, depot 200, camp 80,
+    drop point 40, siege workshop 200. The workshop costs 200 timber, takes 45 s
+    and has `requiresWarehouse` true.
   - `terrain.*.defensePermille`: G 0, F 150, H 200, M 300, S −100, water 0.
 - `Game/data/maps/two_fords.json`: 30×20 terrain, sites, a starting enemy depot
   (`buildings`), neutral ford roads plus two enemy-owned roads (`roads` with
@@ -434,7 +476,8 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
   (useful for screenshots). `BP_DEBUG_COMBAT=1` focuses your starting squads on
   the nearest enemy so they march into a fight for quick combat testing.
   `BP_DEBUG_DROP=0` opens drop mode; `BP_DEBUG_DROP=<buildingId>` also selects
-  that building as the drop source.
+  that building as the drop source. `BP_DEBUG_TOWN=1` selects your town at
+  startup so the recruit/rally card is visible for screenshots.
 
 ## Assumptions and decisions
 
@@ -514,3 +557,28 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 25. **No recruiting in Stage 1**; the six starting squads (one of each type per
     side) are the whole army. Enemy squads fight back automatically but still
     have no strategic AI until Stage 3.
+26. **Recruiting is paid when queued**, not when the squad spawns. Food is spent
+    from that town and timber from the faction pool. Cancelling the last queued
+    order refunds both; if the town is destroyed its queue is lost without a
+    refund.
+27. **The army limit counts living and queued squads** (8 base, +2 per completed
+    warehouse). Losing a warehouse lowers the cap; queued squads still finish,
+    but no new orders are accepted until the army is back under the cap.
+28. **Squads spawn on a free adjacent hex**, then path to the rally point. If no
+    adjacent hex is free the completed squad waits, still paid, until one opens.
+29. **Siege Workshop:** 200 timber, 45 s, requires a completed warehouse. It has
+    **200 HP** (not specified by the brief). Catapults are trained through the
+    town with the normal 10 s squad time (no separate siege time was given).
+    Losing the workshop prevents new catapults but does not delete existing
+    ones.
+30. **Building HP values:** town 600, warehouse 300, depot 200, camp 80; the brief
+    did not list drop points or workshops, so they are **40** and **200 HP**.
+    Construction sites are invulnerable; upgrades preserve the damaged fraction.
+    Towns are destructible in Stage 2; Stage 3 capture can use the town site even
+    after the building is gone.
+31. **Ordinary squads only damage buildings in melee** for **25%** of their
+    normal damage; archers do not bombard at range. Catapults prefer buildings
+    (range 4, 20 HP/s) and only hit squads for 1 HP/s. Right-clicking an enemy
+    building issues a siege order.
+32. **Town walls:** a defender within 1 hex of a living friendly town takes 25%
+    less damage. The bonus stops immediately when the town is destroyed.

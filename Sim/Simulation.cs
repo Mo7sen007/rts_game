@@ -39,6 +39,8 @@ public sealed class Simulation
     private readonly Dictionary<Faction, int> _extraWagons = new();
     private readonly List<SimEvent> _events = new();
     private readonly List<CombatStrike> _strikes = new();
+    private readonly List<BuildingStrike> _buildingStrikes = new();
+    private readonly Dictionary<(Faction Owner, SquadType Type), int> _recruitSerial = new();
     private readonly List<Battle> _battles = new();
     private HashSet<int> _engagedLastTick = new();
 
@@ -63,6 +65,8 @@ public sealed class Simulation
     public IReadOnlyList<SimEvent> Events => _events;
     /// <summary>Attacks resolved in the most recent tick, for presentation only.</summary>
     public IReadOnlyList<CombatStrike> StrikesThisTick => _strikes;
+    /// <summary>Building attacks resolved in the most recent tick.</summary>
+    public IReadOnlyList<BuildingStrike> BuildingStrikesThisTick => _buildingStrikes;
     /// <summary>Current battle clusters (rebuilt every tick).</summary>
     public IReadOnlyList<Battle> Battles => _battles;
 
@@ -353,6 +357,7 @@ public sealed class Simulation
         bool supplyDirty = false;
         bool networkChanged = false;
         _strikes.Clear();
+        _buildingStrikes.Clear();
 
         foreach (Extractor extractor in _extractors)
             extractor.Produce(Balance);
@@ -382,6 +387,7 @@ public sealed class Simulation
         TickCombat();
         RemoveDeadSquads();
         UpdateBattles();
+        TickRecruiting();
 
         if (TickRoadProjects())
             networkChanged = true;
@@ -555,62 +561,126 @@ public sealed class Simulation
         var alive = _squads.Where(s => s.IsAlive).OrderBy(s => s.Id).ToList();
         if (alive.Count == 0) return;
 
-        var pending = new List<CombatStrike>();
+        var pendingUnits = new List<CombatStrike>();
+        var pendingBuildings = new List<BuildingStrike>();
 
         foreach (Squad squad in alive)
         {
             if (squad.IsRouting || squad.IsRetreating)
             {
                 squad.SetCombatTarget(0);
+                squad.ClearFocusBuilding();
                 continue;
             }
 
             int range = squad.Def.Range;
             Squad? target = null;
+            Building? buildingTarget = null;
 
-            if (squad.FocusTargetId > 0)
+            // An explicit building order wins over auto-targeting.
+            if (squad.FocusBuildingId > 0)
             {
-                Squad? focused = GetSquad(squad.FocusTargetId);
-                if (focused is null || !focused.IsAlive || focused.Owner == squad.Owner)
+                Building? focusedBuilding = GetBuilding(squad.FocusBuildingId);
+                if (focusedBuilding is null ||
+                    focusedBuilding.IsDestroyed ||
+                    !focusedBuilding.IsComplete ||
+                    focusedBuilding.Owner == squad.Owner)
                 {
-                    squad.ClearFocusTarget();
+                    squad.ClearFocusBuilding();
                 }
-                else if (squad.Position.DistanceTo(focused.Position) <= range)
+                else if (BuildingInRange(squad, focusedBuilding))
                 {
-                    target = focused;
+                    buildingTarget = focusedBuilding;
                 }
                 else if (!squad.IsMoving && !squad.IsGuarding)
                 {
-                    // Chase a focused target that has moved out of range.
-                    PathResult? chase = _pathfinder.FindPath(squad.Position, focused.Position);
+                    PathResult? chase = _pathfinder.FindPath(squad.Position, focusedBuilding.Position);
                     if (chase is not null)
                         squad.SetPath(chase.Path, SquadProgressCost);
                 }
             }
 
-            target ??= NearestEnemyInRange(squad, range);
-            squad.SetCombatTarget(target?.Id ?? 0);
-            if (target is null) continue;
+            if (buildingTarget is null && squad.FocusBuildingId == 0)
+            {
+                bool squadOrder = false;
+                if (squad.FocusTargetId > 0)
+                {
+                    squadOrder = true;
+                    Squad? focused = GetSquad(squad.FocusTargetId);
+                    if (focused is null || !focused.IsAlive || focused.Owner == squad.Owner)
+                    {
+                        squad.ClearFocusTarget();
+                        squadOrder = false;
+                    }
+                    else if (squad.Position.DistanceTo(focused.Position) <= range)
+                    {
+                        target = focused;
+                    }
+                    else if (!squad.IsMoving && !squad.IsGuarding)
+                    {
+                        // Chase a focused target that has moved out of range.
+                        PathResult? chase = _pathfinder.FindPath(squad.Position, focused.Position);
+                        if (chase is not null)
+                            squad.SetPath(chase.Path, SquadProgressCost);
+                    }
+                }
 
-            int distance = squad.Position.DistanceTo(target.Position);
+                if (!squadOrder)
+                {
+                    // Catapults prefer buildings; other units prefer enemy squads
+                    // and only fall back to adjacent buildings.
+                    if (squad.Type == SquadType.Catapult)
+                        buildingTarget = NearestEnemyBuildingInRange(squad, BuildingRange(squad));
+
+                    if (buildingTarget is null)
+                        target = NearestEnemyInRange(squad, range);
+
+                    if (target is null && buildingTarget is null)
+                        buildingTarget = NearestEnemyBuildingInRange(squad, BuildingRange(squad));
+                }
+            }
+
+            if (target is null && buildingTarget is null)
+                buildingTarget = NearestEnemyBuildingInRange(squad, BuildingRange(squad));
+
+            squad.SetCombatTarget(target?.Id ?? 0);
+            if (target is null && buildingTarget is null) continue;
+
             int variance = 1000 - Balance.Combat.DamageVariancePermille +
                            Random.NextInt(0, Balance.Combat.DamageVariancePermille * 2 + 1);
-            int damage = ComputeDamage(squad, target, distance, variance, out CombatAttackKind kind);
-            pending.Add(new CombatStrike(
-                squad.Id,
-                target.Id,
-                squad.Owner,
-                target.Owner,
-                squad.Type,
-                target.Type,
-                kind,
-                squad.Position,
-                target.Position,
-                damage));
+
+            if (target is not null)
+            {
+                int distance = squad.Position.DistanceTo(target.Position);
+                int damage = ComputeDamage(squad, target, distance, variance, out CombatAttackKind kind);
+                pendingUnits.Add(new CombatStrike(
+                    squad.Id,
+                    target.Id,
+                    squad.Owner,
+                    target.Owner,
+                    squad.Type,
+                    target.Type,
+                    kind,
+                    squad.Position,
+                    target.Position,
+                    damage));
+            }
+            else
+            {
+                int damage = ComputeBuildingDamage(squad, buildingTarget!, variance, out CombatAttackKind kind);
+                pendingBuildings.Add(new BuildingStrike(
+                    squad.Id,
+                    buildingTarget!.Id,
+                    squad.Owner,
+                    kind,
+                    squad.Position,
+                    buildingTarget.Position,
+                    damage));
+            }
         }
 
         // Apply every hit at once: targeting above used the health at tick start.
-        foreach (CombatStrike strike in pending)
+        foreach (CombatStrike strike in pendingUnits)
         {
             Squad? attacker = GetSquad(strike.AttackerId);
             Squad? target = GetSquad(strike.TargetId);
@@ -624,21 +694,159 @@ public sealed class Simulation
             _strikes.Add(strike);
         }
 
+        var destroyed = new List<Building>();
+        foreach (BuildingStrike strike in pendingBuildings)
+        {
+            Squad? squad = GetSquad(strike.AttackerId);
+            Building? building = GetBuilding(strike.BuildingId);
+            if (squad is null || building is null) continue;
+
+            building.ApplyDamage(strike.DamageMilliHp);
+            squad.MarkCombat(TickCount);
+            if (building.IsDestroyed)
+            {
+                strike.BuildingDestroyed = true;
+                if (!destroyed.Contains(building)) destroyed.Add(building);
+            }
+            _buildingStrikes.Add(strike);
+        }
+
+        foreach (Building building in destroyed)
+            DestroyBuilding(building);
+
         foreach (Squad squad in alive)
         {
             if (!squad.IsAlive) continue;
 
             if (!squad.IsRouting &&
-                squad.HealthPermille > Balance.Combat.RoutHealthPermille)
+                squad.HealthPermille > RoutThreshold(squad))
                 squad.RearmRout();
 
             if (!squad.IsRouting &&
                 squad.RoutArmed &&
-                squad.HealthPermille <= Balance.Combat.RoutHealthPermille &&
+                squad.HealthPermille <= RoutThreshold(squad) &&
                 squad.LastCombatTick == TickCount)
                 TryRout(squad);
 
             HealOutOfCombat(squad);
+        }
+    }
+
+    /// <summary>Catapults can bombard buildings from range; everyone else must be adjacent.</summary>
+    private static int BuildingRange(Squad squad) =>
+        squad.Type == SquadType.Catapult ? squad.Def.Range : 1;
+
+    private static bool BuildingInRange(Squad squad, Building building) =>
+        squad.Position.DistanceTo(building.Position) <= BuildingRange(squad);
+
+    private Building? NearestEnemyBuildingInRange(Squad squad, int range)
+    {
+        Building? best = null;
+        int bestDistance = int.MaxValue;
+
+        foreach (Building building in _buildings)
+        {
+            if (!building.IsComplete ||
+                building.IsDestroyed ||
+                building.Owner == squad.Owner ||
+                building.Owner == Faction.Neutral)
+                continue;
+            int distance = squad.Position.DistanceTo(building.Position);
+            if (distance > range) continue;
+            if (distance < bestDistance ||
+                (distance == bestDistance && (best is null || building.Id < best.Id)))
+            {
+                best = building;
+                bestDistance = distance;
+            }
+        }
+
+        return best;
+    }
+
+    private int ComputeBuildingDamage(
+        Squad attacker,
+        Building building,
+        int variancePermille,
+        out CombatAttackKind kind)
+    {
+        CombatRules rules = Balance.Combat;
+        long milliHp;
+
+        if (attacker.Def.BuildingDamagePerSecond > 0)
+        {
+            kind = CombatAttackKind.Catapult;
+            milliHp = (long)attacker.Def.BuildingDamagePerSecond * 1000L / Balance.TicksPerSecond;
+            milliHp = milliHp * variancePermille / 1000;
+            milliHp = milliHp * AttackerDamageFactor(attacker) / 1000;
+        }
+        else
+        {
+            kind = CombatAttackKind.Melee;
+            milliHp = (long)attacker.Def.DamagePerSecond * 1000L / Balance.TicksPerSecond;
+            milliHp = milliHp * variancePermille / 1000;
+            milliHp = milliHp * rules.BuildingDamagePermille / 1000;
+            milliHp = milliHp * AttackerDamageFactor(attacker) / 1000;
+            milliHp = milliHp * attacker.Def.MeleeDamagePermille / 1000;
+        }
+
+        return (int)Math.Min(int.MaxValue, Math.Max(1, milliHp));
+    }
+
+    private bool HasFriendlyTownNear(Squad squad)
+    {
+        int radius = Balance.Combat.TownWallRadius;
+        foreach (Building building in _buildings)
+        {
+            if (!building.IsComplete ||
+                building.IsDestroyed ||
+                building.Owner != squad.Owner ||
+                building.Def.Key != "town")
+                continue;
+            if (squad.Position.DistanceTo(building.Position) <= radius) return true;
+        }
+        return false;
+    }
+
+    private void DestroyBuilding(Building building)
+    {
+        if (!_buildings.Remove(building)) return;
+        _buildingsById.Remove(building.Id);
+        _buildingsByHex.Remove(building.Position);
+
+        foreach (Squad squad in _squads)
+        {
+            if (squad.FocusBuildingId == building.Id)
+                squad.ClearFocusBuilding();
+        }
+
+        if (building.Def.Key == "town")
+        {
+            building.ClearRecruitQueue();
+            building.SetRallyPoint(null);
+        }
+
+        Emit(SimEventKind.BuildingDestroyed, building.Owner, building.Def.Name, building.Position);
+        if (building.Owner == Faction.Player)
+            AddAlert(
+                AlertKind.BuildingDestroyed,
+                $"{building.Def.Name} destroyed!",
+                building.Position);
+
+        RefreshLogistics(networkChanged: true, emitAlerts: false);
+
+        // Shipments whose endpoint was destroyed freeze instead of delivering
+        // cargo into rubble or silently vanishing it.
+        foreach (Shipment shipment in _shipments)
+        {
+            bool destinationGone = GetBuilding(shipment.DestinationBuildingId) is null;
+            bool sourceGone = !shipment.Source.IsExtractor &&
+                              GetBuilding(shipment.Source.BuildingId) is null;
+            if (destinationGone || sourceGone)
+            {
+                shipment.RouteBlockedNoPath = true;
+                shipment.RouteBlockedCut = false;
+            }
         }
     }
 
@@ -683,7 +891,7 @@ public sealed class Simulation
         CombatRules rules = Balance.Combat;
 
         // HP/s -> thousandths of a health-permille per tick (100 HP = 1000 permille).
-        long milli = (long)rules.DamagePerSecond * 10L * 1000L / Balance.TicksPerSecond;
+        long milli = (long)attacker.Def.DamagePerSecond * 10L * 1000L / Balance.TicksPerSecond;
         milli = milli * variancePermille / 1000;
 
         if (attacker.Def.Counters == target.Type)
@@ -695,6 +903,9 @@ public sealed class Simulation
 
         if (target.HungerState == SquadHungerState.Normal)
             milli = milli * rules.SuppliedDefensePermille / 1000;
+
+        if (HasFriendlyTownNear(target))
+            milli = milli * rules.TownWallDefensePermille / 1000;
 
         TerrainDef? terrain = Map.TerrainAt(target.Position);
         if (terrain is not null)
@@ -711,6 +922,7 @@ public sealed class Simulation
         {
             SquadType.Archer => inMelee ? CombatAttackKind.Melee : CombatAttackKind.Arrow,
             SquadType.Cavalry => CombatAttackKind.Charge,
+            SquadType.Catapult => CombatAttackKind.Catapult,
             _ => CombatAttackKind.Melee,
         };
 
@@ -747,6 +959,9 @@ public sealed class Simulation
             1000,
             out kind);
     }
+
+    private int RoutThreshold(Squad squad) =>
+        squad.MaxHealthPermille * Balance.Combat.RoutHealthPermille / 1000;
 
     private void HealOutOfCombat(Squad squad)
     {
@@ -927,6 +1142,51 @@ public sealed class Simulation
     }
 
     /// <summary>
+    /// Right-click order against an enemy building. Catapults and melee squads
+    /// close in if needed; the order clears when the building falls.
+    /// </summary>
+    public bool IssueBuildingAttackOrder(IEnumerable<int> squadIds, int buildingId, Faction owner)
+    {
+        Building? target = GetBuilding(buildingId);
+        if (target is null ||
+            target.IsDestroyed ||
+            !target.IsComplete ||
+            target.Owner == owner ||
+            target.Owner == Faction.Neutral)
+            return false;
+
+        int issued = 0;
+        foreach (int id in squadIds.Distinct())
+        {
+            Squad? squad = GetSquad(id);
+            if (squad is null ||
+                squad.Owner != owner ||
+                !squad.IsAlive ||
+                squad.IsRouting)
+                continue;
+
+            squad.SetFocusBuilding(target.Id);
+            squad.ClearGuardOrder();
+            squad.IsHeadingToSupply = false;
+
+            if (BuildingInRange(squad, target))
+            {
+                squad.ClearPath();
+            }
+            else
+            {
+                PathResult? path = _pathfinder.FindPath(squad.Position, target.Position);
+                if (path is not null)
+                    squad.SetPath(path.Path, SquadProgressCost);
+            }
+
+            issued++;
+        }
+
+        return issued > 0;
+    }
+
+    /// <summary>
     /// Orders squads to disengage toward the nearest friendly building. They take
     /// extra damage for the retreat window and stop attacking while falling back.
     /// </summary>
@@ -947,12 +1207,242 @@ public sealed class Simulation
 
             squad.ClearGuardOrder();
             squad.ClearFocusTarget();
+            squad.ClearFocusBuilding();
             squad.SetPath(path.Path, SquadProgressCost);
             squad.BeginRetreat(Balance.Combat.RetreatTicks);
             issued++;
         }
 
         return issued;
+    }
+
+    // ------------------------------------------------------------ recruiting
+
+    public int SquadLimit(Faction owner)
+    {
+        int warehouses = 0;
+        foreach (Building building in _buildings)
+        {
+            if (building.Owner == owner &&
+                building.IsComplete &&
+                building.Def.Key == "warehouse")
+                warehouses++;
+        }
+        return Balance.Recruit.BaseSquadLimit +
+               warehouses * Balance.Recruit.WarehouseSquadLimitBonus;
+    }
+
+    public int QueuedSquads(Faction owner)
+    {
+        int queued = 0;
+        foreach (Building building in _buildings)
+        {
+            if (building.Owner == owner && building.Def.Key == "town")
+                queued += building.RecruitQueue.Count;
+        }
+        return queued;
+    }
+
+    public int SquadCount(Faction owner) =>
+        _squads.Count(s => s.Owner == owner && s.IsAlive) + QueuedSquads(owner);
+
+    public bool HasCompletedWorkshop(Faction owner)
+    {
+        foreach (Building building in _buildings)
+        {
+            if (building.Owner == owner &&
+                building.IsComplete &&
+                building.Def.Key == "siege_workshop")
+                return true;
+        }
+        return false;
+    }
+
+    public RecruitPreview? PreviewRecruit(int townId, SquadType type, Faction owner)
+    {
+        if (!Balance.SquadTypes.TryGetValue(type, out SquadTypeDef? def))
+            return null;
+
+        Building? town = GetBuilding(townId);
+        if (town is null) return null;
+
+        RecruitRules rules = Balance.Recruit;
+        int food = def.FoodCost;
+        int timber = def.TimberCost;
+        int ticks = rules.TicksPerSquad;
+
+        RecruitRejection rejection = RecruitRejection.None;
+        if (town.Owner != owner)
+            rejection = RecruitRejection.WrongOwner;
+        else if (town.Def.Key != "town")
+            rejection = RecruitRejection.NotTown;
+        else if (!town.IsComplete)
+            rejection = RecruitRejection.NotComplete;
+        else if (type == SquadType.Catapult && !HasCompletedWorkshop(owner))
+            rejection = RecruitRejection.RequiresWorkshop;
+        else if (SquadCount(owner) >= SquadLimit(owner))
+            rejection = RecruitRejection.LimitReached;
+        else if (town.FoodStock < food)
+            rejection = RecruitRejection.NotEnoughFood;
+        else if (!GetEconomy(owner).CanAfford(timber))
+            rejection = RecruitRejection.NotEnoughTimber;
+
+        return new RecruitPreview(
+            town,
+            type,
+            food,
+            timber,
+            ticks,
+            rejection == RecruitRejection.None,
+            rejection);
+    }
+
+    public bool TryEnqueueRecruit(
+        int townId,
+        SquadType type,
+        Faction owner,
+        out RecruitRejection rejection)
+    {
+        RecruitPreview? preview = PreviewRecruit(townId, type, owner);
+        if (preview is null)
+        {
+            rejection = RecruitRejection.UnknownType;
+            return false;
+        }
+
+        if (!preview.Legal)
+        {
+            rejection = preview.Rejection;
+            return false;
+        }
+
+        SquadTypeDef def = Balance.SquadTypes[type];
+        if (preview.Town.ConsumeFood(preview.FoodCost) != preview.FoodCost)
+        {
+            rejection = RecruitRejection.NotEnoughFood;
+            return false;
+        }
+
+        if (!GetEconomy(owner).TrySpendTimber(preview.TimberCost))
+        {
+            preview.Town.AddFood(preview.FoodCost);
+            rejection = RecruitRejection.NotEnoughTimber;
+            return false;
+        }
+
+        int serial = _recruitSerial.TryGetValue((owner, type), out int next) ? next + 1 : 1;
+        _recruitSerial[(owner, type)] = serial;
+        var order = new RecruitOrder(
+            type,
+            $"{def.Name} {serial}",
+            Balance.Recruit.TicksPerSquad);
+        preview.Town.EnqueueRecruit(order);
+        Emit(SimEventKind.RecruitQueued, owner, order.Name, preview.Town.Position);
+        RefreshLogistics(networkChanged: false, emitAlerts: false);
+        rejection = RecruitRejection.None;
+        return true;
+    }
+
+    public bool CancelLastRecruit(int townId, Faction owner)
+    {
+        Building? town = GetBuilding(townId);
+        if (town is null ||
+            town.Owner != owner ||
+            town.Def.Key != "town" ||
+            town.RecruitQueue.Count == 0)
+            return false;
+
+        RecruitOrder? order = town.RemoveLastRecruit();
+        if (order is null) return false;
+
+        SquadTypeDef def = Balance.SquadTypes[order.Type];
+        town.AddFood(def.FoodCost);
+        GetEconomy(owner).AddTimber(def.TimberCost);
+        Emit(SimEventKind.RecruitCancelled, owner, order.Name, town.Position);
+        RefreshLogistics(networkChanged: false, emitAlerts: false);
+        return true;
+    }
+
+    public bool SetRallyPoint(int townId, Hex? hex, Faction owner)
+    {
+        Building? town = GetBuilding(townId);
+        if (town is null ||
+            town.Owner != owner ||
+            town.Def.Key != "town" ||
+            !town.IsComplete)
+            return false;
+
+        if (hex is { } rally)
+        {
+            if (!Map.Contains(rally) || !Map.IsPassable(rally))
+                return false;
+            if (BuildingAt(rally) is not null || Map.SiteAt(rally) is not null)
+                return false;
+        }
+
+        town.SetRallyPoint(hex);
+        return true;
+    }
+
+    private void TickRecruiting()
+    {
+        foreach (Building town in _buildings
+                     .Where(b => b.Def.Key == "town" && b.RecruitQueue.Count > 0)
+                     .OrderBy(b => b.Id)
+                     .ToList())
+        {
+            town.TickRecruit();
+            RecruitOrder? order = town.CurrentRecruit;
+            if (order is null || !order.ReadyToDeploy) continue;
+
+            Hex? deploy = FindDeployHex(town);
+            if (deploy is not { } position) continue;
+
+            var squad = new Squad(
+                _nextSquadId++,
+                order.Name,
+                town.Owner,
+                position,
+                Balance.Squads,
+                Balance.SquadTypes[order.Type]);
+            _squads.Add(squad);
+            _squadsById.Add(squad.Id, squad);
+
+            if (town.RallyPoint is { } rally && rally != position)
+            {
+                PathResult? path = _pathfinder.FindPath(position, rally);
+                if (path is not null)
+                    squad.SetPath(path.Path, SquadProgressCost);
+            }
+
+            town.RemoveRecruitAt(0);
+            Emit(SimEventKind.RecruitCompleted, town.Owner, order.Name, position);
+        }
+    }
+
+    private Hex? FindDeployHex(Building town)
+    {
+        Hex? best = null;
+        foreach (Hex candidate in NeighborHexes(town.Position).OrderBy(h => h.Q).ThenBy(h => h.R))
+        {
+            if (!Map.Contains(candidate) || !Map.IsPassable(candidate)) continue;
+            if (BuildingAt(candidate) is not null) continue;
+            if (Map.SiteAt(candidate) is not null) continue;
+            if (_squads.Any(s => s.IsAlive && s.Position == candidate)) continue;
+            best = candidate;
+            break;
+        }
+        return best;
+    }
+
+    private static IEnumerable<Hex> NeighborHexes(Hex center)
+    {
+        yield return center + new Hex(1, 0);
+        yield return center + new Hex(0, 1);
+        yield return center + new Hex(-1, 1);
+        yield return center + new Hex(-1, 0);
+        yield return center + new Hex(0, -1);
+        yield return center + new Hex(1, -1);
     }
 
     // ------------------------------------------------------------ road works
@@ -1323,6 +1813,7 @@ public sealed class Simulation
             Squad squad = squads[i];
             squad.ClearPath();
             squad.ClearFocusTarget();
+            squad.ClearFocusBuilding();
             squad.SetGuardOrder(targets, i % targets.Count);
             ContinueGuardPatrol(squad);
         }
@@ -3039,6 +3530,7 @@ public sealed class Simulation
 
                 squad.ClearGuardOrder();
                 squad.ClearFocusTarget();
+                squad.ClearFocusBuilding();
                 squad.SetPath(path.Path, SquadProgressCost);
                 squad.IsHeadingToSupply = IsHeadingToSupply(squad);
                 used.Add(candidate);
@@ -3134,8 +3626,22 @@ public sealed class Simulation
         if (Map.SiteAt(target) is not null) return BuildRejection.OccupiedBySite;
         if (_dropWagons.Any(d => d.Target == target)) return BuildRejection.PendingDrop;
         if (_squads.Any(s => s.IsAlive && s.Position == target)) return BuildRejection.OccupiedBySquad;
+        if (def.RequiresWarehouse && !HasCompletedWorkshopRequirement(owner))
+            return BuildRejection.RequiresWarehouse;
         if (!GetEconomy(owner).CanAfford(def.TimberCost)) return BuildRejection.NotEnoughTimber;
         return BuildRejection.None;
+    }
+
+    private bool HasCompletedWorkshopRequirement(Faction owner)
+    {
+        foreach (Building building in _buildings)
+        {
+            if (building.Owner == owner &&
+                building.IsComplete &&
+                building.Def.Key == "warehouse")
+                return true;
+        }
+        return false;
     }
 
     private void AddBuilding(Building building)

@@ -8,6 +8,7 @@ public enum AlertKind
     ArmyHungry,
     BattleStarted,
     SquadRouted,
+    BuildingDestroyed,
 }
 
 /// <summary>A player-facing alert. The UI shows the latest and can jump to its hex.</summary>

@@ -6,6 +6,7 @@ public enum SquadType
     Pikeman,
     Cavalry,
     Archer,
+    Catapult,
 }
 
 /// <summary>Per-type unit data from balance.json (costs are used by later stages).</summary>
@@ -24,6 +25,12 @@ public sealed class SquadTypeDef
     public int Range { get; }
     /// <summary>Damage multiplier while fighting in melee (archers halve it).</summary>
     public int MeleeDamagePermille { get; }
+    /// <summary>Base damage in HP per second against squads.</summary>
+    public int DamagePerSecond { get; }
+    /// <summary>Base damage in HP per second against buildings (catapults); 0 uses melee damage × the building multiplier.</summary>
+    public int BuildingDamagePerSecond { get; }
+    /// <summary>Maximum squad hit points in health-permille (1000 = 100 HP).</summary>
+    public int MaxHealthPermille { get; }
     /// <summary>The type this unit counters, or null.</summary>
     public SquadType? Counters { get; }
     /// <summary>The type that counters this unit, or null. Derived from the cycle.</summary>
@@ -39,6 +46,9 @@ public sealed class SquadTypeDef
         int mealSize,
         int range,
         int meleeDamagePermille,
+        int damagePerSecond,
+        int buildingDamagePerSecond,
+        int maxHealthPermille,
         SquadType? counters)
     {
         Type = type;
@@ -50,6 +60,9 @@ public sealed class SquadTypeDef
         MealSize = mealSize;
         Range = range;
         MeleeDamagePermille = meleeDamagePermille;
+        DamagePerSecond = damagePerSecond;
+        BuildingDamagePerSecond = buildingDamagePerSecond;
+        MaxHealthPermille = maxHealthPermille;
         Counters = counters;
     }
 }
@@ -76,6 +89,12 @@ public sealed class CombatRules
     public int OutOfCombatTicks { get; }
     /// <summary>Hex radius used to group one battle cluster.</summary>
     public int BattleRadius { get; }
+    /// <summary>Fraction of melee damage ordinary squads deal to buildings (250 = 25%).</summary>
+    public int BuildingDamagePermille { get; }
+    /// <summary>Damage-taken multiplier for defenders next to a friendly town (750 = 25% less).</summary>
+    public int TownWallDefensePermille { get; }
+    /// <summary>How close a defender must be to the town for its wall bonus.</summary>
+    public int TownWallRadius { get; }
 
     internal CombatRules(
         int damagePerSecond,
@@ -91,7 +110,10 @@ public sealed class CombatRules
         int retreatDamageTakenPermille,
         int regenPerSecond,
         int outOfCombatTicks,
-        int battleRadius)
+        int battleRadius,
+        int buildingDamagePermille,
+        int townWallDefensePermille,
+        int townWallRadius)
     {
         DamagePerSecond = damagePerSecond;
         DamageVariancePermille = damageVariancePermille;
@@ -107,6 +129,25 @@ public sealed class CombatRules
         RegenPerSecond = regenPerSecond;
         OutOfCombatTicks = outOfCombatTicks;
         BattleRadius = battleRadius;
+        BuildingDamagePermille = buildingDamagePermille;
+        TownWallDefensePermille = townWallDefensePermille;
+        TownWallRadius = townWallRadius;
+    }
+}
+
+/// <summary>Recruiting costs, queue timing and army caps.</summary>
+public sealed class RecruitRules
+{
+    /// <summary>Training time per squad, in simulation ticks.</summary>
+    public int TicksPerSquad { get; }
+    public int BaseSquadLimit { get; }
+    public int WarehouseSquadLimitBonus { get; }
+
+    internal RecruitRules(int ticksPerSquad, int baseSquadLimit, int warehouseSquadLimitBonus)
+    {
+        TicksPerSquad = ticksPerSquad;
+        BaseSquadLimit = baseSquadLimit;
+        WarehouseSquadLimitBonus = warehouseSquadLimitBonus;
     }
 }
 
@@ -115,6 +156,39 @@ public enum CombatAttackKind
     Melee,
     Arrow,
     Charge,
+    Catapult,
+}
+
+/// <summary>One resolved attack against a building, for presentation.</summary>
+public sealed class BuildingStrike
+{
+    public int AttackerId { get; }
+    public int BuildingId { get; }
+    public Faction AttackerOwner { get; }
+    public CombatAttackKind Kind { get; }
+    public Hex From { get; }
+    public Hex To { get; }
+    /// <summary>Damage in thousandths of a hit point.</summary>
+    public int DamageMilliHp { get; }
+    public bool BuildingDestroyed { get; internal set; }
+
+    internal BuildingStrike(
+        int attackerId,
+        int buildingId,
+        Faction attackerOwner,
+        CombatAttackKind kind,
+        Hex from,
+        Hex to,
+        int damageMilliHp)
+    {
+        AttackerId = attackerId;
+        BuildingId = buildingId;
+        AttackerOwner = attackerOwner;
+        Kind = kind;
+        From = from;
+        To = to;
+        DamageMilliHp = damageMilliHp;
+    }
 }
 
 /// <summary>

@@ -18,6 +18,10 @@ public enum SimEventKind
     RoadCompleted,
     BattleStarted,
     SquadRouted,
+    BuildingDestroyed,
+    RecruitQueued,
+    RecruitCompleted,
+    RecruitCancelled,
 }
 
 public sealed record SimEvent(
