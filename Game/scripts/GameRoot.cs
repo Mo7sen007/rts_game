@@ -1,0 +1,3357 @@
+using BreadAndPowder.Sim;
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+
+namespace BreadAndPowder.Game;
+
+/// <summary>
+/// Owns the simulation and drives it at a fixed 10 Hz through a SimClock that
+/// supports pause and 1x/2x/3x speed. This is the only layer that knows about
+/// Godot; the simulation itself is plain C#.
+/// </summary>
+public sealed partial class GameRoot : Node2D
+{
+    private const float DefaultMinZoom = 0.35f;
+    private const float MaxZoom = 2.5f;
+    private const float DragThreshold = 6f;
+
+    private static readonly Color NoticeColor = Color.FromHtml("e3b0a4");
+    private static readonly Color ConfirmColor = Color.FromHtml("c9d8b4");
+    private static readonly Color BuildOkColor = TokenArt.Good;
+    private static readonly Color BuildWarnColor = TokenArt.Warning;
+
+    private enum DraftPhase
+    {
+        PickSource,
+        PickDestination,
+        Drafting,
+    }
+
+    private sealed class RouteDraft
+    {
+        public int EditingShipmentId;
+        public Faction Owner = Faction.Player;
+        public RouteEndpoint Source;
+        public int DestinationBuildingId;
+        public DraftPhase Phase = DraftPhase.PickSource;
+        public readonly List<Hex> Waypoints = new();
+        public int Wagons = 1;
+        public ShipmentPriority Priority = ShipmentPriority.Normal;
+        public CutPolicy CutPolicy = CutPolicy.Detour;
+        public ShipmentPreview? Preview;
+        public bool DraggingWaypoint;
+        public int DragIndex = -1;
+        public Hex LastDragHex;
+        public Hex? ActiveWaypointHex;
+    }
+
+    private Simulation? _sim;
+    private SimClock? _clock;
+    private HexMapView? _mapView;
+    private RoadView? _roadView;
+    private SupplyView? _supplyView;
+    private BuildingView? _buildingView;
+    private LogisticsView? _logisticsView;
+    private ShipmentView? _shipmentView;
+    private SquadView? _squadView;
+    private Camera2D? _camera;
+    private Hud? _hud;
+    private SelectionBox? _selectionBox;
+
+    private float _minZoom = DefaultMinZoom;
+    private float _fitZoom = 1f;
+    private Hex? _hovered;
+    private bool _middlePanning;
+    private int _hoveredShipmentId;
+    private HexEdge? _hoveredRoadEdge;
+
+    private BuildingDef? _buildDef;
+    private string? _lastToolKey;
+    private BuildPreview? _buildPreview;
+    private Hex? _buildHover;
+    private int _lastPreviewTimber = -1;
+    private List<ToolbarItemSpec>? _toolbarSpecs;
+
+    private bool _dropMode;
+    private DropPreview? _dropPreview;
+    private Hex? _dropHover;
+    private long _dropPreviewTick = -1;
+
+    // Road tool
+    private bool _roadMode;
+    private bool _roadDragging;
+    private bool _roadKeepActive;
+    private readonly List<Hex> _roadPath = new();
+    private RoadPreview? _roadPreview;
+
+    // Route draft
+    private RouteDraft? _draft;
+
+    // Guard road mode
+    private bool _guardMode;
+    private HexEdge? _guardHoverEdge;
+
+    private readonly HashSet<int> _selectedIds = new();
+    private int _selectedBuildingId;
+    private int _selectedShipmentId;
+    private bool _leftDown;
+    private bool _boxSelecting;
+    private bool _dragAdditive;
+    private Vector2 _dragStartScreen;
+    private Vector2 _dragCurrentScreen;
+    private double _noticeTimer;
+    private int _lastEventCount;
+
+    private string _screenshotPath = string.Empty;
+    private int _screenshotFrames;
+
+    public override void _Ready()
+    {
+        _screenshotPath = OS.GetEnvironment("BP_SCREENSHOT");
+
+        try
+        {
+            LoadGame();
+        }
+        catch (Exception ex)
+        {
+            GD.PushError(ex.ToString());
+            _hud = new Hud();
+            AddChild(_hud);
+            _hud.ShowFatal("Bread & Powder could not start.\n\n" + ex.Message);
+            SetProcess(false);
+        }
+    }
+
+    private void LoadGame()
+    {
+        string balanceJson = FileAccess.GetFileAsString("res://data/balance.json");
+        if (string.IsNullOrWhiteSpace(balanceJson))
+            throw new InvalidOperationException("Could not read res://data/balance.json.");
+
+        string mapJson = FileAccess.GetFileAsString("res://data/maps/two_fords.json");
+        if (string.IsNullOrWhiteSpace(mapJson))
+            throw new InvalidOperationException("Could not read res://data/maps/two_fords.json.");
+
+        Balance balance = Balance.LoadFromJson(balanceJson);
+        HexMap map = HexMap.LoadFromJson(mapJson, balance);
+        _sim = new Simulation(balance, map);
+        _clock = new SimClock(balance.TicksPerSecond, balance.Clock.SpeedMultipliers, balance.Clock.MaxCatchUpSteps);
+
+        _mapView = new HexMapView { Name = "HexMapView" };
+        _mapView.Initialize(map);
+        _mapView.SetLetterZoom(balance.View.TerrainLettersAtZoomPermille / 1000f);
+        AddChild(_mapView);
+
+        _roadView = new RoadView { Name = "RoadView" };
+        _roadView.Initialize(_sim, _mapView);
+        AddChild(_roadView);
+
+        _supplyView = new SupplyView { Name = "SupplyView" };
+        _supplyView.Initialize(_sim, _mapView);
+        AddChild(_supplyView);
+
+        _buildingView = new BuildingView { Name = "BuildingView" };
+        _buildingView.Initialize(_sim, _mapView);
+        AddChild(_buildingView);
+
+        _logisticsView = new LogisticsView { Name = "LogisticsView" };
+        _logisticsView.Initialize(_sim, _mapView);
+        AddChild(_logisticsView);
+
+        _shipmentView = new ShipmentView { Name = "ShipmentView" };
+        _shipmentView.Initialize(_sim, _mapView);
+        AddChild(_shipmentView);
+
+        _squadView = new SquadView { Name = "SquadView" };
+        _squadView.Initialize(_sim, _mapView);
+        AddChild(_squadView);
+
+        _camera = new Camera2D
+        {
+            Name = "Camera",
+            Zoom = Vector2.One,
+            Position = _mapView.MapBounds.GetCenter(),
+        };
+        AddChild(_camera);
+        _camera.MakeCurrent();
+        FitCameraToMap();
+
+        var selectionLayer = new CanvasLayer { Name = "SelectionLayer", Layer = 5 };
+        AddChild(selectionLayer);
+        _selectionBox = new SelectionBox { Name = "SelectionBox" };
+        selectionLayer.AddChild(_selectionBox);
+
+        _hud = new Hud { Name = "Hud" };
+        AddChild(_hud);
+        _hud.ConfigureClock(_clock.SpeedMultipliers);
+        _toolbarSpecs = BuildToolbarSpecs(balance);
+        _hud.ConfigureToolbar(_toolbarSpecs);
+        _hud.PausePressed += TogglePause;
+        _hud.SpeedSelected += SelectSpeed;
+        _hud.ToolbarSelected += OnToolbarSelected;
+        _hud.SelectionActionPressed += OnSelectionAction;
+        _hud.BuyWagonPressed += OnBuyWagon;
+        _hud.DraftAction += OnDraftAction;
+        _hud.ShipmentAction += OnShipmentAction;
+        _hud.SetSelection(string.Empty, string.Empty);
+        _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
+
+        RefreshTopBar();
+        RefreshToolbar();
+        RefreshAlert();
+        RefreshDebugText();
+        RefreshHoverPanel();
+
+        _lastEventCount = _sim.Events.Count;
+        GD.Print($"Loaded '{map.Name}': {map.Width}x{map.Height}, {map.Tiles.Count} hexes, " +
+                 $"{map.Sites.Count} sites, {map.Roads.Count} road edges, {map.StartingRoads.Count} owned roads, " +
+                 $"{_sim.Squads.Count} squads, {_sim.Buildings.Count} buildings, " +
+                 $"{_sim.Extractors.Count} extractors, {_sim.Shipments.Count} shipments, " +
+                 $"{balance.TicksPerSecond} ticks/s, fit zoom {_fitZoom:0.00}x.");
+
+        GetViewport().SizeChanged += OnViewportResized;
+
+        string debugBuild = OS.GetEnvironment("BP_DEBUG_BUILD");
+        if (!string.IsNullOrWhiteSpace(debugBuild))
+            EnterBuildMode(debugBuild);
+
+        if (OS.GetEnvironment("BP_DEBUG_LAYOUT") == "1")
+        {
+            GD.Print($"Layout: camera={_camera.Position} zoom={_camera.Zoom} viewport={GetViewportRect().Size}");
+            foreach (Squad squad in _sim.Squads)
+            {
+                Vector2 screen = WorldToScreen(_squadView.VisualWorldPosition(squad));
+                GD.Print($"Layout: squad {squad.Id} {squad.Name} hex={squad.Position} screen={screen}");
+            }
+            foreach (MapSite site in map.Sites)
+            {
+                Vector2 screen = WorldToScreen(_mapView.HexToWorld(site.Position));
+                GD.Print($"Layout: site {site.Name} hex={site.Position} screen={screen}");
+            }
+        }
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_sim is null || _camera is null || _mapView is null || _hud is null || _clock is null)
+            return;
+
+        int steps = _clock.Advance(delta);
+        for (int i = 0; i < steps; i++)
+            _sim.Step();
+
+        if (_middlePanning && !Input.IsMouseButtonPressed(MouseButton.Middle))
+            _middlePanning = false;
+
+        if (_leftDown && !Input.IsMouseButtonPressed(MouseButton.Left))
+        {
+            _leftDown = false;
+            _boxSelecting = false;
+            _selectionBox?.HideRect();
+        }
+
+        PanFromKeyboard(delta);
+        UpdateHover();
+        UpdateRouteHover();
+
+        if (steps > 0)
+        {
+            PruneSelection();
+            RefreshSelectionPanel();
+            if (_draft is { Phase: DraftPhase.Drafting })
+                RefreshDraftPreview();
+            if (_hovered is not null && !IsAnyModal)
+                RefreshHoverPanel();
+        }
+
+        HandleEvents();
+
+        if (_buildDef is not null)
+            UpdateBuildPreview();
+        else if (_dropMode)
+            UpdateDropPreview();
+        else if (_roadMode)
+            UpdateRoadPreview();
+        else if (_draft is not null)
+        {
+            UpdateDraftOverlay();
+            UpdateDraftTooltip();
+        }
+        else if (_guardMode)
+            UpdateGuardPreview();
+
+        UpdateNotice(delta);
+        UpdateViewFocus();
+        _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
+        RefreshTopBar();
+        RefreshToolbar();
+        RefreshAlert();
+        RefreshDebugText();
+        _hud.MoveTooltip(GetViewport().GetMousePosition());
+        MaybeTakeScreenshot();
+    }
+
+    /// <summary>Detects the route or road segment under the cursor so it can be brightened.</summary>
+    private void UpdateRouteHover()
+    {
+        if (_sim is null || _mapView is null || IsAnyModal || IsPointerOverHud())
+        {
+            _hoveredShipmentId = 0;
+            _hoveredRoadEdge = null;
+            return;
+        }
+
+        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
+        _hoveredShipmentId = PickShipmentAt(mouseWorld);
+        _hoveredRoadEdge = NearestRoadEdge(mouseWorld, HexMapView.HexRadius * 0.62f);
+    }
+
+    /// <summary>
+    /// A route/road is focused when it is selected, hovered, being edited, or
+    /// attached to the selected building. Everything else is drawn faded.
+    /// </summary>
+    private void UpdateViewFocus()
+    {
+        if (_sim is null) return;
+
+        var focusedShipments = new HashSet<int>();
+        if (_selectedShipmentId > 0) focusedShipments.Add(_selectedShipmentId);
+        if (_hoveredShipmentId > 0) focusedShipments.Add(_hoveredShipmentId);
+        if (_draft is { EditingShipmentId: > 0 }) focusedShipments.Add(_draft.EditingShipmentId);
+
+        if (_selectedBuildingId > 0)
+        {
+            foreach (Shipment shipment in _sim.Shipments)
+            {
+                bool related = shipment.DestinationBuildingId == _selectedBuildingId ||
+                               (!shipment.Source.IsExtractor &&
+                                shipment.Source.BuildingId == _selectedBuildingId);
+                if (related) focusedShipments.Add(shipment.Id);
+            }
+        }
+
+        var focusedRoads = new HashSet<HexEdge>();
+        foreach (int id in focusedShipments)
+        {
+            Shipment? shipment = _sim.GetShipment(id);
+            if (shipment is null) continue;
+            foreach (HexEdge edge in shipment.CommittedRoadEdges)
+                focusedRoads.Add(edge);
+        }
+        if (_hoveredRoadEdge is { } hoverEdge) focusedRoads.Add(hoverEdge);
+        if (_guardMode && _guardHoverEdge is { } guardEdge) focusedRoads.Add(guardEdge);
+
+        _shipmentView?.SetFocus(_hoveredShipmentId, focusedShipments);
+        _roadView?.SetFocus(focusedRoads);
+    }
+
+    // ------------------------------------------------------------- camera
+
+    private void FitCameraToMap()
+    {
+        if (_camera is null || _mapView is null || _sim is null) return;
+
+        Vector2 view = GetViewportRect().Size;
+        Rect2 bounds = _mapView.MapBounds;
+        if (view.X <= 1f || view.Y <= 1f || bounds.Size.X <= 0f || bounds.Size.Y <= 0f) return;
+
+        float padding = _sim.Balance.View.CameraFitPaddingPermille / 1000f;
+        float fit = Math.Min(view.X / bounds.Size.X, view.Y / bounds.Size.Y) * padding;
+        _fitZoom = fit;
+        _minZoom = Math.Min(DefaultMinZoom, Math.Max(0.05f, fit * 0.85f));
+
+        float zoom = Mathf.Clamp(fit, _minZoom, MaxZoom);
+        _camera.Zoom = new Vector2(zoom, zoom);
+        _camera.Position = bounds.GetCenter();
+        _mapView.SetZoom(zoom);
+        ClampCamera();
+    }
+
+    private void OnViewportResized()
+    {
+        ClampCamera();
+    }
+
+    private void ZoomAtMouse(float factor)
+    {
+        if (_camera is null) return;
+
+        float oldZoom = _camera.Zoom.X;
+        float newZoom = Mathf.Clamp(oldZoom * factor, _minZoom, MaxZoom);
+        if (Mathf.IsEqualApprox(oldZoom, newZoom)) return;
+
+        Vector2 screen = GetViewport().GetMousePosition();
+        Vector2 viewportCenter = GetViewportRect().Size * 0.5f;
+        Vector2 worldUnderMouse = _camera.Position + (screen - viewportCenter) / oldZoom;
+
+        _camera.Zoom = new Vector2(newZoom, newZoom);
+        _camera.Position = worldUnderMouse - (screen - viewportCenter) / newZoom;
+        _mapView?.SetZoom(newZoom);
+        ClampCamera();
+    }
+
+    private void ClampCamera()
+    {
+        if (_camera is null || _mapView is null) return;
+
+        Rect2 bounds = _mapView.MapBounds.Grow(HexMapView.HexRadius * 0.5f);
+        Vector2 viewportCenter = GetViewportRect().Size * 0.5f;
+        Vector2 halfView = viewportCenter / _camera.Zoom;
+        Vector2 mapCenter = bounds.GetCenter();
+
+        Vector2 min = bounds.Position + halfView;
+        Vector2 max = bounds.End - halfView;
+
+        Vector2 position = _camera.Position;
+        position.X = min.X > max.X ? mapCenter.X : Mathf.Clamp(position.X, min.X, max.X);
+        position.Y = min.Y > max.Y ? mapCenter.Y : Mathf.Clamp(position.Y, min.Y, max.Y);
+        _camera.Position = position;
+    }
+
+    private void PanFromKeyboard(double delta)
+    {
+        if (_camera is null) return;
+
+        Vector2 direction = Vector2.Zero;
+        if (Input.IsPhysicalKeyPressed(Key.A) || Input.IsPhysicalKeyPressed(Key.Left))
+            direction.X -= 1f;
+        if (Input.IsPhysicalKeyPressed(Key.D) || Input.IsPhysicalKeyPressed(Key.Right))
+            direction.X += 1f;
+        if (Input.IsPhysicalKeyPressed(Key.W) || Input.IsPhysicalKeyPressed(Key.Up))
+            direction.Y -= 1f;
+        if (Input.IsPhysicalKeyPressed(Key.S) || Input.IsPhysicalKeyPressed(Key.Down))
+            direction.Y += 1f;
+
+        if (direction == Vector2.Zero) return;
+
+        direction = direction.Normalized();
+        float speed = 950f / _camera.Zoom.X;
+        _camera.Position += direction * speed * (float)delta;
+        ClampCamera();
+    }
+
+    private Vector2 WorldToScreen(Vector2 world)
+    {
+        if (_camera is null) return world;
+
+        Vector2 viewportCenter = GetViewportRect().Size * 0.5f;
+        return viewportCenter + (world - _camera.Position) * _camera.Zoom;
+    }
+
+    // ------------------------------------------------------------- clock / HUD
+
+    private void TogglePause()
+    {
+        if (_clock is null || _hud is null) return;
+
+        _clock.TogglePause();
+        _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
+        ShowNotice(_clock.IsPaused ? "Paused — orders still work." : "Resumed.", ConfirmColor, 1.6);
+        RefreshDebugText();
+    }
+
+    private void SelectSpeed(int index)
+    {
+        if (_clock is null || _hud is null) return;
+        if (!_clock.SetSpeedIndex(index)) return;
+
+        _clock.SetPaused(false);
+        _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
+        RefreshDebugText();
+    }
+
+    private void StepSpeed(int direction)
+    {
+        if (_clock is null || _hud is null) return;
+        if (!_clock.StepSpeed(direction)) return;
+
+        _clock.SetPaused(false);
+        _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
+        ShowNotice($"Simulation speed {_clock.Speed}\u00d7", ConfirmColor, 1.2);
+        RefreshDebugText();
+    }
+
+    private void ToggleSupplyFields()
+    {
+        if (_supplyView is null) return;
+        _supplyView.ToggleFields();
+        ShowNotice(_supplyView.ShowFields ? "Supply fields shown." : "Supply fields hidden.", NoticeColor, 1.4);
+        RefreshHoverPanel();
+    }
+
+    private void RefreshTopBar()
+    {
+        if (_hud is null || _sim is null) return;
+        _hud.SetResources(
+            _sim.GetEconomy(Faction.Player).Timber,
+            _sim.GetTotalFood(Faction.Player));
+        _hud.SetWagonPool(
+            _sim.WagonsInUse(Faction.Player),
+            _sim.WagonPoolCapacity(Faction.Player),
+            _sim.CanBuyExtraWagon(Faction.Player));
+    }
+
+    private void RefreshAlert()
+    {
+        if (_hud is null || _sim is null) return;
+        _hud.SetAlert(_sim.LatestAlert);
+    }
+
+    private void RefreshDebugText()
+    {
+        if (_hud is null || _sim is null || _camera is null || _clock is null) return;
+        if (!_hud.DebugVisible) return;
+
+        Vector2 view = GetViewportRect().Size;
+        _hud.SetDebugText(
+            $"tick {_sim.TickCount}  ·  {_sim.TickCount / (double)_sim.Balance.TicksPerSecond:0.0}s\n" +
+            $"seed {_sim.Balance.Seed}\n" +
+            $"zoom {_camera.Zoom.X:0.00}\u00d7  ·  fit {_fitZoom:0.00}\u00d7\n" +
+            $"speed {_clock.Speed}\u00d7  ·  {(_clock.IsPaused ? "paused" : "running")}  ·  {_clock.PendingTicks:0.00} ticks queued\n" +
+            $"wagons {_sim.WagonsInUse(Faction.Player)}/{_sim.WagonPoolCapacity(Faction.Player)}  ·  " +
+            $"shipments {_sim.Shipments.Count(s => s.Owner == Faction.Player)}  ·  " +
+            $"roads {_sim.Roads.Segments.Count}\n" +
+            $"viewport {view.X:0}\u00d7{view.Y:0}");
+    }
+
+    private void OnBuyWagon()
+    {
+        if (_sim is null) return;
+        if (_sim.TryBuyExtraWagon(Faction.Player))
+        {
+            ShowNotice(
+                $"Extra wagon bought · pool {_sim.WagonPoolCapacity(Faction.Player)}",
+                ConfirmColor,
+                2.0);
+            RefreshTopBar();
+            RefreshToolbar();
+            RefreshDebugText();
+        }
+        else
+        {
+            int cost = _sim.Balance.Routes.ExtraWagonTimberCost;
+            ShowNotice(
+                $"Not enough timber for an extra wagon (need {cost}, have {_sim.GetEconomy(Faction.Player).Timber}).",
+                NoticeColor);
+        }
+    }
+
+    private void JumpToLatestAlert()
+    {
+        if (_sim is null || _camera is null || _mapView is null) return;
+        Alert? alert = _sim.LatestAlert;
+        if (alert is null)
+        {
+            ShowNotice("No alerts.", NoticeColor, 1.5);
+            return;
+        }
+
+        _camera.Position = _mapView.HexToWorld(alert.Position);
+        ClampCamera();
+        ShowNotice("Jumped to latest alert.", ConfirmColor, 1.4);
+    }
+
+    // ------------------------------------------------------------- hover / tooltip
+
+    private bool IsAnyModal => _buildDef is not null || _dropMode || _roadMode || _draft is not null || _guardMode;
+
+    private bool IsPlacementMode => _buildDef is not null || _dropMode;
+
+    private void UpdateHover()
+    {
+        if (_sim is null || _mapView is null) return;
+
+        Vector2 world = _mapView.GetGlobalMousePosition();
+        Hex coord = _mapView.WorldToHex(world);
+        Hex? hovered = _sim.Map.Contains(coord) ? coord : null;
+
+        if (hovered == _hovered) return;
+        _hovered = hovered;
+        _mapView.SetHover(hovered);
+        RefreshHoverPanel();
+
+        if (OS.GetEnvironment("BP_DEBUG_INPUT") == "1")
+        {
+            TerrainDef? terrain = hovered is { } h ? _sim.Map.TerrainAt(h) : null;
+            GD.Print($"Input: screen={GetViewport().GetMousePosition()} world={world} " +
+                     $"hex={coord} hovered={hovered} terrain={terrain?.Code}");
+        }
+    }
+
+    private void RefreshHoverPanel()
+    {
+        if (_sim is null || _hud is null) return;
+        if (IsAnyModal) return;
+
+        if (IsPointerOverHud())
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        if (_hovered is not { } coord)
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        TerrainDef? terrain = _sim.Map.TerrainAt(coord);
+        if (terrain is null)
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        var details = new StringBuilder();
+        details.Append($"Move {FormatCost(terrain.MoveCost)}\u00d7  ·  supply {FormatCost(terrain.SupplyCost)}\u00d7");
+        var (col, row) = coord.ToOddROffset();
+        details.Append($"  ·  hex {col},{row}");
+        if (!terrain.Passable)
+            details.Append("\nImpassable to squads and convoys (bridges can span it).");
+
+        MapSite? site = _sim.Map.SiteAt(coord);
+        Building? building = _sim.BuildingAt(coord);
+        Extractor? extractor = _sim.ExtractorAt(coord);
+
+        if (building is not null)
+        {
+            details.Append($"\n{OwnerLabel(building.Owner)} {building.Def.Name}");
+            if (building.IsComplete)
+            {
+                details.Append($"  ·  food {building.FoodStock}/{building.Def.FoodStock}");
+                if (building.Def.Key == "town")
+                    details.Append("  ·  linked");
+                else if (building.Def.Key == "drop_point")
+                    details.Append("  ·  one-off drop");
+                else if (building.IsLinked)
+                    details.Append("  ·  linked");
+                else if (building.HasIncomingRoute)
+                    details.Append("  ·  incoming shipment blocked or paused");
+                else
+                    details.Append("  ·  needs route");
+            }
+            else
+            {
+                double seconds = building.ConstructionRemainingTicks /
+                                 (double)_sim.Balance.TicksPerSecond;
+                details.Append($"\nUnder construction  ·  {seconds:0.0}s left");
+            }
+
+            if (building.Def.Key == "drop_point")
+                details.Append($"\nLocal timber {building.TimberStock}");
+
+            if (building.IsUpgrading && building.UpgradeToDef is not null)
+            {
+                double seconds = building.UpgradeRemainingTicks /
+                                 (double)_sim.Balance.TicksPerSecond;
+                details.Append($"\nUpgrading to {building.UpgradeToDef.Name}  ·  {seconds:0.0}s left");
+                if (building.UpgradeRequiresSquad && !HasFriendlySquadNear(building, building.Owner))
+                    details.Append("  ·  needs a squad nearby");
+            }
+            else if (building.Owner == Faction.Player)
+            {
+                UpgradePreview? upgrade = _sim.PreviewUpgrade(building.Id, Faction.Player);
+                if (upgrade is not null)
+                {
+                    string prompt = $"U: upgrade to {upgrade.Target.Name}  ·  " +
+                                    $"{upgrade.TimberCost} timber  ·  {FormatTicks(upgrade.Ticks)}";
+                    if (!upgrade.Legal)
+                        prompt += $"  ·  {UpgradeRejectionText(upgrade.Rejection, upgrade.Target)}";
+                    details.Append($"\n{prompt}");
+                }
+                else if (building.Def.Key == "drop_point" && building.IsComplete)
+                {
+                    details.Append("\nCamp: move a friendly squad within 1 hex");
+                }
+            }
+        }
+
+        if (extractor is not null)
+        {
+            details.Append($"\n{OwnerLabel(extractor.Owner)} {extractor.Def.Name}");
+            details.Append($"  ·  {ResourceLabel(extractor.Def.Resource)} ");
+            details.Append($"{extractor.Buffer}/{extractor.Def.BufferCapacity}");
+            details.Append($"  ·  {extractor.Def.ProductionPerMinute}/min");
+            bool hasRoute = _sim.Shipments.Any(s => s.Source.IsExtractor && s.Source.ExtractorId == extractor.Id);
+            if (!hasRoute)
+                details.Append("  ·  needs route");
+        }
+
+        if (site is not null && building is null && extractor is null)
+            details.Append($"\n{OwnerLabel(site.Owner)} {KindLabel(site.Kind)} — {site.Name}");
+
+        // Road segments touching this hex.
+        foreach (RoadSegment segment in _sim.Roads.Segments.Values
+                     .Where(s => s.Edge.A == coord || s.Edge.B == coord)
+                     .OrderBy(s => s.Edge.A).ThenBy(s => s.Edge.B))
+        {
+            string owner = OwnerLabel(segment.Owner);
+            if (segment.State == RoadSegmentState.UnderConstruction)
+            {
+                string what = segment.IsRepair ? "Road repair" : "Road under construction";
+                string when = segment.IsCurrentWork ? "in progress" : "queued";
+                details.Append($"\n{what} {(int)(segment.BuildProgress * 100)}%  ·  {when} ({owner})");
+            }
+            else if (segment.State == RoadSegmentState.Destroyed)
+            {
+                details.Append($"\nDestroyed road ({owner}) — drag the Road tool here to repair (40%)");
+            }
+            else if (segment.IsSabotaged)
+            {
+                details.Append($"\nRoad {segment.SabotageProgress}/{segment.SabotageTicks} toward destruction" +
+                               (_sim.IsEdgeGuarded(segment.Edge) ? "  ·  guarded" : string.Empty));
+            }
+        }
+
+        AppendSupplyCoverage(details, coord);
+
+        foreach (ShipmentWagon wagon in _sim.WagonsAt(coord))
+            details.Append($"\n{ShipmentWagonSummary(wagon)}");
+
+        foreach (DropWagon dropWagon in _sim.DropWagonsAt(coord))
+            details.Append($"\n{DropWagonSummary(dropWagon)}");
+
+        DropWagon? pendingDrop = _sim.DropWagons.FirstOrDefault(d =>
+            d.Target == coord && d.Phase != DropWagonPhase.Returning);
+        if (pendingDrop is not null && pendingDrop.Phase == DropWagonPhase.Outbound)
+        {
+            details.Append($"\nDrop inbound  ·  {pendingDrop.FoodCargo} food  ·  " +
+                           $"{pendingDrop.TimberCargo} timber  ·  " +
+                           $"ETA {FormatTicks(EstimateDropEtaTicks(pendingDrop))}");
+        }
+
+        LootCrate? crate = _sim.LootAt(coord);
+        if (crate is not null)
+            details.Append($"\nLoot crate  ·  food {crate.Food}  ·  timber {crate.Timber}");
+
+        List<Squad> squadsHere = _sim.Squads
+            .Where(s => s.IsAlive &&
+                        (s.Position == coord || (s.IsMoving && s.Path[0] == coord)))
+            .ToList();
+        foreach (Squad squad in squadsHere)
+            details.Append($"\n{SquadSummary(squad)}");
+
+        _hud.SetTooltip(terrain.Name, details.ToString(), HexMapView.TerrainColor(terrain));
+    }
+
+    /// <summary>
+    /// Explains whether a hex is inside effective or only full supply coverage,
+    /// so the player can tell if troops placed there need a building/drop.
+    /// </summary>
+    private void AppendSupplyCoverage(StringBuilder details, Hex coord)
+    {
+        if (_sim is null) return;
+
+        if (_sim.Supply.OverlayFor(Faction.Player).TryGetValue(coord, out SupplyCellState state))
+        {
+            switch (state)
+            {
+                case SupplyCellState.Linked:
+                    details.Append("\nSupply coverage: effective now · linked");
+                    break;
+                case SupplyCellState.Unlinked:
+                    details.Append("\nSupply coverage: effective now · running on local stock (unlinked)");
+                    break;
+                case SupplyCellState.Lost:
+                    Building? source = FindCoverageBuilding(coord);
+                    if (source is not null)
+                        details.Append(
+                            $"\nSupply coverage: within {source.Def.Name} full reach, lost while stock is low " +
+                            $"({source.FoodStock}/{source.Def.FoodStock})");
+                    else
+                        details.Append("\nSupply coverage: within full reach, lost while stock is low");
+                    break;
+            }
+            return;
+        }
+
+        details.Append("\nSupply coverage: outside — carried rations only");
+    }
+
+    private Building? FindCoverageBuilding(Hex coord)
+    {
+        if (_sim is null) return null;
+
+        Building? best = null;
+        int bestDistance = int.MaxValue;
+        foreach (Building building in _sim.Buildings)
+        {
+            if (building.Owner != Faction.Player || !building.IsComplete) continue;
+            if (!building.FullFieldHexes.Contains(coord)) continue;
+            int distance = building.Position.DistanceTo(coord);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = building;
+            }
+        }
+        return best;
+    }
+
+    private string SquadSummary(Squad squad)
+    {
+        int tps = _sim?.Balance.TicksPerSecond ?? 10;
+        string state;
+        if (squad.IsSupported)
+            state = "supplied";
+        else if (squad.IsStarving)
+            state = $"starving, {squad.HealthPermille / 10}% hp";
+        else if (squad.IsHungry)
+        {
+            int remainingTicks = Math.Max(0, squad.HungryTicks - squad.TicksWithoutFood);
+            int seconds = (remainingTicks + tps - 1) / tps;
+            state = $"hungry {seconds}s";
+        }
+        else
+        {
+            state = "carrying";
+        }
+
+        if (squad.IsGuarding) state += ", guarding";
+
+        string health = squad.HealthPermille < squad.MaxHealthPermille &&
+                        !squad.IsStarving
+            ? $", {squad.HealthPermille / 10}% hp"
+            : string.Empty;
+
+        return $"{squad.Name} ({SquadOwnerLabel(squad.Owner)}, {state}, " +
+               $"food {squad.CarriedFood}/{squad.MaxCarriedFood}" +
+               $" ({squad.CarriedFood * 10}s){health})";
+    }
+
+    private string ShipmentWagonSummary(ShipmentWagon wagon)
+    {
+        Shipment? shipment = _sim?.GetShipment(wagon.ShipmentId);
+        string state = wagon.State switch
+        {
+            ShipmentWagonState.AtSource => "waiting at source",
+            ShipmentWagonState.Loading => "loading",
+            ShipmentWagonState.Outbound => "outbound",
+            ShipmentWagonState.Unloading => "unloading",
+            ShipmentWagonState.Returning => "returning",
+            _ => "moving",
+        };
+        string name = shipment?.Name ?? "shipment";
+        return $"{OwnerLabel(wagon.Owner)} wagon  ·  {name}  ·  " +
+               $"{ResourceLabel(wagon.CargoType)} {wagon.Cargo}/{wagon.Capacity}  ·  {state}";
+    }
+
+    private string DropWagonSummary(DropWagon wagon)
+    {
+        int tps = _sim?.Balance.TicksPerSecond ?? 10;
+        string state = wagon.Phase switch
+        {
+            DropWagonPhase.Outbound =>
+                $"outbound, ETA {FormatTicks(EstimateDropEtaTicks(wagon))}",
+            DropWagonPhase.Waiting =>
+                $"waiting {(wagon.WaitTicksRemaining + tps - 1) / tps}s",
+            DropWagonPhase.Returning => "returning",
+            _ => "moving",
+        };
+
+        return $"{OwnerLabel(wagon.Owner)} drop wagon  ·  {state}  ·  " +
+               $"food {wagon.FoodCargo}  ·  timber {wagon.TimberCargo}";
+    }
+
+    private int EstimateDropEtaTicks(DropWagon wagon)
+    {
+        if (_sim is null || !wagon.IsMoving) return 0;
+        return _sim.EstimateWagonTravelTicks(wagon.Position, wagon.Path);
+    }
+
+    private bool HasFriendlySquadNear(Building building, Faction owner)
+    {
+        if (_sim is null) return false;
+        int radius = _sim.Balance.Logistics.CampBuildRadius;
+        return _sim.Squads.Any(s =>
+            s.IsAlive && s.Owner == owner &&
+            s.Position.DistanceTo(building.Position) <= radius);
+    }
+
+    private static string ResourceLabel(ResourceType resource) =>
+        resource == ResourceType.Food ? "food" : "timber";
+
+    private string FormatCost(int cost)
+    {
+        if (_sim is null) return cost.ToString(CultureInfo.InvariantCulture);
+        float value = cost / (float)_sim.Balance.CostScale;
+        return value.ToString("0.0", CultureInfo.InvariantCulture);
+    }
+
+    private static string OwnerLabel(Faction owner) => owner switch
+    {
+        Faction.Player => "Your",
+        Faction.Enemy => "Enemy",
+        _ => "Neutral",
+    };
+
+    private static string SquadOwnerLabel(Faction owner) => owner switch
+    {
+        Faction.Player => "yours",
+        Faction.Enemy => "enemy",
+        _ => "neutral",
+    };
+
+    private static string KindLabel(MapSiteKind kind) => kind switch
+    {
+        MapSiteKind.Town => "town",
+        MapSiteKind.Farm => "farm",
+        MapSiteKind.LumberCamp => "lumber camp",
+        _ => "site",
+    };
+
+    // ------------------------------------------------------------- input
+
+    public override void _UnhandledInput(InputEvent @event)
+    {
+        if (_camera is null || _sim is null || _hud is null || _clock is null) return;
+
+        if (@event is InputEventKey key && key.Pressed && !key.Echo)
+        {
+            switch (key.Keycode)
+            {
+                case Key.Escape:
+                    if (IsAnyModal)
+                        CancelActiveModal();
+                    else if (_hud.HelpVisible)
+                        _hud.SetHelpVisible(false);
+                    else
+                        SetSelection(new HashSet<int>());
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Space:
+                    TogglePause();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.H:
+                    _hud.ToggleHelp();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.F3:
+                    _hud.ToggleDebug();
+                    RefreshDebugText();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Tab:
+                    ToggleSupplyFields();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Minus:
+                case Key.KpSubtract:
+                    StepSpeed(-1);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Equal:
+                case Key.Plus:
+                case Key.KpAdd:
+                    StepSpeed(1);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.B:
+                    ToggleBuildMode();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Key1:
+                    OnToolbarSelected(0);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Key2:
+                    OnToolbarSelected(1);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Key3:
+                    OnToolbarSelected(2);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Key4:
+                    OnToolbarSelected(3);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Key5:
+                    OnToolbarSelected(4);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.U:
+                    TryUpgradeHoveredBuilding();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Home:
+                    FitCameraToMap();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.G:
+                    JumpToLatestAlert();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Enter:
+                case Key.KpEnter:
+                    if (_draft is not null)
+                    {
+                        OnDraftAction("confirm");
+                        GetViewport().SetInputAsHandled();
+                        return;
+                    }
+                    break;
+            }
+        }
+
+        if (@event is InputEventMouseButton mouseButton)
+        {
+            if (mouseButton.ButtonIndex == MouseButton.Middle)
+            {
+                _middlePanning = mouseButton.Pressed;
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+
+            if (mouseButton.ButtonIndex == MouseButton.Left)
+            {
+                if (mouseButton.Pressed)
+                    HandleLeftPress(mouseButton.ShiftPressed);
+                else
+                    HandleLeftRelease();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+
+            if (mouseButton.ButtonIndex == MouseButton.Right && mouseButton.Pressed)
+            {
+                HandleRightPress();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+
+            if (!mouseButton.Pressed) return;
+
+            if (mouseButton.ButtonIndex == MouseButton.WheelUp)
+            {
+                ZoomAtMouse(1.12f);
+                GetViewport().SetInputAsHandled();
+            }
+            else if (mouseButton.ButtonIndex == MouseButton.WheelDown)
+            {
+                ZoomAtMouse(1f / 1.12f);
+                GetViewport().SetInputAsHandled();
+            }
+        }
+        else if (@event is InputEventMouseMotion mouseMotion)
+        {
+            if (_middlePanning)
+            {
+                _camera.Position -= mouseMotion.Relative / _camera.Zoom;
+                ClampCamera();
+                GetViewport().SetInputAsHandled();
+            }
+            else if (_roadMode && _roadDragging)
+            {
+                UpdateRoadDrag();
+                GetViewport().SetInputAsHandled();
+            }
+            else if (_draft is { DraggingWaypoint: true })
+            {
+                UpdateWaypointDrag();
+                GetViewport().SetInputAsHandled();
+            }
+            else if (_leftDown)
+            {
+                UpdateLeftDrag();
+                GetViewport().SetInputAsHandled();
+            }
+        }
+    }
+
+    private void HandleLeftPress(bool shift)
+    {
+        if (IsPointerOverHud()) return;
+
+        if (_dropMode)
+        {
+            PlaceDropRequestAtMouse(shift);
+            return;
+        }
+        if (_buildDef is not null)
+        {
+            PlaceBuildingAtMouse(shift);
+            return;
+        }
+        if (_roadMode)
+        {
+            BeginRoadDrag(shift);
+            return;
+        }
+        if (_draft is not null)
+        {
+            if (_draft.Phase == DraftPhase.PickSource)
+                TryPickDraftSource();
+            else if (_draft.Phase == DraftPhase.PickDestination)
+                TryPickDraftDestination();
+            else
+                BeginDraftWaypointDrag();
+            return;
+        }
+        if (_guardMode)
+        {
+            TryPickGuardEdge();
+            return;
+        }
+
+        BeginLeftDrag(shift);
+    }
+
+    private void HandleLeftRelease()
+    {
+        if (_roadMode && _roadDragging)
+        {
+            EndRoadDrag();
+            return;
+        }
+        if (_draft is { DraggingWaypoint: true })
+        {
+            EndWaypointDrag();
+            return;
+        }
+        if (_leftDown)
+            EndLeftDrag();
+    }
+
+    private void HandleRightPress()
+    {
+        if (_sim is null) return;
+
+        if (_roadMode)
+        {
+            CancelActiveModal();
+            ShowNotice("Road tool closed.", ConfirmColor, 1.2);
+            return;
+        }
+
+        if (_draft is not null)
+        {
+            if (_draft.Phase == DraftPhase.Drafting && _draft.Waypoints.Count > 0)
+            {
+                _draft.Waypoints.RemoveAt(_draft.Waypoints.Count - 1);
+                _draft.ActiveWaypointHex = null;
+                RefreshDraftPreview();
+                ShowNotice("Waypoint removed.", ConfirmColor, 1.2);
+            }
+            else
+            {
+                CancelActiveModal();
+            }
+            return;
+        }
+
+        if (_guardMode)
+        {
+            CancelActiveModal();
+            return;
+        }
+
+        if (IsPlacementMode)
+        {
+            CancelActiveModal();
+            ShowNotice("Placement cancelled.", ConfirmColor, 1.2);
+            return;
+        }
+
+        IssueMoveOrder();
+    }
+
+    private bool IsPointerOverHud() =>
+        _hud?.IsPointerOverHud(GetViewport().GetMousePosition()) == true;
+
+    // ------------------------------------------------------------- selection
+
+    private void BeginLeftDrag(bool additive)
+    {
+        if (IsPointerOverHud()) return;
+
+        _leftDown = true;
+        _boxSelecting = false;
+        _dragAdditive = additive;
+        _dragStartScreen = GetViewport().GetMousePosition();
+        _dragCurrentScreen = _dragStartScreen;
+        _selectionBox?.HideRect();
+    }
+
+    private void UpdateLeftDrag()
+    {
+        _dragCurrentScreen = GetViewport().GetMousePosition();
+
+        if (!_boxSelecting &&
+            _dragStartScreen.DistanceTo(_dragCurrentScreen) > DragThreshold)
+            _boxSelecting = true;
+
+        if (_boxSelecting)
+            _selectionBox?.ShowRect(RectFromPoints(_dragStartScreen, _dragCurrentScreen));
+    }
+
+    private void EndLeftDrag()
+    {
+        if (!_leftDown) return;
+        _leftDown = false;
+
+        if (!_boxSelecting &&
+            _dragStartScreen.DistanceTo(GetViewport().GetMousePosition()) > DragThreshold)
+        {
+            _dragCurrentScreen = GetViewport().GetMousePosition();
+            _boxSelecting = true;
+        }
+
+        if (_boxSelecting)
+        {
+            _boxSelecting = false;
+            _selectionBox?.HideRect();
+            CompleteBoxSelection(RectFromPoints(_dragStartScreen, _dragCurrentScreen));
+        }
+        else
+        {
+            HandleClickSelection(_dragAdditive);
+        }
+    }
+
+    private void CompleteBoxSelection(Rect2 screenRect)
+    {
+        if (_sim is null || _squadView is null) return;
+
+        var picked = _dragAdditive
+            ? new HashSet<int>(_selectedIds)
+            : new HashSet<int>();
+
+        foreach (Squad squad in _sim.Squads)
+        {
+            if (squad.Owner != Faction.Player || !squad.IsAlive) continue;
+            Vector2 screen = WorldToScreen(_squadView.VisualWorldPosition(squad));
+            if (screenRect.HasPoint(screen)) picked.Add(squad.Id);
+        }
+
+        SetSelection(picked);
+    }
+
+    private void HandleClickSelection(bool additive)
+    {
+        if (_sim is null || _mapView is null || _squadView is null) return;
+
+        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
+
+        // Pick between a building and a squad by distance relative to each
+        // token's own hit size, so a squad standing on a building hex stays
+        // clickable without making the building unclickable.
+        Building? pickedBuilding = null;
+        float bestBuilding = float.MaxValue;
+        foreach (Building building in _sim.Buildings)
+        {
+            Vector2 center = _mapView.HexToWorld(building.Position);
+            float radius = BuildingView.HalfFor(building) * 1.05f;
+            float score = center.DistanceTo(mouseWorld) / radius;
+            if (score <= 1f && score < bestBuilding)
+            {
+                bestBuilding = score;
+                pickedBuilding = building;
+            }
+        }
+
+        Squad? pickedSquad = null;
+        float bestSquad = float.MaxValue;
+        const float squadPickRadius = 21f;
+        foreach (Squad squad in _sim.Squads)
+        {
+            if (squad.Owner != Faction.Player || !squad.IsAlive) continue;
+            float score = _squadView.VisualWorldPosition(squad).DistanceTo(mouseWorld) / squadPickRadius;
+            if (score <= 1f && score < bestSquad)
+            {
+                bestSquad = score;
+                pickedSquad = squad;
+            }
+        }
+
+        if (OS.GetEnvironment("BP_DEBUG_INPUT") == "1")
+        {
+            GD.Print($"Input: click screen={GetViewport().GetMousePosition()} " +
+                     $"world={mouseWorld} squad={pickedSquad?.Name ?? "none"} " +
+                     $"building={pickedBuilding?.Def.Name ?? "none"}");
+        }
+
+        bool squadWins = pickedSquad is not null &&
+                         (pickedBuilding is null || bestSquad <= bestBuilding);
+        if (!squadWins)
+        {
+            if (pickedBuilding is not null)
+            {
+                SelectBuilding(pickedBuilding.Id);
+                return;
+            }
+
+            int pickedShipment = PickShipmentAt(mouseWorld);
+            if (pickedShipment > 0)
+            {
+                SelectShipment(pickedShipment);
+                return;
+            }
+
+            if (!additive)
+                SetSelection(new HashSet<int>());
+            return;
+        }
+
+        var next = additive
+            ? new HashSet<int>(_selectedIds)
+            : new HashSet<int>();
+
+        if (additive && next.Contains(pickedSquad!.Id))
+            next.Remove(pickedSquad.Id);
+        else
+            next.Add(pickedSquad!.Id);
+
+        SetSelection(next);
+    }
+
+    private int PickShipmentAt(Vector2 mouseWorld)
+    {
+        if (_sim is null || _mapView is null) return 0;
+
+        int bestId = 0;
+        float bestDistance = 11f;
+        foreach (Shipment shipment in _sim.Shipments.OrderBy(s => s.Id))
+        {
+            if (shipment.Path.Count == 0) continue;
+            Vector2 previous = _mapView.HexToWorld(shipment.SourcePosition);
+            foreach (Hex hex in shipment.Path)
+            {
+                Vector2 current = _mapView.HexToWorld(hex);
+                float distance = DistanceToSegment(mouseWorld, previous, current);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    bestId = shipment.Id;
+                }
+                previous = current;
+            }
+        }
+        return bestId;
+    }
+
+    private static float DistanceToSegment(Vector2 point, Vector2 a, Vector2 b)
+    {
+        Vector2 ab = b - a;
+        float lengthSq = ab.LengthSquared();
+        if (lengthSq <= 0.0001f) return point.DistanceTo(a);
+        float t = Mathf.Clamp((point - a).Dot(ab) / lengthSq, 0f, 1f);
+        return point.DistanceTo(a + ab * t);
+    }
+
+    private void SelectBuilding(int buildingId)
+    {
+        _selectedBuildingId = buildingId;
+        _selectedShipmentId = 0;
+        _shipmentView?.SetSelectedShipment(0);
+        _selectedIds.Clear();
+        _squadView?.SetSelected(_selectedIds);
+        RefreshSelectionPanel();
+    }
+
+    private void SelectShipment(int shipmentId)
+    {
+        _selectedShipmentId = shipmentId;
+        _selectedBuildingId = 0;
+        _selectedIds.Clear();
+        _squadView?.SetSelected(_selectedIds);
+        _shipmentView?.SetSelectedShipment(shipmentId);
+        RefreshSelectionPanel();
+    }
+
+    private void IssueMoveOrder()
+    {
+        if (_sim is null || _mapView is null) return;
+        if (IsPointerOverHud()) return;
+
+        Hex target = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        if (!_sim.Map.Contains(target)) return;
+
+        if (_selectedIds.Count == 0)
+        {
+            ShowNotice("Select a squad first.", NoticeColor, 1.8);
+            return;
+        }
+
+        bool issued = _sim.IssueGroupMove(_selectedIds, target);
+        if (!issued)
+        {
+            ShowNotice("No route to that hex.", NoticeColor);
+            return;
+        }
+
+        _squadView?.QueueRedraw();
+        string noun = _selectedIds.Count == 1 ? "squad" : "squads";
+        ShowNotice($"Move order sent · {_selectedIds.Count} {noun}", ConfirmColor, 1.4);
+        RefreshSelectionPanel();
+    }
+
+    private void SetSelection(HashSet<int> ids)
+    {
+        _selectedIds.Clear();
+        foreach (int id in ids) _selectedIds.Add(id);
+        _selectedBuildingId = 0;
+        _selectedShipmentId = 0;
+        _shipmentView?.SetSelectedShipment(0);
+
+        _squadView?.SetSelected(_selectedIds);
+        RefreshSelectionPanel();
+    }
+
+    private void RefreshSelectionPanel()
+    {
+        if (_hud is null || _sim is null) return;
+
+        if (_draft is not null)
+        {
+            _hud.SetSelection(string.Empty, string.Empty);
+            _hud.HideShipmentCard();
+            return;
+        }
+
+        if (_selectedShipmentId > 0)
+        {
+            Shipment? shipment = _sim.GetShipment(_selectedShipmentId);
+            if (shipment is not null)
+            {
+                _hud.SetSelection(string.Empty, string.Empty);
+                _hud.SetShipmentCard(BuildShipmentCard(shipment));
+                return;
+            }
+            _selectedShipmentId = 0;
+            _shipmentView?.SetSelectedShipment(0);
+        }
+        _hud.HideShipmentCard();
+
+        if (_selectedBuildingId > 0)
+        {
+            Building? building = _sim.GetBuilding(_selectedBuildingId);
+            if (building is not null)
+            {
+                _hud.SetBuildingCard(BuildBuildingCard(building));
+                return;
+            }
+            _selectedBuildingId = 0;
+        }
+
+        List<Squad> selected = _selectedIds
+            .OrderBy(id => id)
+            .Select(id => _sim.GetSquad(id))
+            .Where(squad => squad is not null && squad.IsAlive)
+            .Select(squad => squad!)
+            .ToList();
+
+        if (selected.Count == 0)
+        {
+            _hud.SetSelection(string.Empty, string.Empty);
+            return;
+        }
+
+        if (selected.Count == 1)
+        {
+            Squad squad = selected[0];
+            _hud.SetSelection(
+                squad.Name.ToUpperInvariant(),
+                SquadCardLine(squad, includeName: false),
+                "Guard road",
+                "Patrols the road stretch and blocks enemy sabotage next to the guard.");
+            return;
+        }
+
+        IEnumerable<string> lines = selected.Select(squad => SquadCardLine(squad, includeName: true));
+        _hud.SetSelection(
+            $"{selected.Count} SQUADS",
+            string.Join("\n", lines),
+            "Guard road",
+            "Selected squads patrol the chosen road stretch together.");
+    }
+
+    private ShipmentCardModel BuildShipmentCard(Shipment shipment)
+    {
+        bool editable = shipment.Owner == Faction.Player;
+        string title = editable ? "YOUR SHIPMENT" : "ENEMY SHIPMENT";
+        string wagonWord = shipment.WagonCount == 1 ? "wagon" : "wagons";
+        string route = $"{shipment.SourceLabel} \u2192 {shipment.DestinationLabel}  ·  " +
+                       $"{ResourceLabel(shipment.CargoType)}  ·  {shipment.WagonCount} {wagonWord}";
+        if (shipment.RespawningWagons > 0)
+            route += $"  ·  {shipment.RespawningWagons} replacing";
+
+        (string status, Color color) = shipment.Warning switch
+        {
+            ShipmentWarning.None => ("Running", TokenArt.Good),
+            ShipmentWarning.Paused => ("Paused \u2014 wagons hold; destination is not linked", NoticeColor),
+            ShipmentWarning.BlockedCut => ("BLOCKED \u2014 road cut, waiting for repair", TokenArt.Danger),
+            ShipmentWarning.BlockedNoPath => ("BLOCKED \u2014 no detour available", TokenArt.Danger),
+            ShipmentWarning.SourceEmpty => ("STARVED \u2014 source has nothing to load", TokenArt.Warning),
+            ShipmentWarning.DestinationFull => ("Destination is full \u2014 wagons wait at the source", TokenArt.Warning),
+            _ => ("Running", TokenArt.Good),
+        };
+        if (shipment.Warning == ShipmentWarning.None && shipment.RespawningWagons > 0 && shipment.WagonsAlive == 0)
+            status = "All wagons lost \u2014 replacements on the way";
+
+        int maxWagons = _sim!.Balance.Routes.MaxWagonsPerRoute;
+        int minWagons = Math.Max(1, _sim.Balance.Routes.MinWagonsPerRoute);
+        bool canDecrease = editable && shipment.WagonCount > minWagons;
+        bool canIncrease = editable && shipment.WagonCount < maxWagons && _sim.FreeWagons(shipment.Owner) > 0;
+
+        return new ShipmentCardModel(
+            title,
+            shipment.Name,
+            route,
+            status,
+            color,
+            editable,
+            shipment.WagonCount,
+            canDecrease,
+            canIncrease,
+            $"Priority: {shipment.Priority}",
+            shipment.CutPolicy == CutPolicy.Detour ? "If road cut: Detour" : "If road cut: Wait",
+            shipment.IsPaused ? "Resume" : "Pause");
+    }
+
+    private void OnShipmentAction(string action)
+    {
+        if (_sim is null || _hud is null || _selectedShipmentId == 0 || _draft is not null) return;
+
+        Shipment? shipment = _sim.GetShipment(_selectedShipmentId);
+        if (shipment is null || shipment.Owner != Faction.Player) return;
+
+        switch (action)
+        {
+            case "wagons-":
+                if (shipment.WagonCount > 1)
+                {
+                    if (!_sim.TryUpdateShipment(Faction.Player, shipment.Id, shipment.WagonCount - 1,
+                            shipment.Priority, shipment.CutPolicy, shipment.Waypoints, out ShipmentRejection r))
+                        ShowNotice(ShipmentRejectionText(r), NoticeColor);
+                }
+                break;
+
+            case "wagons+":
+                if (!_sim.TryUpdateShipment(Faction.Player, shipment.Id, shipment.WagonCount + 1,
+                        shipment.Priority, shipment.CutPolicy, shipment.Waypoints, out ShipmentRejection r2))
+                    ShowNotice(ShipmentRejectionText(r2), NoticeColor);
+                break;
+
+            case "priority":
+            {
+                ShipmentPriority next = shipment.Priority switch
+                {
+                    ShipmentPriority.Low => ShipmentPriority.Normal,
+                    ShipmentPriority.Normal => ShipmentPriority.High,
+                    _ => ShipmentPriority.Low,
+                };
+                if (!_sim.TryUpdateShipment(Faction.Player, shipment.Id, shipment.WagonCount,
+                        next, shipment.CutPolicy, shipment.Waypoints, out ShipmentRejection r3))
+                    ShowNotice(ShipmentRejectionText(r3), NoticeColor);
+                break;
+            }
+
+            case "policy":
+            {
+                CutPolicy next = shipment.CutPolicy == CutPolicy.Detour ? CutPolicy.Wait : CutPolicy.Detour;
+                if (!_sim.TryUpdateShipment(Faction.Player, shipment.Id, shipment.WagonCount,
+                        shipment.Priority, next, shipment.Waypoints, out ShipmentRejection r4))
+                    ShowNotice(ShipmentRejectionText(r4), NoticeColor);
+                break;
+            }
+
+            case "pause":
+                _sim.SetShipmentPaused(Faction.Player, shipment.Id, !shipment.IsPaused, out _);
+                break;
+
+            case "edit":
+                BeginEditShipment(shipment);
+                return;
+
+            case "delete":
+                if (_sim.TryDeleteShipment(Faction.Player, shipment.Id, out _))
+                {
+                    _selectedShipmentId = 0;
+                    _shipmentView?.SetSelectedShipment(0);
+                    ShowNotice("Shipment deleted — wagons returned to the pool.", ConfirmColor, 2.0);
+                }
+                break;
+        }
+
+        RefreshTopBar();
+        RefreshToolbar();
+        RefreshAlert();
+        RefreshSelectionPanel();
+    }
+
+    private BuildingCardModel BuildBuildingCard(Building building)
+    {
+        Balance bal = _sim!.Balance;
+        string owner = building.Owner switch
+        {
+            Faction.Player => "YOUR",
+            Faction.Enemy => "ENEMY",
+            _ => "NEUTRAL",
+        };
+        string title = $"{owner} {building.Def.Name.ToUpperInvariant()}";
+        bool complete = building.IsComplete;
+        string link;
+        if (complete)
+        {
+            if (building.Def.Key == "town") link = "linked";
+            else if (building.Def.Key == "drop_point") link = "one-off drop";
+            else if (building.IsLinked) link = "linked";
+            else if (building.HasIncomingRoute) link = "incoming shipment blocked or paused";
+            else link = "needs route";
+        }
+        else
+        {
+            link = "not built yet";
+        }
+
+        string subtitle = complete
+            ? $"Food {building.FoodStock} / {building.Def.FoodStock}  ·  {link}"
+            : $"Under construction  ·  starts empty  ·  {link}";
+        float stockFraction = complete
+            ? Mathf.Clamp((float)building.FoodStock / building.Def.FoodStock, 0f, 1f)
+            : 0f;
+
+        string? progressLabel = null;
+        float progressFraction = 0f;
+        Color progressColor = TokenArt.Warning;
+
+        if (!complete)
+        {
+            float progress = ConstructionProgress(building);
+            double seconds = building.ConstructionRemainingTicks / (double)bal.TicksPerSecond;
+            progressLabel = $"Construction  {Mathf.RoundToInt(progress * 100f)}%  ·  {seconds:0.0}s left";
+            progressFraction = progress;
+            progressColor = TokenArt.Warning;
+        }
+        else if (building.IsUpgrading && building.UpgradeToDef is not null)
+        {
+            double seconds = building.UpgradeRemainingTicks / (double)bal.TicksPerSecond;
+            progressLabel = $"Upgrading to {building.UpgradeToDef.Name}  ·  " +
+                            $"{Mathf.RoundToInt((float)building.UpgradeProgress * 100f)}%  ·  {seconds:0.0}s left";
+            progressFraction = (float)building.UpgradeProgress;
+            progressColor = TokenArt.Gold;
+        }
+
+        var notes = new List<string>();
+        if (building.Def.Key == "drop_point")
+        {
+            int campCost = bal.Buildings.TryGetValue("camp", out BuildingDef? campDef) ? campDef.TimberCost : 15;
+            notes.Add($"Local timber {building.TimberStock} / {campCost} for a camp");
+            if (complete)
+            {
+                if (building.IsUpgrading)
+                {
+                    notes.Add("Squad building camp  ·  pauses if the squad leaves");
+                }
+                else
+                {
+                    DropWagon? waiting = _sim.DropWagons.FirstOrDefault(d =>
+                        d.Phase == DropWagonPhase.Waiting && d.DropPointBuildingId == building.Id);
+                    if (waiting is not null)
+                        notes.Add($"Drop wagon waiting for a squad  ·  {FormatTicks(waiting.WaitTicksRemaining)} left");
+
+                    if (building.TimberStock >= campCost)
+                        notes.Add("Move a friendly squad within 1 hex to build a Camp");
+                    else
+                        notes.Add("Needs local timber and a nearby squad to become a Camp");
+                }
+            }
+        }
+        else if (building.Def.Key == "camp" && complete && !building.IsUpgrading)
+        {
+            notes.Add("Feeds nearby squads within 1 hex");
+        }
+        else if (complete && building.Def.Key is "warehouse" or "depot" or "camp" && !building.HasIncomingRoute)
+        {
+            notes.Add("Create a shipment from a town or warehouse to link this field");
+        }
+
+        string? actionText = null;
+        bool actionEnabled = false;
+        string? actionReason = null;
+        if (building.Owner == Faction.Player)
+        {
+            UpgradePreview? preview = _sim.PreviewUpgrade(building.Id, Faction.Player);
+            if (preview is not null)
+            {
+                actionText = $"Upgrade to {preview.Target.Name}  ·  {preview.TimberCost} timber  ·  {FormatTicks(preview.Ticks)}";
+                actionEnabled = preview.Legal;
+                if (!preview.Legal)
+                    actionReason = UpgradeRejectionText(preview.Rejection, preview.Target);
+            }
+        }
+
+        return new BuildingCardModel(
+            title,
+            subtitle,
+            stockFraction,
+            progressLabel,
+            progressFraction,
+            progressColor,
+            string.Join("\n", notes),
+            actionText,
+            actionEnabled,
+            actionReason);
+    }
+
+    private static float ConstructionProgress(Building building)
+    {
+        if (building.Def.BuildTicks <= 0) return 1f;
+        return 1f - (float)building.ConstructionRemainingTicks / building.Def.BuildTicks;
+    }
+
+    private void OnSelectionAction()
+    {
+        if (_sim is null || _hud is null || _draft is not null) return;
+
+        if (_selectedBuildingId > 0)
+        {
+            OnUpgradePressed();
+            return;
+        }
+
+        if (_selectedIds.Count > 0)
+            EnterGuardMode();
+    }
+
+    private void OnUpgradePressed()
+    {
+        if (_sim is null || _selectedBuildingId == 0) return;
+
+        Building? building = _sim.GetBuilding(_selectedBuildingId);
+        if (building is null) return;
+
+        UpgradePreview? preview = _sim.PreviewUpgrade(building.Id, Faction.Player);
+        if (preview is null) return;
+
+        if (!preview.Legal)
+        {
+            ShowNotice(UpgradeRejectionText(preview.Rejection, preview.Target), NoticeColor);
+            RefreshSelectionPanel();
+            return;
+        }
+
+        if (!_sim.TryStartUpgrade(building.Id, Faction.Player, out UpgradeRejection rejection))
+        {
+            ShowNotice(UpgradeRejectionText(rejection, preview.Target), NoticeColor);
+            RefreshSelectionPanel();
+            return;
+        }
+
+        RefreshTopBar();
+        RefreshToolbar();
+        RefreshSelectionPanel();
+        RefreshHoverPanel();
+    }
+
+    private string SquadCardLine(Squad squad, bool includeName)
+    {
+        string state = SquadStateText(squad);
+        string food = $"food {squad.CarriedFood}/{squad.MaxCarriedFood}";
+        string health = squad.HealthPermille < squad.MaxHealthPermille
+            ? $"  ·  {squad.HealthPermille / 10}% hp"
+            : string.Empty;
+        string prefix = includeName ? $"{squad.Name} — " : string.Empty;
+        return $"{prefix}{state}  ·  {food}{health}";
+    }
+
+    private string SquadStateText(Squad squad)
+    {
+        int tps = _sim?.Balance.TicksPerSecond ?? 10;
+        if (squad.IsGuarding) return "Guarding road";
+        if (squad.IsSupported) return "Supplied";
+        if (squad.IsStarving) return "Starving";
+        if (squad.IsHungry)
+        {
+            int remainingTicks = Math.Max(0, squad.HungryTicks - squad.TicksWithoutFood);
+            return $"Hungry, starves in {(remainingTicks + tps - 1) / tps}s";
+        }
+        return "Carrying rations";
+    }
+
+    private void PruneSelection()
+    {
+        if (_sim is null) return;
+
+        bool changed = false;
+        if (_selectedBuildingId > 0 && _sim.GetBuilding(_selectedBuildingId) is null)
+        {
+            _selectedBuildingId = 0;
+            changed = true;
+        }
+        if (_selectedShipmentId > 0 && _sim.GetShipment(_selectedShipmentId) is null)
+        {
+            _selectedShipmentId = 0;
+            _shipmentView?.SetSelectedShipment(0);
+            changed = true;
+        }
+
+        foreach (int id in _selectedIds.ToArray())
+        {
+            if (_sim.GetSquad(id) is { IsAlive: true }) continue;
+            _selectedIds.Remove(id);
+            changed = true;
+        }
+
+        if (!changed) return;
+        _squadView?.SetSelected(_selectedIds);
+        RefreshSelectionPanel();
+    }
+
+    // ------------------------------------------------------------- modal mode plumbing
+
+    /// <summary>Resets every placement/draft/guard mode without refreshing the HUD.</summary>
+    private void CancelAllModes()
+    {
+        _buildDef = null;
+        _buildHover = null;
+        _buildPreview = null;
+        _lastPreviewTimber = -1;
+        _supplyView?.SetGhost(null);
+        _buildingView?.SetGhost(null);
+
+        _dropMode = false;
+        _dropHover = null;
+        _dropPreview = null;
+        _dropPreviewTick = -1;
+        _logisticsView?.SetDropGhost(null);
+
+        _roadMode = false;
+        _roadDragging = false;
+        _roadKeepActive = false;
+        _roadPath.Clear();
+        _roadPreview = null;
+        _roadView?.SetPreview(null);
+
+        _draft = null;
+        _hud?.HideDraft();
+        _shipmentView?.SetDraft(null);
+
+        _guardMode = false;
+        _guardHoverEdge = null;
+        _roadView?.SetGuardHighlight(null);
+
+        _leftDown = false;
+        _boxSelecting = false;
+        _selectionBox?.HideRect();
+    }
+
+    private void CancelActiveModal()
+    {
+        int editingId = _draft?.EditingShipmentId ?? 0;
+
+        CancelAllModes();
+        RefreshToolbar();
+
+        if (editingId > 0 && _sim?.GetShipment(editingId) is not null)
+        {
+            SelectShipment(editingId);
+            RefreshHoverPanel();
+            return;
+        }
+
+        RefreshSelectionPanel();
+        RefreshHoverPanel();
+    }
+
+    // ------------------------------------------------------------- build tools / toolbar
+
+    private string? ActiveToolKey
+    {
+        get
+        {
+            if (_dropMode) return "drop_point";
+            if (_buildDef is not null) return _buildDef.Key;
+            if (_roadMode) return "road";
+            if (_draft is { EditingShipmentId: 0 }) return "route";
+            return null;
+        }
+    }
+
+    private List<ToolbarItemSpec> BuildToolbarSpecs(Balance balance)
+    {
+        var specs = new List<ToolbarItemSpec>();
+        int hotkey = 1;
+
+        foreach (string key in new[] { "warehouse", "depot" })
+        {
+            if (!balance.Buildings.TryGetValue(key, out BuildingDef? def) || !def.Buildable)
+                continue;
+            specs.Add(new ToolbarItemSpec(
+                key, (hotkey++).ToString(), def.Name,
+                $"{def.TimberCost} timber · {FormatBuildTime(def)}"));
+        }
+
+        string dropName = balance.Buildings.TryGetValue("drop_point", out BuildingDef? dropDef)
+            ? dropDef.Name
+            : "Drop point";
+        specs.Add(new ToolbarItemSpec(
+            "drop_point", (hotkey++).ToString(), dropName,
+            $"{balance.Logistics.DropOffFood} food + {balance.Logistics.DropOffTimber} timber"));
+
+        specs.Add(new ToolbarItemSpec(
+            "road", (hotkey++).ToString(), "Road",
+            $"{balance.Road.MinTimberCost}\u2013{balance.Road.MaxTimberCost} timber / edge"));
+
+        specs.Add(new ToolbarItemSpec(
+            "route", (hotkey++).ToString(), "Route",
+            $"{balance.Routes.MinWagonsPerRoute}\u2013{balance.Routes.MaxWagonsPerRoute} wagons · pool {balance.Routes.WagonPool}"));
+
+        return specs;
+    }
+
+    private bool CanUseTool(string key, out string reason)
+    {
+        reason = string.Empty;
+        if (_sim is null) return false;
+
+        BuildTool? tool = key switch
+        {
+            "warehouse" => BuildTool.Warehouse,
+            "depot" => BuildTool.Depot,
+            "drop_point" => BuildTool.DropPoint,
+            "road" => BuildTool.Road,
+            "route" => BuildTool.Route,
+            _ => null,
+        };
+        if (tool is null) return false;
+
+        ToolAvailability status = BuildToolRules.Check(_sim, Faction.Player, tool.Value);
+        reason = status.Reason;
+        return status.Available;
+    }
+
+    private void RefreshToolbar()
+    {
+        if (_hud is null || _sim is null || _toolbarSpecs is null) return;
+
+        _hud.SetActiveTool(ActiveToolKey);
+        for (int i = 0; i < _toolbarSpecs.Count; i++)
+        {
+            string key = _toolbarSpecs[i].Key;
+            bool enabled = CanUseTool(key, out string reason);
+            _hud.SetToolbarItem(i, enabled, enabled ? string.Empty : reason, !enabled);
+        }
+    }
+
+    private void OnToolbarSelected(int index)
+    {
+        if (_toolbarSpecs is null || index < 0 || index >= _toolbarSpecs.Count) return;
+        SelectTool(_toolbarSpecs[index].Key);
+    }
+
+    private void SelectTool(string key)
+    {
+        if (_sim is null || _hud is null) return;
+
+        if (ActiveToolKey == key)
+        {
+            CancelActiveModal();
+            return;
+        }
+
+        switch (key)
+        {
+            case "warehouse":
+            case "depot":
+            {
+                if (!_sim.Balance.Buildings.TryGetValue(key, out BuildingDef? def) || !def.Buildable)
+                {
+                    ShowNotice("That building is not available.", NoticeColor);
+                    return;
+                }
+                if (!CanUseTool(key, out _))
+                {
+                    int timber = _sim.GetEconomy(Faction.Player).Timber;
+                    ShowNotice($"Not enough timber for a {def.Name} (need {def.TimberCost}, have {timber}).", NoticeColor);
+                    return;
+                }
+                EnterBuildMode(key);
+                return;
+            }
+
+            case "drop_point":
+            {
+                if (!_sim.Balance.Buildings.ContainsKey("drop_point"))
+                {
+                    ShowNotice("Drop points are not available.", NoticeColor);
+                    return;
+                }
+                if (!CanUseTool(key, out _))
+                {
+                    int timber = _sim.GetEconomy(Faction.Player).Timber;
+                    int timberCost = _sim.Balance.Logistics.DropOffTimber;
+                    int foodCost = _sim.Balance.Logistics.DropOffFood;
+                    ShowNotice(timber < timberCost
+                        ? $"Not enough timber for a drop (need {timberCost}, have {timber})."
+                        : $"No town or warehouse has {foodCost} food.", NoticeColor);
+                    return;
+                }
+                EnterDropMode();
+                return;
+            }
+
+            case "road":
+            {
+                if (!CanUseTool(key, out _))
+                {
+                    int have = _sim.GetEconomy(Faction.Player).Timber;
+                    int need = _sim.Balance.Road.MinTimberCost;
+                    ShowNotice($"Not enough timber for a road (need {need}, have {have}).", NoticeColor);
+                    return;
+                }
+                EnterRoadMode();
+                return;
+            }
+
+            case "route":
+            {
+                if (!CanUseTool(key, out _))
+                {
+                    ShowNotice(
+                        $"No free wagons ({_sim.WagonsInUse(Faction.Player)}/{_sim.WagonPoolCapacity(Faction.Player)}). Buy one or delete a route.",
+                        NoticeColor);
+                    return;
+                }
+                BeginRouteCreation();
+                return;
+            }
+        }
+    }
+
+    private void ToggleBuildMode()
+    {
+        if (IsPlacementMode)
+        {
+            CancelActiveModal();
+            return;
+        }
+        SelectTool(_lastToolKey ?? "warehouse");
+    }
+
+    private void EnterBuildMode(string? key)
+    {
+        if (_sim is null || _hud is null) return;
+
+        BuildingDef? def;
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            string normalized = key.Trim().ToLowerInvariant();
+            if (!_sim.Balance.Buildings.TryGetValue(normalized, out def) || !def.Buildable)
+            {
+                ShowNotice("That building is not available.", NoticeColor);
+                return;
+            }
+        }
+        else
+        {
+            def = _sim.Balance.BuildableBuildings.FirstOrDefault();
+        }
+
+        if (def is null)
+        {
+            ShowNotice("No buildings are available.", NoticeColor);
+            return;
+        }
+
+        CancelAllModes();
+        _buildDef = def;
+        _lastToolKey = def.Key;
+        SetSelection(new HashSet<int>());
+
+        UpdateBuildPreview();
+        UpdateBuildInfo();
+        RefreshToolbar();
+        ShowNotice($"Build mode · {def.Name}", ConfirmColor, 1.2);
+    }
+
+    private void ExitPlacementMode()
+    {
+        CancelAllModes();
+        RefreshToolbar();
+        RefreshSelectionPanel();
+        RefreshHoverPanel();
+    }
+
+    private void EnterDropMode()
+    {
+        if (_sim is null || _hud is null || _logisticsView is null) return;
+        if (!_sim.Balance.Buildings.ContainsKey("drop_point"))
+        {
+            ShowNotice("Drop points are not available.", NoticeColor);
+            return;
+        }
+
+        CancelAllModes();
+        _dropMode = true;
+        _lastToolKey = "drop_point";
+        SetSelection(new HashSet<int>());
+
+        UpdateDropPreview();
+        UpdateDropInfo();
+        RefreshToolbar();
+        ShowNotice("Drop mode · 40 food + 30 timber", ConfirmColor, 1.2);
+    }
+
+    private void UpdateDropPreview()
+    {
+        if (_sim is null || _mapView is null || _hud is null || !_dropMode) return;
+
+        if (_hud.IsPointerOverHud(GetViewport().GetMousePosition()))
+        {
+            ClearDropGhost();
+            return;
+        }
+
+        Hex coord = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        if (!_sim.Map.Contains(coord))
+        {
+            ClearDropGhost();
+            return;
+        }
+
+        if (_dropHover == coord &&
+            _dropPreview is not null &&
+            _dropPreviewTick == _sim.TickCount)
+        {
+            return;
+        }
+
+        _dropHover = coord;
+        _dropPreviewTick = _sim.TickCount;
+        _dropPreview = _sim.PreviewDropRequest(coord, Faction.Player);
+        _logisticsView?.SetDropGhost(_dropPreview);
+        UpdateDropInfo();
+    }
+
+    private void ClearDropGhost()
+    {
+        _dropHover = null;
+        _dropPreview = null;
+        _dropPreviewTick = -1;
+        _logisticsView?.SetDropGhost(null);
+        UpdateDropInfo();
+    }
+
+    private void PlaceDropRequestAtMouse(bool keepActive)
+    {
+        if (_sim is null || !_dropMode) return;
+        if (IsPointerOverHud()) return;
+
+        UpdateDropPreview();
+        if (_dropPreview is null) return;
+
+        if (!_dropPreview.Legal)
+        {
+            ShowNotice(DropRejectionText(_dropPreview.Rejection), NoticeColor);
+            return;
+        }
+
+        int etaTicks = _dropPreview.EtaTicks;
+        if (!_sim.TryStartDropRequest(
+                _dropPreview.Target,
+                Faction.Player,
+                out DropRejection rejection,
+                out _))
+        {
+            ShowNotice(DropRejectionText(rejection), NoticeColor);
+            return;
+        }
+
+        ShowNotice(
+            $"Drop wagon dispatched · ETA {FormatTicks(etaTicks)}",
+            ConfirmColor,
+            2.5);
+        RefreshTopBar();
+        RefreshToolbar();
+
+        if (keepActive && CanUseTool("drop_point", out _))
+        {
+            _dropHover = null;
+            _dropPreview = null;
+            _dropPreviewTick = -1;
+            _logisticsView?.SetDropGhost(null);
+            UpdateDropPreview();
+            UpdateDropInfo();
+            return;
+        }
+
+        if (keepActive)
+            ShowNotice("Not enough supplies for another drop.", NoticeColor, 2.2);
+
+        ExitPlacementMode();
+    }
+
+    private void UpdateDropInfo()
+    {
+        if (_hud is null || _sim is null || !_dropMode) return;
+        if (IsPointerOverHud())
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        int food = _sim.Balance.Logistics.DropOffFood;
+        int timber = _sim.Balance.Logistics.DropOffTimber;
+        int retainedFood = DeliveryRules.ApplyWaste(
+            food, _sim.Balance.Buildings["drop_point"].WastePermille);
+        int retainedTimber = DeliveryRules.ApplyWaste(
+            timber, _sim.Balance.Buildings["drop_point"].WastePermille);
+
+        string title = $"Drop point  ·  {food} food + {timber} timber";
+        string basics = $"Arrives with {retainedFood} food · {retainedTimber} timber (35% lost)";
+
+        if (_dropPreview is null)
+        {
+            _hud.SetTooltip(title, $"{basics}\nMove over the map to choose a target.", BuildWarnColor);
+            return;
+        }
+
+        if (!_dropPreview.Legal)
+        {
+            _hud.SetTooltip(title, $"{basics}\n{DropRejectionText(_dropPreview.Rejection)}", TokenArt.Danger);
+            return;
+        }
+
+        string source = _dropPreview.Source?.Def.Name ?? "supply";
+        _hud.SetTooltip(
+            title,
+            $"{basics}\nFrom {source} · ETA {FormatTicks(_dropPreview.EtaTicks)}\n" +
+            "Left-click to dispatch  ·  Shift-click for several\n" +
+            "Esc / right-click cancels",
+            TokenArt.Gold);
+    }
+
+    private string DropRejectionText(DropRejection rejection) => rejection switch
+    {
+        DropRejection.None => "Ready to dispatch.",
+        DropRejection.OutOfBounds => "Outside the map.",
+        DropRejection.Impassable => "Cannot drop on water.",
+        DropRejection.OccupiedByBuilding => "A building is on that hex.",
+        DropRejection.OccupiedBySite => "A farm or lumber site is on that hex.",
+        DropRejection.OccupiedByEnemySquad => "An enemy squad is on that hex.",
+        DropRejection.PendingDrop => "A drop is already heading there.",
+        DropRejection.NoFoodSource => "No town or warehouse has 40 food.",
+        DropRejection.NotEnoughTimber =>
+            $"Not enough timber (need {_sim?.Balance.Logistics.DropOffTimber ?? 30}).",
+        DropRejection.NoPath => "No convoy route to that hex.",
+        _ => "Cannot drop there.",
+    };
+
+    private void TryUpgradeHoveredBuilding()
+    {
+        if (_sim is null || _hud is null || IsAnyModal) return;
+        if (IsPointerOverHud()) return;
+        if (_hovered is not { } coord) return;
+
+        Building? building = _sim.BuildingAt(coord);
+        if (building is null || building.Owner != Faction.Player) return;
+
+        UpgradePreview? preview = _sim.PreviewUpgrade(building.Id, Faction.Player);
+        if (preview is null)
+        {
+            if (building.IsUpgrading)
+                ShowNotice("An upgrade is already in progress.", BuildWarnColor);
+            else if (building.Def.Key == "drop_point")
+                ShowNotice("A nearby squad will build a camp automatically.", BuildWarnColor);
+            else
+                ShowNotice("This building cannot be upgraded.", NoticeColor);
+            return;
+        }
+
+        if (!preview.Legal)
+        {
+            ShowNotice(UpgradeRejectionText(preview.Rejection, preview.Target), NoticeColor);
+            return;
+        }
+
+        if (!_sim.TryStartUpgrade(building.Id, Faction.Player, out UpgradeRejection rejection))
+        {
+            ShowNotice(UpgradeRejectionText(rejection, preview.Target), NoticeColor);
+            return;
+        }
+
+        RefreshTopBar();
+        RefreshToolbar();
+        RefreshSelectionPanel();
+        RefreshHoverPanel();
+    }
+
+    private string UpgradeRejectionText(UpgradeRejection rejection, BuildingDef target)
+    {
+        int timber = _sim?.GetEconomy(Faction.Player).Timber ?? 0;
+        return rejection switch
+        {
+            UpgradeRejection.None => "Ready to upgrade.",
+            UpgradeRejection.NotFound => "Building not found.",
+            UpgradeRejection.WrongOwner => "That building is not yours.",
+            UpgradeRejection.NotComplete => "The building is still under construction.",
+            UpgradeRejection.NoUpgrade => "This building cannot be upgraded.",
+            UpgradeRejection.AlreadyUpgrading => "An upgrade is already in progress.",
+            UpgradeRejection.NotEnoughTimber =>
+                $"Not enough timber (need {target.TimberCost}, have {timber}).",
+            _ => "Cannot upgrade.",
+        };
+    }
+
+    private string FormatTicks(int ticks)
+    {
+        int tps = _sim?.Balance.TicksPerSecond ?? 10;
+        if (ticks <= 0) return "now";
+        double seconds = ticks / (double)tps;
+        return $"{seconds:0.0}s";
+    }
+
+    private void UpdateBuildPreview()
+    {
+        if (_sim is null || _mapView is null || _hud is null || _buildDef is null)
+            return;
+
+        if (_hud.IsPointerOverHud(GetViewport().GetMousePosition()))
+        {
+            ClearBuildGhost();
+            return;
+        }
+
+        Hex coord = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        if (!_sim.Map.Contains(coord))
+        {
+            ClearBuildGhost();
+            return;
+        }
+
+        int timber = _sim.GetEconomy(Faction.Player).Timber;
+        if (_buildHover == coord &&
+            _buildPreview is not null &&
+            _buildPreview.Def.Key == _buildDef.Key &&
+            _lastPreviewTimber == timber)
+        {
+            return;
+        }
+
+        _buildHover = coord;
+        _lastPreviewTimber = timber;
+        _buildPreview = _sim.PreviewBuilding(_buildDef.Key, coord, Faction.Player);
+        _supplyView?.SetGhost(_buildPreview);
+        _buildingView?.SetGhost(_buildPreview);
+        UpdateBuildInfo();
+    }
+
+    private void ClearBuildGhost()
+    {
+        _buildHover = null;
+        _buildPreview = null;
+        _lastPreviewTimber = -1;
+        _supplyView?.SetGhost(null);
+        _buildingView?.SetGhost(null);
+        UpdateBuildInfo();
+    }
+
+    private void PlaceBuildingAtMouse(bool keepActive)
+    {
+        if (_sim is null || _buildDef is null) return;
+        if (IsPointerOverHud()) return;
+
+        UpdateBuildPreview();
+        if (_buildPreview is null) return;
+
+        if (!_buildPreview.Legal)
+        {
+            ShowNotice(BuildRejectionText(_buildPreview.Rejection, _buildDef), NoticeColor);
+            return;
+        }
+
+        if (!_sim.TryPlaceBuilding(
+                _buildDef.Key,
+                _buildPreview.Position,
+                Faction.Player,
+                out Building? building,
+                out BuildRejection rejection))
+        {
+            ShowNotice(BuildRejectionText(rejection, _buildDef), NoticeColor);
+            return;
+        }
+
+        Building placed = building!;
+        string time = FormatBuildTime(placed.Def);
+        ShowNotice(
+            placed.Def.BuildTicks > 0
+                ? $"{placed.Def.Name} under construction · {time}"
+                : $"{placed.Def.Name} built.",
+            ConfirmColor,
+            2.5);
+        RefreshTopBar();
+        RefreshToolbar();
+
+        bool canAffordAnother = _sim.GetEconomy(Faction.Player).Timber >= placed.Def.TimberCost;
+        if (keepActive && canAffordAnother)
+        {
+            _lastPreviewTimber = -1;
+            _buildHover = null;
+            _buildPreview = null;
+            UpdateBuildPreview();
+            return;
+        }
+
+        if (keepActive)
+            ShowNotice($"Not enough timber for another {placed.Def.Name} (need {placed.Def.TimberCost}).", NoticeColor, 2.2);
+
+        ExitPlacementMode();
+        SelectBuilding(placed.Id);
+    }
+
+    private void UpdateBuildInfo()
+    {
+        if (_hud is null) return;
+        if (_sim is null || _buildDef is null)
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        if (IsPointerOverHud())
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        string cost = $"{_buildDef.TimberCost} timber  ·  {FormatBuildTime(_buildDef)}";
+        string title = $"{_buildDef.Name}  ·  {cost}";
+
+        if (_buildPreview is null)
+        {
+            _hud.SetTooltip(title, "Move over the map to choose a hex.", BuildWarnColor);
+            return;
+        }
+
+        if (!_buildPreview.Legal)
+        {
+            _hud.SetTooltip(title, BuildRejectionText(_buildPreview.Rejection, _buildDef), TokenArt.Danger);
+            return;
+        }
+
+        _hud.SetTooltip(
+            title,
+            "Needs an incoming shipment from a town or warehouse to link\n" +
+            "Ghost field shown at full stock · building starts empty\n" +
+            "Left-click to place  ·  Shift-click to place several\n" +
+            "Esc / right-click cancels",
+            BuildWarnColor);
+    }
+
+    private string BuildRejectionText(BuildRejection rejection, BuildingDef def)
+    {
+        int timber = _sim?.GetEconomy(Faction.Player).Timber ?? 0;
+        return rejection switch
+        {
+            BuildRejection.None => "Ready to place.",
+            BuildRejection.UnknownType => "Unknown building type.",
+            BuildRejection.NotBuildable => "This building cannot be placed.",
+            BuildRejection.OutOfBounds => "Outside the map.",
+            BuildRejection.Impassable => "Cannot build on water.",
+            BuildRejection.OccupiedByBuilding => "A building already occupies that hex.",
+            BuildRejection.OccupiedBySite => "A farm or lumber site occupies that hex.",
+            BuildRejection.OccupiedBySquad => "A squad is standing there.",
+            BuildRejection.PendingDrop => "A drop is already heading to that hex.",
+            BuildRejection.NotEnoughTimber =>
+                $"Not enough timber (need {def.TimberCost}, have {timber}).",
+            _ => "Cannot build there.",
+        };
+    }
+
+    private string FormatBuildTime(BuildingDef def)
+    {
+        if (def.BuildTicks <= 0) return "instant";
+        int tps = _sim?.Balance.TicksPerSecond ?? 10;
+        return $"{def.BuildTicks / tps} s";
+    }
+
+    // ------------------------------------------------------------- road tool
+
+    private void EnterRoadMode()
+    {
+        if (_sim is null || _hud is null) return;
+
+        CancelAllModes();
+        SetSelection(new HashSet<int>());
+        _lastToolKey = "road";
+        _roadMode = true;
+        _roadDragging = false;
+        _roadKeepActive = false;
+        _roadPath.Clear();
+        _roadPreview = null;
+        _roadView?.SetPreview(null);
+        RefreshToolbar();
+        UpdateRoadPreview();
+    }
+
+    private void BeginRoadDrag(bool keepActive)
+    {
+        if (_sim is null || _mapView is null) return;
+        Hex hex = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        if (!_sim.Map.Contains(hex)) return;
+
+        _roadDragging = true;
+        _roadKeepActive = keepActive;
+        _roadPath.Clear();
+        _roadPath.Add(hex);
+        _roadPreview = null;
+        _roadView?.SetPreview(null);
+        UpdateRoadPreview();
+    }
+
+    private void UpdateRoadDrag()
+    {
+        if (!_roadDragging || _sim is null || _mapView is null) return;
+
+        Hex target = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        if (!_sim.Map.Contains(target)) return;
+
+        Hex last = _roadPath[^1];
+        if (target == last) return;
+
+        if (_roadPath.Count >= 2 && target == _roadPath[^2])
+        {
+            _roadPath.RemoveAt(_roadPath.Count - 1);
+        }
+        else
+        {
+            List<Hex> line = Hex.Line(last, target);
+            for (int i = 1; i < line.Count; i++)
+            {
+                Hex step = line[i];
+                if (!_sim.Map.Contains(step)) break;
+                if (step == _roadPath[^1]) continue;
+                if (_roadPath.Count >= 2 && step == _roadPath[^2])
+                {
+                    _roadPath.RemoveAt(_roadPath.Count - 1);
+                    continue;
+                }
+                _roadPath.Add(step);
+            }
+        }
+
+        UpdateRoadPreview();
+    }
+
+    private void UpdateRoadPreview()
+    {
+        if (_hud is null || _sim is null || !_roadMode) return;
+        if (_roadDragging && _roadPath.Count >= 2)
+        {
+            _roadPreview = _sim.PreviewRoad(Faction.Player, _roadPath);
+            _roadView?.SetPreview(_roadPreview);
+        }
+
+        if (IsPointerOverHud())
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        SetRoadTooltip();
+    }
+
+    private void SetRoadTooltip()
+    {
+        if (_hud is null || _sim is null) return;
+
+        const string title = "Road tool";
+        if (_roadDragging && _roadPath.Count >= 2 && _roadPreview is { } preview)
+        {
+            string stats = $"{preview.WorkSegments} segment{(preview.WorkSegments == 1 ? "" : "s")}";
+            if (preview.RepairSegments > 0)
+                stats += $" ({preview.RepairSegments} repair)";
+            stats += $"  ·  {preview.TotalCost} timber  ·  {FormatTicks(preview.TotalTicks)}";
+
+            if (preview.Legal)
+                _hud.SetTooltip(title, $"{stats}\nRelease to build  ·  Esc / right-click cancels", TokenArt.Gold);
+            else
+                _hud.SetTooltip(title, $"{stats}\n{RoadRejectionText(preview.Rejection, preview)}", TokenArt.Danger);
+            return;
+        }
+
+        _hud.SetTooltip(
+            title,
+            "Drag from a hex to lay a road along hex edges.\n" +
+            "Cost by hex entered: grass 5 · forest 8 · hills 8 · swamp 12 · mountain 15 · bridge 30.\n" +
+            "2 s per segment, built in order from the start. Destroyed roads repair at 40% (3 s each).\n" +
+            "Esc / right-click cancels.",
+            TokenArt.Gold);
+    }
+
+    private void EndRoadDrag()
+    {
+        if (!_roadDragging) return;
+        _roadDragging = false;
+
+        RoadPreview? preview = _roadPreview;
+        if (preview is null || _roadPath.Count < 2)
+        {
+            _roadPath.Clear();
+            _roadPreview = null;
+            _roadView?.SetPreview(null);
+            UpdateRoadPreview();
+            return;
+        }
+
+        if (!preview.Legal)
+        {
+            ShowNotice(RoadRejectionText(preview.Rejection, preview), NoticeColor, 2.6);
+            _roadPath.Clear();
+            _roadPreview = null;
+            _roadView?.SetPreview(null);
+            UpdateRoadPreview();
+            return;
+        }
+
+        int segments = preview.WorkSegments;
+        int skipped = preview.Steps.Count(s => s.Kind == RoadWorkKind.Skip);
+        string summary = preview.RepairSegments > 0 && preview.RepairSegments == segments
+            ? $"Repair ordered · {segments} segment{(segments == 1 ? "" : "s")} · {preview.TotalCost} timber · {FormatTicks(preview.TotalTicks)}"
+            : $"Road ordered · {segments} segment{(segments == 1 ? "" : "s")} · {preview.TotalCost} timber · {FormatTicks(preview.TotalTicks)}";
+        if (skipped > 0)
+            summary += $" · {skipped} existing skipped";
+
+        if (!_sim!.TryBuildRoad(Faction.Player, _roadPath, out _, out RoadRejection rejection))
+        {
+            ShowNotice(RoadRejectionText(rejection, preview), NoticeColor, 2.6);
+            _roadPath.Clear();
+            _roadPreview = null;
+            _roadView?.SetPreview(null);
+            UpdateRoadPreview();
+            return;
+        }
+
+        ShowNotice(summary, ConfirmColor, 2.8);
+        RefreshTopBar();
+        RefreshToolbar();
+
+        bool keepActive = _roadKeepActive && _sim.GetEconomy(Faction.Player).Timber >= _sim.Balance.Road.MinTimberCost;
+        if (keepActive)
+        {
+            _roadPath.Clear();
+            _roadPreview = null;
+            _roadView?.SetPreview(null);
+            UpdateRoadPreview();
+            return;
+        }
+
+        if (_roadKeepActive)
+            ShowNotice("Not enough timber for another road.", NoticeColor, 2.0);
+        CancelActiveModal();
+    }
+
+    private string RoadRejectionText(RoadRejection rejection, RoadPreview preview)
+    {
+        int timber = _sim?.GetEconomy(Faction.Player).Timber ?? 0;
+        return rejection switch
+        {
+            RoadRejection.None => "Ready to build.",
+            RoadRejection.TooShort => "Drag across at least one hex edge.",
+            RoadRejection.InvalidStep => "A road must follow adjacent hexes.",
+            RoadRejection.OutOfBounds => "Outside the map.",
+            RoadRejection.NothingToBuild => "Every segment already exists here.",
+            RoadRejection.NotEnoughTimber =>
+                $"Not enough timber (need {preview.TotalCost}, have {timber}).",
+            _ => "Cannot build a road there.",
+        };
+    }
+
+    // ------------------------------------------------------------- route tool / draft
+
+    private Hex? EndpointPosition(RouteEndpoint endpoint)
+    {
+        if (_sim is null) return null;
+        if (endpoint.IsExtractor) return _sim.GetExtractor(endpoint.ExtractorId)?.Position;
+        return _sim.GetBuilding(endpoint.BuildingId)?.Position;
+    }
+
+    private List<Hex> ValidSourceHexes()
+    {
+        var result = new List<Hex>();
+        if (_sim is null) return result;
+
+        foreach (Extractor extractor in _sim.Extractors)
+        {
+            if (_sim.IsValidShipmentSource(Faction.Player, RouteEndpoint.FromExtractor(extractor.Id)))
+                result.Add(extractor.Position);
+        }
+        foreach (Building building in _sim.Buildings)
+        {
+            if (_sim.IsValidShipmentSource(Faction.Player, RouteEndpoint.FromBuilding(building.Id)))
+                result.Add(building.Position);
+        }
+        return result;
+    }
+
+    private List<Building> ValidDestinationBuildings(RouteEndpoint source)
+    {
+        var result = new List<Building>();
+        if (_sim is null) return result;
+
+        foreach (Building building in _sim.Buildings)
+        {
+            if (_sim.IsValidShipmentDestination(Faction.Player, source, building))
+                result.Add(building);
+        }
+        return result;
+    }
+
+    private void BeginRouteCreation()
+    {
+        if (_sim is null || _hud is null) return;
+        if (_sim.FreeWagons(Faction.Player) < 1)
+        {
+            ShowNotice(
+                $"No free wagons ({_sim.WagonsInUse(Faction.Player)}/{_sim.WagonPoolCapacity(Faction.Player)}).",
+                NoticeColor);
+            return;
+        }
+
+        CancelAllModes();
+        SetSelection(new HashSet<int>());
+        _lastToolKey = "route";
+        _draft = new RouteDraft
+        {
+            EditingShipmentId = 0,
+            Owner = Faction.Player,
+            Phase = DraftPhase.PickSource,
+            Wagons = Math.Max(1, _sim.Balance.Routes.MinWagonsPerRoute),
+        };
+        RefreshToolbar();
+        RefreshDraftPreview();
+    }
+
+    private void BeginEditShipment(Shipment shipment)
+    {
+        if (_sim is null || _hud is null) return;
+
+        CancelAllModes();
+        var draft = new RouteDraft
+        {
+            EditingShipmentId = shipment.Id,
+            Owner = shipment.Owner,
+            Source = shipment.Source,
+            DestinationBuildingId = shipment.DestinationBuildingId,
+            Phase = DraftPhase.Drafting,
+            Wagons = shipment.WagonCount,
+            Priority = shipment.Priority,
+            CutPolicy = shipment.CutPolicy,
+        };
+        draft.Waypoints.AddRange(shipment.Waypoints);
+        _draft = draft;
+        RefreshToolbar();
+        RefreshDraftPreview();
+    }
+
+    private void RefreshDraftPreview()
+    {
+        if (_draft is null || _sim is null) return;
+
+        if (_draft.Phase == DraftPhase.Drafting)
+            _draft.Preview = _sim.PreviewShipment(
+                _draft.Owner, _draft.Source, _draft.DestinationBuildingId,
+                _draft.Waypoints, _draft.Wagons, _draft.EditingShipmentId);
+        else
+            _draft.Preview = null;
+
+        UpdateDraftOverlay();
+        UpdateDraftPanel();
+        UpdateDraftTooltip();
+    }
+
+    private void UpdateDraftOverlay()
+    {
+        if (_shipmentView is null) return;
+        if (_draft is null)
+        {
+            _shipmentView.SetDraft(null);
+            return;
+        }
+
+        List<Hex> highlights;
+        Hex? sourceHex = null;
+        if (_draft.Phase == DraftPhase.PickSource)
+        {
+            highlights = ValidSourceHexes();
+        }
+        else if (_draft.Phase == DraftPhase.PickDestination)
+        {
+            highlights = ValidDestinationBuildings(_draft.Source).Select(b => b.Position).ToList();
+            sourceHex = EndpointPosition(_draft.Source);
+        }
+        else
+        {
+            highlights = new List<Hex>();
+            sourceHex = _draft.Preview?.SourcePosition ?? EndpointPosition(_draft.Source);
+        }
+
+        _shipmentView.SetDraft(new RouteDraftOverlay(
+            highlights,
+            sourceHex,
+            _draft.Phase == DraftPhase.Drafting ? _draft.Preview?.Path : null,
+            _draft.Preview?.Legal ?? false,
+            _draft.Waypoints.ToArray(),
+            _draft.ActiveWaypointHex));
+    }
+
+    private void UpdateDraftPanel()
+    {
+        if (_hud is null || _sim is null || _draft is null) return;
+        if (_draft.Phase != DraftPhase.Drafting || _draft.Preview is null)
+        {
+            _hud.HideDraft();
+            return;
+        }
+
+        ShipmentPreview preview = _draft.Preview;
+        bool editing = _draft.EditingShipmentId > 0;
+        int minWagons = Math.Max(1, _sim.Balance.Routes.MinWagonsPerRoute);
+        int maxWagons = _sim.Balance.Routes.MaxWagonsPerRoute;
+        int ownedByThis = editing && _sim.GetShipment(_draft.EditingShipmentId) is { } current
+            ? current.WagonCount
+            : 0;
+        int allowedMax = Math.Min(maxWagons, ownedByThis + _sim.FreeWagons(_draft.Owner));
+
+        string stats = preview.Path.Count > 0
+            ? $"Path {preview.Path.Count} hexes  ·  one-way {FormatTicks(preview.TravelTicks)}  ·  carries {(preview.CargoType == ResourceType.Food ? "food" : "timber")}"
+            : "No path";
+        string? error = preview.Legal ? null : ShipmentRejectionText(preview.Rejection);
+
+        _hud.SetDraft(new RouteDraftModel(
+            editing ? "EDIT SHIPMENT" : "NEW SHIPMENT",
+            $"{preview.SourceLabel} \u2192 {preview.DestinationLabel}",
+            stats,
+            _draft.Wagons,
+            _draft.Wagons > minWagons,
+            _draft.Wagons < allowedMax,
+            $"Priority: {_draft.Priority}",
+            _draft.CutPolicy == CutPolicy.Detour ? "If road cut: Detour" : "If road cut: Wait",
+            "Drag on the map to add or move waypoints \u00b7 right-click removes the last one.",
+            error,
+            editing ? "Apply changes" : "Create shipment",
+            preview.Legal));
+    }
+
+    private void UpdateDraftTooltip()
+    {
+        if (_hud is null || _sim is null || _draft is null) return;
+        if (IsPointerOverHud())
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        if (_draft.Phase == DraftPhase.PickSource)
+        {
+            _hud.SetTooltip(
+                "New shipment \u00b7 choose a source",
+                "Click one of your farms, lumber camps, towns or warehouses (marked with gold rings).\n" +
+                "Farms and lumber camps ship to a town or warehouse.\n" +
+                "Towns and warehouses ship food to any supply building.\n" +
+                "Esc / right-click cancels.",
+                TokenArt.Gold);
+            return;
+        }
+
+        if (_draft.Phase == DraftPhase.PickDestination)
+        {
+            string options = _draft.Source.IsExtractor
+                ? "Click a completed town or warehouse."
+                : "Click a completed town, warehouse, depot or camp (not the source).";
+            _hud.SetTooltip(
+                "New shipment \u00b7 choose a destination",
+                $"{options}\nEsc / right-click cancels.",
+                TokenArt.Gold);
+            return;
+        }
+
+        ShipmentPreview? preview = _draft.Preview;
+        if (preview is null)
+        {
+            _hud.HideTooltip();
+            return;
+        }
+
+        string title = $"{preview.SourceLabel} \u2192 {preview.DestinationLabel}";
+        string body = preview.Path.Count > 0 || preview.Legal
+            ? $"Suggested path {preview.Path.Count} hexes  ·  one-way ETA {FormatTicks(preview.TravelTicks)}\n" +
+              "Drag on the map to add or move waypoints  ·  right-click removes the last one\n" +
+              "Enter confirms  ·  Esc cancels"
+            : ShipmentRejectionText(preview.Rejection);
+
+        _hud.SetTooltip(title, body, preview.Legal ? TokenArt.Gold : TokenArt.Danger);
+    }
+
+    private void TryPickDraftSource()
+    {
+        if (_sim is null || _mapView is null || _draft is null) return;
+
+        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
+        RouteEndpoint picked = default;
+        bool found = false;
+        float bestScore = 1f;
+
+        foreach (Extractor extractor in _sim.Extractors)
+        {
+            if (!_sim.IsValidShipmentSource(Faction.Player, RouteEndpoint.FromExtractor(extractor.Id)))
+                continue;
+            float score = _mapView.HexToWorld(extractor.Position).DistanceTo(mouseWorld) / 21f;
+            if (score <= 1f && score < bestScore)
+            {
+                bestScore = score;
+                picked = RouteEndpoint.FromExtractor(extractor.Id);
+                found = true;
+            }
+        }
+
+        foreach (Building building in _sim.Buildings)
+        {
+            if (!_sim.IsValidShipmentSource(Faction.Player, RouteEndpoint.FromBuilding(building.Id)))
+                continue;
+            float radius = BuildingView.HalfFor(building) * 1.05f;
+            float score = _mapView.HexToWorld(building.Position).DistanceTo(mouseWorld) / radius;
+            if (score <= 1f && score < bestScore)
+            {
+                bestScore = score;
+                picked = RouteEndpoint.FromBuilding(building.Id);
+                found = true;
+            }
+        }
+
+        if (!found)
+        {
+            ShowNotice("Click one of your farms, lumber camps, towns or warehouses.", NoticeColor, 2.0);
+            return;
+        }
+
+        _draft.Source = picked;
+        _draft.Phase = DraftPhase.PickDestination;
+        RefreshDraftPreview();
+    }
+
+    private void TryPickDraftDestination()
+    {
+        if (_sim is null || _mapView is null || _draft is null) return;
+
+        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
+        Building? picked = null;
+        float bestScore = 1f;
+
+        foreach (Building building in ValidDestinationBuildings(_draft.Source))
+        {
+            float radius = BuildingView.HalfFor(building) * 1.05f;
+            float score = _mapView.HexToWorld(building.Position).DistanceTo(mouseWorld) / radius;
+            if (score <= 1f && score < bestScore)
+            {
+                bestScore = score;
+                picked = building;
+            }
+        }
+
+        if (picked is null)
+        {
+            ShowNotice(
+                _draft.Source.IsExtractor
+                    ? "Click one of your completed towns or warehouses."
+                    : "Click one of your completed towns, warehouses, depots or camps.",
+                NoticeColor,
+                2.0);
+            return;
+        }
+
+        ShipmentPreview? probe = _sim.PreviewShipment(
+            Faction.Player, _draft.Source, picked.Id, Array.Empty<Hex>(), _draft.Wagons, _draft.EditingShipmentId);
+        if (probe is null || probe.Rejection == ShipmentRejection.NoPath)
+        {
+            ShowNotice("No path to that destination.", NoticeColor, 2.0);
+            return;
+        }
+
+        _draft.DestinationBuildingId = picked.Id;
+        _draft.Phase = DraftPhase.Drafting;
+        RefreshDraftPreview();
+    }
+
+    private void BeginDraftWaypointDrag()
+    {
+        if (_draft is null || _mapView is null || _sim is null) return;
+
+        Vector2 mouseWorld = _mapView.GetGlobalMousePosition();
+        int grab = -1;
+        float best = 22f;
+        for (int i = 0; i < _draft.Waypoints.Count; i++)
+        {
+            float distance = _mapView.HexToWorld(_draft.Waypoints[i]).DistanceTo(mouseWorld);
+            if (distance < best)
+            {
+                best = distance;
+                grab = i;
+            }
+        }
+
+        Hex hex = _mapView.WorldToHex(mouseWorld);
+        if (grab < 0)
+        {
+            if (!_sim.Map.Contains(hex)) return;
+            _draft.Waypoints.Add(hex);
+            grab = _draft.Waypoints.Count - 1;
+        }
+
+        _draft.DraggingWaypoint = true;
+        _draft.DragIndex = grab;
+        _draft.LastDragHex = _draft.Waypoints[grab];
+        _draft.ActiveWaypointHex = _draft.Waypoints[grab];
+        RefreshDraftPreview();
+    }
+
+    private void UpdateWaypointDrag()
+    {
+        if (_draft is not { DraggingWaypoint: true } || _mapView is null || _sim is null) return;
+
+        Hex hex = _mapView.WorldToHex(_mapView.GetGlobalMousePosition());
+        if (!_sim.Map.Contains(hex) || hex == _draft.LastDragHex) return;
+
+        _draft.Waypoints[_draft.DragIndex] = hex;
+        _draft.LastDragHex = hex;
+        _draft.ActiveWaypointHex = hex;
+        RefreshDraftPreview();
+        UpdateDraftTooltip();
+    }
+
+    private void EndWaypointDrag()
+    {
+        if (_draft is null) return;
+        _draft.DraggingWaypoint = false;
+        _draft.DragIndex = -1;
+        _draft.ActiveWaypointHex = null;
+        RefreshDraftPreview();
+    }
+
+    private void OnDraftAction(string action)
+    {
+        if (_draft is null || _sim is null) return;
+
+        switch (action)
+        {
+            case "cancel":
+                CancelActiveModal();
+                return;
+
+            case "confirm":
+                ConfirmDraft();
+                return;
+
+            case "wagons-":
+                if (_draft.Wagons > 1) _draft.Wagons--;
+                break;
+
+            case "wagons+":
+            {
+                int ownedByThis = _draft.EditingShipmentId > 0 &&
+                                  _sim.GetShipment(_draft.EditingShipmentId) is { } current
+                    ? current.WagonCount
+                    : 0;
+                int allowedMax = Math.Min(
+                    _sim.Balance.Routes.MaxWagonsPerRoute,
+                    ownedByThis + _sim.FreeWagons(_draft.Owner));
+                if (_draft.Wagons < allowedMax) _draft.Wagons++;
+                break;
+            }
+
+            case "priority":
+                _draft.Priority = _draft.Priority switch
+                {
+                    ShipmentPriority.Low => ShipmentPriority.Normal,
+                    ShipmentPriority.Normal => ShipmentPriority.High,
+                    _ => ShipmentPriority.Low,
+                };
+                break;
+
+            case "policy":
+                _draft.CutPolicy = _draft.CutPolicy == CutPolicy.Detour ? CutPolicy.Wait : CutPolicy.Detour;
+                break;
+        }
+
+        RefreshDraftPreview();
+    }
+
+    private void ConfirmDraft()
+    {
+        if (_draft is null || _sim is null) return;
+        if (_draft.Phase != DraftPhase.Drafting || _draft.Preview is not { Legal: true })
+        {
+            ShowNotice("The shipment route is not valid yet.", NoticeColor);
+            return;
+        }
+
+        if (_draft.EditingShipmentId > 0)
+        {
+            int id = _draft.EditingShipmentId;
+            if (!_sim.TryUpdateShipment(
+                    Faction.Player, id, _draft.Wagons, _draft.Priority, _draft.CutPolicy,
+                    _draft.Waypoints, out ShipmentRejection rejection))
+            {
+                ShowNotice(ShipmentRejectionText(rejection), NoticeColor);
+                return;
+            }
+            CancelAllModes();
+            RefreshToolbar();
+            SelectShipment(id);
+            ShowNotice("Shipment updated.", ConfirmColor, 2.0);
+        }
+        else
+        {
+            if (!_sim.TryCreateShipment(
+                    Faction.Player, _draft.Source, _draft.DestinationBuildingId, _draft.Wagons,
+                    _draft.Priority, _draft.CutPolicy, _draft.Waypoints,
+                    out Shipment? shipment, out ShipmentRejection rejection))
+            {
+                ShowNotice(ShipmentRejectionText(rejection), NoticeColor);
+                return;
+            }
+            int id = shipment!.Id;
+            string created = $"Shipment created · {shipment.WagonCount} wagon{(shipment.WagonCount == 1 ? "" : "s")}";
+            CancelAllModes();
+            RefreshToolbar();
+            SelectShipment(id);
+            ShowNotice(created, ConfirmColor, 2.2);
+        }
+
+        RefreshTopBar();
+        RefreshToolbar();
+        RefreshAlert();
+        RefreshHoverPanel();
+        RefreshSelectionPanel();
+    }
+
+    private static string ShipmentRejectionText(ShipmentRejection rejection) => rejection switch
+    {
+        ShipmentRejection.None => "Ready.",
+        ShipmentRejection.UnknownSource => "Pick a valid source.",
+        ShipmentRejection.UnknownDestination => "Pick a valid destination.",
+        ShipmentRejection.WrongOwner => "That endpoint belongs to the other side.",
+        ShipmentRejection.SourceNotUsable => "The source must be a completed town or warehouse.",
+        ShipmentRejection.DestinationNotUsable =>
+            "Farms and lumber camps ship to a town or warehouse; town/warehouse shipments go to a town, warehouse, depot or camp.",
+        ShipmentRejection.SameEndpoint => "Source and destination must differ.",
+        ShipmentRejection.InvalidWaypoint => "A waypoint is outside the map.",
+        ShipmentRejection.NoPath => "No path through those waypoints.",
+        ShipmentRejection.InvalidWagons => "A shipment needs 1\u20133 wagons.",
+        ShipmentRejection.NotEnoughWagons => "Not enough free wagons in the pool.",
+        ShipmentRejection.NotFound => "Shipment not found.",
+        _ => "Cannot create that shipment.",
+    };
+
+    // ------------------------------------------------------------- guard road mode
+
+    private void EnterGuardMode()
+    {
+        if (_sim is null || _hud is null || _selectedIds.Count == 0) return;
+
+        CancelAllModes();
+        _guardMode = true;
+        _guardHoverEdge = null;
+        UpdateGuardPreview();
+    }
+
+    private IEnumerable<HexEdge> AllActiveRoadEdges()
+    {
+        if (_sim is null) yield break;
+        foreach (HexEdge edge in _sim.Map.Roads) yield return edge;
+        foreach (RoadSegment segment in _sim.Roads.Segments.Values)
+        {
+            if (segment.State == RoadSegmentState.Active)
+                yield return segment.Edge;
+        }
+    }
+
+    private HexEdge? NearestRoadEdge(Vector2 mouseWorld, float maxDistance = -1f)
+    {
+        if (_sim is null || _mapView is null) return null;
+
+        HexEdge? best = null;
+        float bestDistance = maxDistance > 0f ? maxDistance : HexMapView.HexRadius * 0.95f;
+        foreach (HexEdge edge in AllActiveRoadEdges())
+        {
+            Vector2 a = _mapView.HexToWorld(edge.A);
+            Vector2 b = _mapView.HexToWorld(edge.B);
+            float distance = DistanceToSegment(mouseWorld, a, b);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = edge;
+            }
+        }
+        return best;
+    }
+
+    private void UpdateGuardPreview()
+    {
+        if (_hud is null || _sim is null || _mapView is null || !_guardMode) return;
+
+        if (IsPointerOverHud())
+        {
+            _guardHoverEdge = null;
+            _roadView?.SetGuardHighlight(null);
+            _hud.HideTooltip();
+            return;
+        }
+
+        _guardHoverEdge = NearestRoadEdge(_mapView.GetGlobalMousePosition());
+        _roadView?.SetGuardHighlight(_guardHoverEdge);
+
+        string body = _guardHoverEdge is not null
+            ? "Click to patrol this road stretch with the selected squads.\n" +
+              "Guarding stops enemies from destroying road segments within 1 hex of the guard.\n" +
+              "Esc / right-click cancels."
+            : "Move the cursor over a road segment and click to guard it.\nEsc / right-click cancels.";
+        _hud.SetTooltip("Guard road", body, _guardHoverEdge is not null ? TokenArt.Gold : BuildWarnColor);
+    }
+
+    private void TryPickGuardEdge()
+    {
+        if (_sim is null || _mapView is null || _selectedIds.Count == 0) return;
+
+        HexEdge? edge = NearestRoadEdge(_mapView.GetGlobalMousePosition());
+        if (edge is null)
+        {
+            ShowNotice("Move over a road segment and click to guard it.", NoticeColor, 1.8);
+            return;
+        }
+
+        int count = _selectedIds.Count;
+        if (!_sim.IssueGuardOrder(_selectedIds, edge.Value, Faction.Player))
+        {
+            ShowNotice("No selected squad can guard that segment.", NoticeColor);
+            return;
+        }
+
+        ShowNotice($"Guarding road · {count} squad{(count == 1 ? "" : "s")}", ConfirmColor, 2.0);
+        CancelAllModes();
+        RefreshToolbar();
+        RefreshSelectionPanel();
+        RefreshHoverPanel();
+        _squadView?.QueueRedraw();
+    }
+
+    // ------------------------------------------------------------- events / notices
+
+    private void HandleEvents()
+    {
+        if (_sim is null || _hud is null) return;
+
+        while (_lastEventCount < _sim.Events.Count)
+        {
+            SimEvent simEvent = _sim.Events[_lastEventCount++];
+            (string text, Color color) = simEvent.Kind switch
+            {
+                SimEventKind.WagonDestroyed when simEvent.Faction == Faction.Player =>
+                    ("A shipment wagon was lost — cargo dropped.", NoticeColor),
+                SimEventKind.WagonDestroyed =>
+                    ("Enemy wagon destroyed — cargo dropped.", ConfirmColor),
+                SimEventKind.SquadHungry =>
+                    ($"{simEvent.Subject} is hungry.", BuildWarnColor),
+                SimEventKind.SquadStarving =>
+                    ($"{simEvent.Subject} is starving!", NoticeColor),
+                SimEventKind.SquadDied =>
+                    ($"{simEvent.Subject} was lost.", NoticeColor),
+                SimEventKind.DropArrived =>
+                    ("Drop point delivered — waiting for a friendly squad.", BuildWarnColor),
+                SimEventKind.DropAccepted =>
+                    ("Drop accepted — a nearby squad can build a camp.", ConfirmColor),
+                SimEventKind.DropReturned =>
+                    ("No squad met the drop — supplies returning.", BuildWarnColor),
+                SimEventKind.DropWagonDestroyed when simEvent.Faction == Faction.Player =>
+                    ("A drop wagon was lost — cargo dropped.", NoticeColor),
+                SimEventKind.DropWagonDestroyed =>
+                    ("Enemy drop wagon destroyed — cargo dropped.", ConfirmColor),
+                SimEventKind.CampStarted =>
+                    ("Camp construction started.", ConfirmColor),
+                SimEventKind.CampCompleted =>
+                    ("Camp completed.", ConfirmColor),
+                SimEventKind.UpgradeStarted =>
+                    ($"Upgrading to {simEvent.Subject}.", ConfirmColor),
+                SimEventKind.UpgradeCompleted =>
+                    ($"Upgrade complete: {simEvent.Subject}.", ConfirmColor),
+                SimEventKind.RoadDestroyed when simEvent.Faction == Faction.Player =>
+                    ("A road segment was destroyed!", NoticeColor),
+                SimEventKind.RoadDestroyed =>
+                    ("Enemy road segment destroyed.", ConfirmColor),
+                SimEventKind.RoadCompleted when simEvent.Faction == Faction.Player =>
+                    ("Road complete.", ConfirmColor),
+                _ => (string.Empty, NoticeColor),
+            };
+
+            if (text.Length > 0)
+                ShowNotice(text, color, 3.0);
+        }
+    }
+
+    private void ShowNotice(string text, Color color, double seconds = 2.5)
+    {
+        _hud?.SetNotice(text, color);
+        _noticeTimer = seconds;
+    }
+
+    private void UpdateNotice(double delta)
+    {
+        if (_noticeTimer <= 0) return;
+
+        _noticeTimer -= delta;
+        if (_noticeTimer <= 0)
+        {
+            _noticeTimer = 0;
+            _hud?.SetNotice(string.Empty, NoticeColor);
+        }
+    }
+
+    private static Rect2 RectFromPoints(Vector2 a, Vector2 b)
+    {
+        var min = new Vector2(Mathf.Min(a.X, b.X), Mathf.Min(a.Y, b.Y));
+        var max = new Vector2(Mathf.Max(a.X, b.X), Mathf.Max(a.Y, b.Y));
+        return new Rect2(min, max - min);
+    }
+
+    private void MaybeTakeScreenshot()
+    {
+        if (_screenshotPath.Length == 0) return;
+
+        _screenshotFrames++;
+        if (_screenshotFrames < 10) return;
+
+        Image image = GetViewport().GetTexture().GetImage();
+        Error error = image.SavePng(_screenshotPath);
+        if (error != Error.Ok)
+            GD.PushError($"Screenshot failed: {error}");
+        else
+            GD.Print($"Screenshot saved to {_screenshotPath}");
+
+        _screenshotPath = string.Empty;
+        GetTree().Quit();
+    }
+}

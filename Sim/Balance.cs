@@ -1,0 +1,924 @@
+using System.Text.Json;
+
+namespace BreadAndPowder.Sim;
+
+public sealed class TerrainDef
+{
+    public char Code { get; }
+    public string Name { get; }
+    /// <summary>Movement cost in cost-scale units. 1000 = 1.0.</summary>
+    public int MoveCost { get; }
+    /// <summary>Supply-field cost in cost-scale units. 1000 = 1.0.</summary>
+    public int SupplyCost { get; }
+    public bool Passable { get; }
+
+    internal TerrainDef(char code, string name, int moveCost, int supplyCost, bool passable)
+    {
+        Code = code;
+        Name = name;
+        MoveCost = moveCost;
+        SupplyCost = supplyCost;
+        Passable = passable;
+    }
+}
+
+public sealed class BuildingDef
+{
+    public string Key { get; }
+    public char Letter { get; }
+    public string Name { get; }
+    public int Reach { get; }
+    public int FoodStock { get; }
+    public int WastePermille { get; }
+    public int TimberCost { get; }
+    public int BuildTicks { get; }
+    public bool IsStarting { get; }
+    public bool Buildable { get; }
+    public string? UpgradesTo { get; }
+
+    internal BuildingDef(
+        string key,
+        char letter,
+        string name,
+        int reach,
+        int foodStock,
+        int wastePermille,
+        int timberCost,
+        int buildTicks,
+        bool isStarting,
+        bool buildable,
+        string? upgradesTo)
+    {
+        Key = key;
+        Letter = letter;
+        Name = name;
+        Reach = reach;
+        FoodStock = foodStock;
+        WastePermille = wastePermille;
+        TimberCost = timberCost;
+        BuildTicks = buildTicks;
+        IsStarting = isStarting;
+        Buildable = buildable;
+        UpgradesTo = upgradesTo;
+    }
+}
+
+public sealed class ExtractorDef
+{
+    public string Key { get; }
+    public char Letter { get; }
+    public string Name { get; }
+    public ResourceType Resource { get; }
+    public int ProductionPerMinute { get; }
+    public int BufferCapacity { get; }
+    public int StartingBuffer { get; }
+
+    internal ExtractorDef(
+        string key,
+        char letter,
+        string name,
+        ResourceType resource,
+        int productionPerMinute,
+        int bufferCapacity,
+        int startingBuffer)
+    {
+        Key = key;
+        Letter = letter;
+        Name = name;
+        Resource = resource;
+        ProductionPerMinute = productionPerMinute;
+        BufferCapacity = bufferCapacity;
+        StartingBuffer = startingBuffer;
+    }
+}
+
+public sealed class EconomyRules
+{
+    public int StartingTimber { get; }
+    public int TownStartingFood { get; }
+
+    internal EconomyRules(int startingTimber, int townStartingFood)
+    {
+        StartingTimber = startingTimber;
+        TownStartingFood = townStartingFood;
+    }
+}
+
+public sealed class RoadRules
+{
+    /// <summary>Supply-field cost of using a road edge (0.6 = 600).</summary>
+    public int SupplyCost { get; }
+    /// <summary>Timber per segment keyed by the terrain code of the hex being entered.</summary>
+    public IReadOnlyDictionary<char, int> TerrainCosts { get; }
+    public int BridgeCost { get; }
+    public int BuildTicksPerSegment { get; }
+    public int RepairTicksPerSegment { get; }
+    public int RepairCostPermille { get; }
+    public int SabotageTicks { get; }
+    public int BridgeSabotageTicks { get; }
+    public int GuardRadius { get; }
+    public int SquadSpeedBonusPermille { get; }
+    /// <summary>Squad step cost on a road edge: 1000 * 1000 / (1000 + bonus).</summary>
+    public int SquadMoveCost { get; }
+    public int MinTimberCost { get; }
+    public int MaxTimberCost { get; }
+
+    internal RoadRules(
+        int supplyCost,
+        IReadOnlyDictionary<char, int> terrainCosts,
+        int bridgeCost,
+        int buildTicksPerSegment,
+        int repairTicksPerSegment,
+        int repairCostPermille,
+        int sabotageTicks,
+        int bridgeSabotageTicks,
+        int guardRadius,
+        int squadSpeedBonusPermille)
+    {
+        SupplyCost = supplyCost;
+        TerrainCosts = terrainCosts;
+        BridgeCost = bridgeCost;
+        BuildTicksPerSegment = buildTicksPerSegment;
+        RepairTicksPerSegment = repairTicksPerSegment;
+        RepairCostPermille = repairCostPermille;
+        SabotageTicks = sabotageTicks;
+        BridgeSabotageTicks = bridgeSabotageTicks;
+        GuardRadius = guardRadius;
+        SquadSpeedBonusPermille = squadSpeedBonusPermille;
+        SquadMoveCost = Math.Max(1, 1000 * 1000 / (1000 + squadSpeedBonusPermille));
+        int min = int.MaxValue;
+        int max = 0;
+        foreach (int cost in terrainCosts.Values)
+        {
+            min = Math.Min(min, cost);
+            max = Math.Max(max, cost);
+        }
+        MinTimberCost = terrainCosts.Count == 0 ? 0 : min;
+        MaxTimberCost = terrainCosts.Count == 0 ? 0 : max;
+    }
+
+    public int TerrainCost(char terrainCode) =>
+        TerrainCosts.TryGetValue(terrainCode, out int cost) ? cost : 0;
+}
+
+public sealed class RouteRules
+{
+    /// <summary>Total wagons available to all routes together at the start.</summary>
+    public int WagonPool { get; }
+    public int WagonsPerWarehouse { get; }
+    public int ExtraWagonTimberCost { get; }
+    public int WagonRespawnTicks { get; }
+    public int MinWagonsPerRoute { get; }
+    public int MaxWagonsPerRoute { get; }
+
+    internal RouteRules(
+        int wagonPool,
+        int wagonsPerWarehouse,
+        int extraWagonTimberCost,
+        int wagonRespawnTicks,
+        int minWagonsPerRoute,
+        int maxWagonsPerRoute)
+    {
+        WagonPool = wagonPool;
+        WagonsPerWarehouse = wagonsPerWarehouse;
+        ExtraWagonTimberCost = extraWagonTimberCost;
+        WagonRespawnTicks = wagonRespawnTicks;
+        MinWagonsPerRoute = minWagonsPerRoute;
+        MaxWagonsPerRoute = maxWagonsPerRoute;
+    }
+}
+
+public sealed class AlertRules
+{
+    public int StockLowPermille { get; }
+    public int StockRearmPermille { get; }
+
+    internal AlertRules(int stockLowPermille, int stockRearmPermille)
+    {
+        StockLowPermille = stockLowPermille;
+        StockRearmPermille = stockRearmPermille;
+    }
+}
+
+/// <summary>
+/// Supply field computation rules. The effective field is based on stock
+/// quantized into bands so the boundary moves in coarse, readable steps
+/// instead of after every single ration.
+/// </summary>
+public sealed class SupplyRules
+{
+    /// <summary>Effective-stock band as permille of a building's capacity (50 = 5%).</summary>
+    public int FieldBandPermille { get; }
+    /// <summary>
+    /// Global scale on every building's reach (permille). 400 means all supply
+    /// coverage is reduced to 40% of the reach values in the building list.
+    /// </summary>
+    public int ReachScalePermille { get; }
+
+    internal SupplyRules(int fieldBandPermille, int reachScalePermille)
+    {
+        FieldBandPermille = fieldBandPermille;
+        ReachScalePermille = reachScalePermille;
+    }
+}
+
+public sealed class ClockRules
+{
+    public IReadOnlyList<int> SpeedMultipliers { get; }
+    public int MaxCatchUpSteps { get; }
+
+    internal ClockRules(IReadOnlyList<int> speedMultipliers, int maxCatchUpSteps)
+    {
+        SpeedMultipliers = speedMultipliers;
+        MaxCatchUpSteps = maxCatchUpSteps;
+    }
+}
+
+/// <summary>
+/// Presentation tuning kept with the other numbers so view behaviour is data,
+/// not magic constants. Values are permille (1000 = 1.0) where noted.
+/// </summary>
+public sealed class ViewRules
+{
+    public int CameraFitPaddingPermille { get; }
+    public int TerrainLettersAtZoomPermille { get; }
+    public int SharedHexSpread { get; }
+    /// <summary>Strength of routes that are neither selected, hovered nor related to the selection.</summary>
+    public int UnfocusedRouteAlphaPermille { get; }
+    public int FocusedRouteAlphaPermille { get; }
+    public int UnfocusedRoadAlphaPermille { get; }
+    public int FocusedRoadAlphaPermille { get; }
+    public int UnfocusedRoadWidthPermille { get; }
+    public int FocusedRoadWidthPermille { get; }
+    /// <summary>Strength of the crossed-hex marks drawn over coverage lost to low stock.</summary>
+    public int LostHexMarkAlphaPermille { get; }
+
+    internal ViewRules(
+        int cameraFitPaddingPermille,
+        int terrainLettersAtZoomPermille,
+        int sharedHexSpread,
+        int unfocusedRouteAlphaPermille,
+        int focusedRouteAlphaPermille,
+        int unfocusedRoadAlphaPermille,
+        int focusedRoadAlphaPermille,
+        int unfocusedRoadWidthPermille,
+        int focusedRoadWidthPermille,
+        int lostHexMarkAlphaPermille)
+    {
+        CameraFitPaddingPermille = cameraFitPaddingPermille;
+        TerrainLettersAtZoomPermille = terrainLettersAtZoomPermille;
+        SharedHexSpread = sharedHexSpread;
+        UnfocusedRouteAlphaPermille = unfocusedRouteAlphaPermille;
+        FocusedRouteAlphaPermille = focusedRouteAlphaPermille;
+        UnfocusedRoadAlphaPermille = unfocusedRoadAlphaPermille;
+        FocusedRoadAlphaPermille = focusedRoadAlphaPermille;
+        UnfocusedRoadWidthPermille = unfocusedRoadWidthPermille;
+        FocusedRoadWidthPermille = focusedRoadWidthPermille;
+        LostHexMarkAlphaPermille = lostHexMarkAlphaPermille;
+    }
+}
+
+public sealed class SquadRules
+{
+    public int EatFoodEveryTicks { get; }
+    public int CarriedFood { get; }
+    public int SpeedPermillePerSecond { get; }
+    public int SuppliedSpeedBonusPermille { get; }
+    public int HungrySpeedPenaltyPermille { get; }
+    public int HungryTicks { get; }
+    public int StarveDamagePermille { get; }
+    public int StarveDamageEveryTicks { get; }
+    public int MaxHealthPermille { get; }
+
+    internal SquadRules(
+        int eatFoodEveryTicks,
+        int carriedFood,
+        int speedPermillePerSecond,
+        int suppliedSpeedBonusPermille,
+        int hungrySpeedPenaltyPermille,
+        int hungryTicks,
+        int starveDamagePermille,
+        int starveDamageEveryTicks,
+        int maxHealthPermille)
+    {
+        EatFoodEveryTicks = eatFoodEveryTicks;
+        CarriedFood = carriedFood;
+        SpeedPermillePerSecond = speedPermillePerSecond;
+        SuppliedSpeedBonusPermille = suppliedSpeedBonusPermille;
+        HungrySpeedPenaltyPermille = hungrySpeedPenaltyPermille;
+        HungryTicks = hungryTicks;
+        StarveDamagePermille = starveDamagePermille;
+        StarveDamageEveryTicks = starveDamageEveryTicks;
+        MaxHealthPermille = maxHealthPermille;
+    }
+}
+
+public sealed class LogisticsRules
+{
+    public int WagonCapacity { get; }
+    /// <summary>Wagon speed on a road, in permille hexes per second (2000 = 2.0).</summary>
+    public int WagonRoadSpeedPermillePerSecond { get; }
+    /// <summary>Wagon off-road speed on grass, permille hexes per second (800 = 0.8).</summary>
+    public int WagonOffroadSpeedPermillePerSecond { get; }
+    public int LoadTicks { get; }
+    public int UnloadTicks { get; }
+    public int DropOffFood { get; }
+    public int DropOffTimber { get; }
+    public int DropOffLossPermille { get; }
+    public int DropOffWaitTicks { get; }
+    public int LootFoodPerTick { get; }
+    public int DropWagonCapacity { get; }
+    public int DropAcceptRadius { get; }
+    public int CampBuildRadius { get; }
+
+    internal LogisticsRules(
+        int wagonCapacity,
+        int wagonRoadSpeedPermillePerSecond,
+        int wagonOffroadSpeedPermillePerSecond,
+        int loadTicks,
+        int unloadTicks,
+        int dropOffFood,
+        int dropOffTimber,
+        int dropOffLossPermille,
+        int dropOffWaitTicks,
+        int lootFoodPerTick,
+        int dropWagonCapacity,
+        int dropAcceptRadius,
+        int campBuildRadius)
+    {
+        WagonCapacity = wagonCapacity;
+        WagonRoadSpeedPermillePerSecond = wagonRoadSpeedPermillePerSecond;
+        WagonOffroadSpeedPermillePerSecond = wagonOffroadSpeedPermillePerSecond;
+        LoadTicks = loadTicks;
+        UnloadTicks = unloadTicks;
+        DropOffFood = dropOffFood;
+        DropOffTimber = dropOffTimber;
+        DropOffLossPermille = dropOffLossPermille;
+        DropOffWaitTicks = dropOffWaitTicks;
+        LootFoodPerTick = lootFoodPerTick;
+        DropWagonCapacity = dropWagonCapacity;
+        DropAcceptRadius = dropAcceptRadius;
+        CampBuildRadius = campBuildRadius;
+    }
+}
+
+/// <summary>
+/// Immutable balance data loaded from JSON. The simulation never reads files;
+/// the game layer passes the JSON text in, and tests do the same.
+/// </summary>
+public sealed class Balance
+{
+    public int SchemaVersion { get; }
+    /// <summary>Cost unit scale. Terrain costs are stored as permille (1000 = 1.0).</summary>
+    public int CostScale { get; }
+    public int TicksPerSecond { get; }
+    public ulong Seed { get; }
+    public IReadOnlyDictionary<char, TerrainDef> Terrain { get; }
+    public IReadOnlyDictionary<string, BuildingDef> Buildings { get; }
+    public IReadOnlyList<BuildingDef> BuildableBuildings { get; }
+    public IReadOnlyDictionary<string, ExtractorDef> Extractors { get; }
+    public SquadRules Squads { get; }
+    public LogisticsRules Logistics { get; }
+    public EconomyRules Economy { get; }
+    public RoadRules Road { get; }
+    public RouteRules Routes { get; }
+    public AlertRules Alerts { get; }
+    public SupplyRules Supply { get; }
+    public ClockRules Clock { get; }
+    public ViewRules View { get; }
+
+    private Balance(
+        int schemaVersion,
+        int costScale,
+        int ticksPerSecond,
+        ulong seed,
+        IReadOnlyDictionary<char, TerrainDef> terrain,
+        IReadOnlyDictionary<string, BuildingDef> buildings,
+        IReadOnlyList<BuildingDef> buildableBuildings,
+        IReadOnlyDictionary<string, ExtractorDef> extractors,
+        SquadRules squads,
+        LogisticsRules logistics,
+        EconomyRules economy,
+        RoadRules road,
+        RouteRules routes,
+        AlertRules alerts,
+        SupplyRules supply,
+        ClockRules clock,
+        ViewRules view)
+    {
+        SchemaVersion = schemaVersion;
+        CostScale = costScale;
+        TicksPerSecond = ticksPerSecond;
+        Seed = seed;
+        Terrain = terrain;
+        Buildings = buildings;
+        BuildableBuildings = buildableBuildings;
+        Extractors = extractors;
+        Squads = squads;
+        Logistics = logistics;
+        Economy = economy;
+        Road = road;
+        Routes = routes;
+        Alerts = alerts;
+        Supply = supply;
+        Clock = clock;
+        View = view;
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
+    public static Balance LoadFromJson(string json)
+    {
+        BalanceFileDto dto;
+        try
+        {
+            dto = JsonSerializer.Deserialize<BalanceFileDto>(json, JsonOptions)
+                  ?? throw new InvalidDataException("balance.json: file is empty.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"balance.json: invalid JSON ({ex.Message})", ex);
+        }
+
+        Require(dto.SchemaVersion == 1, "unsupported schemaVersion (expected 1).");
+        Require(dto.CostScale > 0, "costScale must be positive.");
+        Require(dto.Simulation.TicksPerSecond is >= 1 and <= 100,
+            "simulation.ticksPerSecond must be between 1 and 100.");
+
+        int ticksPerSecond = dto.Simulation.TicksPerSecond;
+
+        var terrain = new Dictionary<char, TerrainDef>();
+        foreach (TerrainDto t in dto.Terrain)
+        {
+            Require(t.Code.Length == 1, $"terrain code '{t.Code}' must be one character.");
+            char code = t.Code[0];
+            Require(!terrain.ContainsKey(code), $"duplicate terrain code '{code}'.");
+            Require(!string.IsNullOrWhiteSpace(t.Name), $"terrain '{code}' needs a name.");
+            Require(t.MoveCost > 0, $"terrain '{code}' moveCost must be positive.");
+            Require(t.SupplyCost > 0, $"terrain '{code}' supplyCost must be positive.");
+            terrain.Add(code, new TerrainDef(code, t.Name, t.MoveCost, t.SupplyCost, t.Passable));
+        }
+
+        foreach (char required in new[] { 'G', 'F', 'H', 'M', 'S', '~' })
+            Require(terrain.ContainsKey(required), $"terrain '{required}' is required.");
+
+        // ---------------------------------------------------------------- road
+        RoadDto rd = dto.Road ?? new RoadDto();
+        Require(rd.SupplyCost > 0, "road.supplyCost must be positive.");
+        Require(rd.BridgeCost > 0, "road.bridgeCost must be positive.");
+        Require(rd.BuildSecondsPerSegment > 0, "road.buildSecondsPerSegment must be positive.");
+        Require(rd.RepairSecondsPerSegment > 0, "road.repairSecondsPerSegment must be positive.");
+        Require(rd.RepairCostPermille is >= 0 and <= 1000,
+            "road.repairCostPermille must be between 0 and 1000.");
+        Require(rd.SabotageSeconds > 0, "road.sabotageSeconds must be positive.");
+        Require(rd.BridgeSabotageSeconds > 0, "road.bridgeSabotageSeconds must be positive.");
+        Require(rd.GuardRadius >= 0, "road.guardRadius must not be negative.");
+        Require(rd.SquadSpeedBonusPermille >= 0,
+            "road.squadSpeedBonusPermille must not be negative.");
+
+        var roadCosts = new Dictionary<char, int>();
+        foreach ((string key, int value) in rd.TerrainCosts)
+        {
+            Require(key.Length == 1, $"road.terrainCosts key '{key}' must be one character.");
+            char code = key[0];
+            Require(terrain.TryGetValue(code, out TerrainDef? terrainDef) && terrainDef.Passable,
+                $"road.terrainCosts has unknown or impassable terrain '{key}'.");
+            Require(value > 0, $"road.terrainCosts['{key}'] must be positive.");
+            roadCosts[code] = value;
+        }
+        foreach (TerrainDef t in terrain.Values)
+        {
+            if (t.Passable)
+                Require(roadCosts.ContainsKey(t.Code),
+                    $"road.terrainCosts needs a cost for passable terrain '{t.Code}'.");
+        }
+
+        foreach (string key in new[] { "G", "F", "H", "S", "M" })
+        {
+            if (!roadCosts.ContainsKey(key[0]))
+                throw new InvalidDataException($"balance.json: road.terrainCosts['{key}'] is required.");
+        }
+
+        var road = new RoadRules(
+            rd.SupplyCost,
+            roadCosts,
+            rd.BridgeCost,
+            (int)((long)rd.BuildSecondsPerSegment * ticksPerSecond),
+            (int)((long)rd.RepairSecondsPerSegment * ticksPerSecond),
+            rd.RepairCostPermille,
+            (int)((long)rd.SabotageSeconds * ticksPerSecond),
+            (int)((long)rd.BridgeSabotageSeconds * ticksPerSecond),
+            rd.GuardRadius,
+            rd.SquadSpeedBonusPermille);
+
+        // ----------------------------------------------------------- buildings
+        var buildings = new Dictionary<string, BuildingDef>(StringComparer.Ordinal);
+        var buildableBuildings = new List<BuildingDef>();
+        foreach (BuildingDto b in dto.Buildings)
+        {
+            string key = (b.Key ?? string.Empty).Trim().ToLowerInvariant();
+            Require(key.Length > 0, "building key must not be empty.");
+            Require(!buildings.ContainsKey(key), $"duplicate building key '{key}'.");
+            Require(b.Letter.Length == 1, $"building '{key}' letter must be one character.");
+            Require(!string.IsNullOrWhiteSpace(b.Name), $"building '{key}' needs a name.");
+            Require(b.Reach > 0, $"building '{key}' reach must be positive.");
+            Require(b.FoodStock > 0, $"building '{key}' foodStock must be positive.");
+            Require(b.WastePermille is >= 0 and <= 1000,
+                $"building '{key}' wastePermille must be between 0 and 1000.");
+            Require(b.TimberCost >= 0, $"building '{key}' timberCost must not be negative.");
+            Require(b.BuildTimeSeconds >= 0, $"building '{key}' buildTimeSeconds must not be negative.");
+            Require((long)ticksPerSecond * b.BuildTimeSeconds <= int.MaxValue,
+                $"building '{key}' build time is too large.");
+
+            string? upgradesTo = string.IsNullOrWhiteSpace(b.UpgradesTo)
+                ? null
+                : b.UpgradesTo.Trim().ToLowerInvariant();
+
+            var def = new BuildingDef(
+                key,
+                b.Letter[0],
+                b.Name,
+                b.Reach,
+                b.FoodStock,
+                b.WastePermille,
+                b.TimberCost,
+                ticksPerSecond * b.BuildTimeSeconds,
+                b.Starting,
+                b.Buildable,
+                upgradesTo);
+
+            buildings.Add(key, def);
+            if (def.Buildable) buildableBuildings.Add(def);
+        }
+
+        Require(buildings.Count > 0, "at least one building is required.");
+        Require(buildings.Values.Any(b => b.IsStarting), "at least one starting building is required.");
+
+        foreach (BuildingDef b in buildings.Values)
+        {
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            string? target = b.UpgradesTo;
+            while (target is not null)
+            {
+                Require(buildings.ContainsKey(target),
+                    $"building '{b.Key}' upgrades to unknown building '{target}'.");
+                Require(visited.Add(target), $"upgrade cycle involving '{b.Key}'.");
+                target = buildings[target].UpgradesTo;
+            }
+        }
+
+        // ----------------------------------------------------------- extractors
+        var extractors = new Dictionary<string, ExtractorDef>(StringComparer.Ordinal);
+        foreach (ExtractorDto e in dto.Extractors)
+        {
+            string key = (e.Key ?? string.Empty).Trim().ToLowerInvariant();
+            Require(key.Length > 0, "extractor key must not be empty.");
+            Require(!extractors.ContainsKey(key), $"duplicate extractor key '{key}'.");
+            Require(e.Letter.Length == 1, $"extractor '{key}' letter must be one character.");
+            Require(!string.IsNullOrWhiteSpace(e.Name), $"extractor '{key}' needs a name.");
+            Require(e.ProductionPerMinute > 0, $"extractor '{key}' productionPerMinute must be positive.");
+            Require(e.BufferCapacity > 0, $"extractor '{key}' bufferCapacity must be positive.");
+            Require(e.StartingBuffer >= 0 && e.StartingBuffer <= e.BufferCapacity,
+                $"extractor '{key}' startingBuffer must be between 0 and bufferCapacity.");
+
+            ResourceType resource = e.Resource.Trim().ToLowerInvariant() switch
+            {
+                "food" => ResourceType.Food,
+                "timber" => ResourceType.Timber,
+                _ => throw new InvalidDataException(
+                    $"balance.json: extractor '{key}' has unknown resource '{e.Resource}'."),
+            };
+
+            extractors.Add(key, new ExtractorDef(
+                key,
+                e.Letter[0],
+                e.Name,
+                resource,
+                e.ProductionPerMinute,
+                e.BufferCapacity,
+                e.StartingBuffer));
+        }
+
+        Require(extractors.ContainsKey("farm"), "extractor 'farm' is required.");
+        Require(extractors.ContainsKey("lumber"), "extractor 'lumber' is required.");
+
+        // -------------------------------------------------------------- squads
+        SquadDto sq = dto.Squads;
+        Require(sq.EatFoodEveryTicks > 0, "squads.eatFoodEveryTicks must be positive.");
+        Require(sq.CarriedFood >= 0, "squads.carriedFood must not be negative.");
+        Require(sq.SpeedPermillePerSecond > 0, "squads.speedPermillePerSecond must be positive.");
+        Require(sq.SuppliedSpeedBonusPermille >= 0, "squads.suppliedSpeedBonusPermille must not be negative.");
+        Require(sq.HungrySpeedPenaltyPermille is >= 0 and <= 1000,
+            "squads.hungrySpeedPenaltyPermille must be between 0 and 1000.");
+        Require(sq.HungryTicks >= 0, "squads.hungryTicks must not be negative.");
+        Require(sq.StarveDamagePermille >= 0, "squads.starveDamagePermille must not be negative.");
+        Require(sq.StarveDamageEveryTicks > 0, "squads.starveDamageEveryTicks must be positive.");
+        Require(sq.MaxHealthPermille > 0, "squads.maxHealthPermille must be positive.");
+
+        // ----------------------------------------------------------- logistics
+        LogisticsDto lg = dto.Logistics ?? new LogisticsDto();
+        Require(lg.WagonCapacity > 0, "logistics.wagonCapacity must be positive.");
+        Require(lg.WagonRoadSpeedPermillePerSecond > 0,
+            "logistics.wagonRoadSpeedPermillePerSecond must be positive.");
+        Require(lg.WagonOffroadSpeedPermillePerSecond > 0,
+            "logistics.wagonOffroadSpeedPermillePerSecond must be positive.");
+        Require(lg.LoadSeconds >= 0, "logistics.loadSeconds must not be negative.");
+        Require(lg.UnloadSeconds >= 0, "logistics.unloadSeconds must not be negative.");
+        Require(lg.DropOffFood >= 0, "logistics.dropOffFood must not be negative.");
+        Require(lg.DropOffTimber >= 0, "logistics.dropOffTimber must not be negative.");
+        Require(lg.DropOffLossPermille is >= 0 and <= 1000,
+            "logistics.dropOffLossPermille must be between 0 and 1000.");
+        Require(lg.DropOffWaitSeconds >= 0, "logistics.dropOffWaitSeconds must not be negative.");
+        Require(lg.LootFoodPerTick > 0, "logistics.lootFoodPerTick must be positive.");
+        Require(lg.DropWagonCapacity > 0, "logistics.dropWagonCapacity must be positive.");
+        Require(lg.DropWagonCapacity >= lg.DropOffFood + lg.DropOffTimber,
+            "logistics.dropWagonCapacity must fit the drop food and timber load.");
+        Require(lg.DropAcceptRadius >= 0, "logistics.dropAcceptRadius must not be negative.");
+        Require(lg.CampBuildRadius >= 0, "logistics.campBuildRadius must not be negative.");
+
+        // ------------------------------------------------------------- economy
+        EconomyDto ec = dto.Economy ?? new EconomyDto();
+        Require(ec.StartingTimber >= 0, "economy.startingTimber must not be negative.");
+        Require(ec.TownStartingFood >= 0, "economy.townStartingFood must not be negative.");
+
+        // -------------------------------------------------------------- routes
+        RoutesDto rt = dto.Routes ?? new RoutesDto();
+        Require(rt.WagonPool >= 1, "routes.wagonPool must be at least 1.");
+        Require(rt.WagonsPerWarehouse >= 0, "routes.wagonsPerWarehouse must not be negative.");
+        Require(rt.ExtraWagonTimberCost >= 0, "routes.extraWagonTimberCost must not be negative.");
+        Require(rt.WagonRespawnSeconds >= 0, "routes.wagonRespawnSeconds must not be negative.");
+        Require(rt.MinWagonsPerRoute >= 1, "routes.minWagonsPerRoute must be at least 1.");
+        Require(rt.MaxWagonsPerRoute >= rt.MinWagonsPerRoute,
+            "routes.maxWagonsPerRoute must not be below routes.minWagonsPerRoute.");
+
+        // -------------------------------------------------------------- alerts
+        AlertDto al = dto.Alerts ?? new AlertDto();
+        Require(al.StockLowPermille is > 0 and <= 1000,
+            "alerts.stockLowPermille must be between 1 and 1000.");
+        Require(al.StockRearmPermille > al.StockLowPermille && al.StockRearmPermille <= 1000,
+            "alerts.stockRearmPermille must be above stockLowPermille and at most 1000.");
+
+        // -------------------------------------------------------------- supply
+        SupplyDto sp = dto.Supply ?? new SupplyDto();
+        Require(sp.FieldBandPermille is > 0 and <= 500,
+            "supply.fieldBandPermille must be between 1 and 500.");
+        Require(sp.ReachScalePermille is >= 50 and <= 3000,
+            "supply.reachScalePermille must be between 50 and 3000.");
+
+        // --------------------------------------------------------------- clock
+        ClockDto ck = dto.Clock ?? new ClockDto();
+        Require(ck.SpeedMultipliers.Count > 0, "clock.speedMultipliers needs at least one value.");
+        var speedMultipliers = new List<int>(ck.SpeedMultipliers.Count);
+        foreach (int multiplier in ck.SpeedMultipliers)
+        {
+            Require(multiplier is >= 1 and <= 20,
+                "clock.speedMultipliers values must be between 1 and 20.");
+            speedMultipliers.Add(multiplier);
+        }
+        Require(ck.MaxCatchUpSteps >= 1, "clock.maxCatchUpSteps must be positive.");
+
+        // ---------------------------------------------------------------- view
+        ViewDto vw = dto.View ?? new ViewDto();
+        Require(vw.CameraFitPaddingPermille is >= 500 and <= 1000,
+            "view.cameraFitPaddingPermille must be between 500 and 1000.");
+        Require(vw.TerrainLettersAtZoomPermille >= 100,
+            "view.terrainLettersAtZoomPermille must be at least 100.");
+        Require(vw.SharedHexSpread >= 0, "view.sharedHexSpread must not be negative.");
+        Require(vw.UnfocusedRouteAlphaPermille is >= 0 and <= 1000,
+            "view.unfocusedRouteAlphaPermille must be between 0 and 1000.");
+        Require(vw.FocusedRouteAlphaPermille is >= 0 and <= 1000,
+            "view.focusedRouteAlphaPermille must be between 0 and 1000.");
+        Require(vw.UnfocusedRoadAlphaPermille is >= 0 and <= 1000,
+            "view.unfocusedRoadAlphaPermille must be between 0 and 1000.");
+        Require(vw.FocusedRoadAlphaPermille is >= 0 and <= 1000,
+            "view.focusedRoadAlphaPermille must be between 0 and 1000.");
+        Require(vw.UnfocusedRoadWidthPermille is >= 100 and <= 2000,
+            "view.unfocusedRoadWidthPermille must be between 100 and 2000.");
+        Require(vw.FocusedRoadWidthPermille is >= 100 and <= 2000,
+            "view.focusedRoadWidthPermille must be between 100 and 2000.");
+        Require(vw.LostHexMarkAlphaPermille is >= 0 and <= 1000,
+            "view.lostHexMarkAlphaPermille must be between 0 and 1000.");
+
+        return new Balance(
+            dto.SchemaVersion,
+            dto.CostScale,
+            ticksPerSecond,
+            dto.Simulation.Seed,
+            terrain,
+            buildings,
+            buildableBuildings,
+            extractors,
+            new SquadRules(
+                sq.EatFoodEveryTicks,
+                sq.CarriedFood,
+                sq.SpeedPermillePerSecond,
+                sq.SuppliedSpeedBonusPermille,
+                sq.HungrySpeedPenaltyPermille,
+                sq.HungryTicks,
+                sq.StarveDamagePermille,
+                sq.StarveDamageEveryTicks,
+                sq.MaxHealthPermille),
+            new LogisticsRules(
+                lg.WagonCapacity,
+                lg.WagonRoadSpeedPermillePerSecond,
+                lg.WagonOffroadSpeedPermillePerSecond,
+                (int)((long)lg.LoadSeconds * ticksPerSecond),
+                (int)((long)lg.UnloadSeconds * ticksPerSecond),
+                lg.DropOffFood,
+                lg.DropOffTimber,
+                lg.DropOffLossPermille,
+                (int)((long)lg.DropOffWaitSeconds * ticksPerSecond),
+                lg.LootFoodPerTick,
+                lg.DropWagonCapacity,
+                lg.DropAcceptRadius,
+                lg.CampBuildRadius),
+            new EconomyRules(ec.StartingTimber, ec.TownStartingFood),
+            road,
+            new RouteRules(
+                rt.WagonPool,
+                rt.WagonsPerWarehouse,
+                rt.ExtraWagonTimberCost,
+                (int)((long)rt.WagonRespawnSeconds * ticksPerSecond),
+                rt.MinWagonsPerRoute,
+                rt.MaxWagonsPerRoute),
+            new AlertRules(al.StockLowPermille, al.StockRearmPermille),
+            new SupplyRules(sp.FieldBandPermille, sp.ReachScalePermille),
+            new ClockRules(speedMultipliers, ck.MaxCatchUpSteps),
+            new ViewRules(
+                vw.CameraFitPaddingPermille,
+                vw.TerrainLettersAtZoomPermille,
+                vw.SharedHexSpread,
+                vw.UnfocusedRouteAlphaPermille,
+                vw.FocusedRouteAlphaPermille,
+                vw.UnfocusedRoadAlphaPermille,
+                vw.FocusedRoadAlphaPermille,
+                vw.UnfocusedRoadWidthPermille,
+                vw.FocusedRoadWidthPermille,
+                vw.LostHexMarkAlphaPermille));
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidDataException($"balance.json: {message}");
+    }
+
+    private sealed class BalanceFileDto
+    {
+        public int SchemaVersion { get; set; }
+        public int CostScale { get; set; }
+        public SimulationDto Simulation { get; set; } = new();
+        public RoadDto? Road { get; set; } = new();
+        public List<TerrainDto> Terrain { get; set; } = new();
+        public List<BuildingDto> Buildings { get; set; } = new();
+        public List<ExtractorDto> Extractors { get; set; } = new();
+        public SquadDto Squads { get; set; } = new();
+        public LogisticsDto? Logistics { get; set; } = new();
+        public EconomyDto? Economy { get; set; } = new();
+        public ClockDto? Clock { get; set; } = new();
+        public ViewDto? View { get; set; } = new();
+        public RoutesDto? Routes { get; set; } = new();
+        public AlertDto? Alerts { get; set; } = new();
+        public SupplyDto? Supply { get; set; } = new();
+    }
+
+    private sealed class SimulationDto
+    {
+        public int TicksPerSecond { get; set; }
+        public ulong Seed { get; set; }
+    }
+
+    private sealed class RoadDto
+    {
+        public int SupplyCost { get; set; } = 600;
+        public Dictionary<string, int> TerrainCosts { get; set; } = new()
+        {
+            ["G"] = 5, ["F"] = 8, ["H"] = 8, ["S"] = 12, ["M"] = 15,
+        };
+        public int BridgeCost { get; set; } = 30;
+        public int BuildSecondsPerSegment { get; set; } = 2;
+        public int RepairSecondsPerSegment { get; set; } = 3;
+        public int RepairCostPermille { get; set; } = 400;
+        public int SabotageSeconds { get; set; } = 5;
+        public int BridgeSabotageSeconds { get; set; } = 10;
+        public int GuardRadius { get; set; } = 1;
+        public int SquadSpeedBonusPermille { get; set; } = 300;
+    }
+
+    private sealed class TerrainDto
+    {
+        public string Code { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public int MoveCost { get; set; }
+        public int SupplyCost { get; set; }
+        public bool Passable { get; set; } = true;
+    }
+
+    private sealed class BuildingDto
+    {
+        public string Key { get; set; } = string.Empty;
+        public string Letter { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public int Reach { get; set; }
+        public int FoodStock { get; set; }
+        public int WastePermille { get; set; }
+        public int TimberCost { get; set; }
+        public int BuildTimeSeconds { get; set; }
+        public bool Starting { get; set; }
+        public bool Buildable { get; set; }
+        public string? UpgradesTo { get; set; }
+    }
+
+    private sealed class ExtractorDto
+    {
+        public string Key { get; set; } = string.Empty;
+        public string Letter { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string Resource { get; set; } = string.Empty;
+        public int ProductionPerMinute { get; set; }
+        public int BufferCapacity { get; set; }
+        public int StartingBuffer { get; set; }
+    }
+
+    private sealed class SquadDto
+    {
+        public int EatFoodEveryTicks { get; set; }
+        public int CarriedFood { get; set; }
+        public int SpeedPermillePerSecond { get; set; }
+        public int SuppliedSpeedBonusPermille { get; set; }
+        public int HungrySpeedPenaltyPermille { get; set; }
+        public int HungryTicks { get; set; }
+        public int StarveDamagePermille { get; set; }
+        public int StarveDamageEveryTicks { get; set; }
+        public int MaxHealthPermille { get; set; }
+    }
+
+    private sealed class LogisticsDto
+    {
+        public int WagonCapacity { get; set; } = 60;
+        public int WagonRoadSpeedPermillePerSecond { get; set; } = 2000;
+        public int WagonOffroadSpeedPermillePerSecond { get; set; } = 800;
+        public int LoadSeconds { get; set; } = 3;
+        public int UnloadSeconds { get; set; } = 3;
+        public int DropOffFood { get; set; } = 40;
+        public int DropOffTimber { get; set; } = 30;
+        public int DropOffLossPermille { get; set; } = 350;
+        public int DropOffWaitSeconds { get; set; } = 20;
+        public int LootFoodPerTick { get; set; } = 1;
+        public int DropWagonCapacity { get; set; } = 70;
+        public int DropAcceptRadius { get; set; } = 1;
+        public int CampBuildRadius { get; set; } = 1;
+    }
+
+    private sealed class EconomyDto
+    {
+        public int StartingTimber { get; set; } = 200;
+        public int TownStartingFood { get; set; } = 300;
+    }
+
+    private sealed class ClockDto
+    {
+        public List<int> SpeedMultipliers { get; set; } = new() { 1 };
+        public int MaxCatchUpSteps { get; set; } = 8;
+    }
+
+    private sealed class ViewDto
+    {
+        public int CameraFitPaddingPermille { get; set; } = 930;
+        public int TerrainLettersAtZoomPermille { get; set; } = 1150;
+        public int SharedHexSpread { get; set; } = 15;
+        public int UnfocusedRouteAlphaPermille { get; set; } = 240;
+        public int FocusedRouteAlphaPermille { get; set; } = 920;
+        public int UnfocusedRoadAlphaPermille { get; set; } = 380;
+        public int FocusedRoadAlphaPermille { get; set; } = 1000;
+        public int UnfocusedRoadWidthPermille { get; set; } = 600;
+        public int FocusedRoadWidthPermille { get; set; } = 1000;
+        public int LostHexMarkAlphaPermille { get; set; } = 500;
+    }
+
+    private sealed class SupplyDto
+    {
+        public int FieldBandPermille { get; set; } = 50;
+        public int ReachScalePermille { get; set; } = 1000;
+    }
+
+    private sealed class RoutesDto
+    {
+        public int WagonPool { get; set; } = 6;
+        public int WagonsPerWarehouse { get; set; } = 2;
+        public int ExtraWagonTimberCost { get; set; } = 40;
+        public int WagonRespawnSeconds { get; set; } = 15;
+        public int MinWagonsPerRoute { get; set; } = 1;
+        public int MaxWagonsPerRoute { get; set; } = 3;
+    }
+
+    private sealed class AlertDto
+    {
+        public int StockLowPermille { get; set; } = 200;
+        public int StockRearmPermille { get; set; } = 300;
+    }
+}

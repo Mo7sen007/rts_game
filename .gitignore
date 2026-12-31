@@ -1,0 +1,7 @@
+# Godot
+Game/.godot/
+
+# .NET
+**/bin/
+**/obj/
+*.user

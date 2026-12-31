@@ -1,0 +1,375 @@
+# Bread & Powder
+
+A logistics-first RTS prototype in Godot 4.8 (.NET) and C#.
+
+**Current stage: Stage 3 — roads, shipments and fighting over roads.** The
+pre-milestone-6 rework (Stages 1–3) is complete. Milestone 6 (enemy raiding AI
+and melee combat) is not started.
+
+The simulation and renderer are deliberately separate:
+
+```
+Sim/      Plain C# simulation. No Godot references.
+Game/     Godot project, code-drawn 2D view, JSON data.
+Tests/    xUnit tests for simulation rules.
+```
+
+The simulation runs at a fixed 10 ticks per second. The renderer paces it with a
+plain-C# `SimClock` that supports pause and 1×/2×/3× speed; orders are written
+straight into simulation state, so they work while paused. All movement,
+production, timers, supply and hunger use integer units with seeded RNG and
+stable ordering.
+
+## Run
+
+```bash
+./run.sh
+```
+
+`run.sh` rebuilds the C# assembly and starts Godot. Set `BP_NO_BUILD=1` to skip
+the build when nothing changed.
+
+### Note about this machine's .NET install
+
+Godot 4.8 Mono targets .NET 10. The system .NET SDK here is 11.0.101 but the
+matching .NET 11 runtime is not installed, so the system `dotnet` command fails
+to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
+`test.sh` put it first on `PATH`.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| Left-click a squad | Select it |
+| Left-drag | Box-select your squads |
+| Shift + click / drag | Add to / toggle selection |
+| Left-click a building | Select it: stock, construction progress and upgrade button |
+| Left-click a route arrow | Select that shipment: edit, pause, delete, waypoints |
+| Right-click a hex | Move selected squads there (replaces a Guard road order) |
+| `1` – `5` | Toolbar: Warehouse, Depot, Drop point, Road, Route |
+| Road tool (`4`) | Drag along hex edges to build or repair a road; release to order it |
+| Shift + drag / left-click | Build several roads / buildings in a row |
+| Route tool (`5`) | Click a source, then a destination, drag waypoints, then confirm |
+| Right-click in route draft | Remove the last waypoint (cancels the draft if none) |
+| `Enter` in route draft | Confirm the shipment |
+| Guard road | Select squads → card button → click a road segment |
+| `B` | Re-open the last building/drop tool, or cancel placement |
+| Right-click / `Esc` in a mode | Cancel the current mode |
+| `U` | Upgrade the hovered camp or depot (same as the card's Upgrade button) |
+| `G` | Jump the camera to the latest alert |
+| `Space` | Pause / resume (orders work while paused) |
+| `-` / `=` | Speed down / up (1×, 2×, 3×; resumes if paused) |
+| `Tab` | Show / hide supply fields |
+| `H` | Show / hide the controls overlay |
+| `F3` | Show / hide the debug overlay |
+| `WASD` / arrows, middle-drag, wheel, `Home` | Pan, zoom, fit the whole map |
+| Hover a hex | Tooltip: terrain, buildings, extractors, roads, wagons, loot, squads |
+
+The top bar holds timber, total stored food, wagon pool usage (`wagons used/cap`),
+a **+ Wagon · 40** button, Pause/Resume and 1×/2×/3× speed. The alert banner sits
+top-right; `[G]` jumps to the latest alert.
+
+## Roads
+
+- Pick the **Road** tool (`4`) and **drag** from a hex across hex edges. A preview
+  shows every segment with its cost and the total timber/time; release to order.
+  Backtracking the drag removes segments. Esc / right-click closes the tool.
+- Cost per segment is by **the hex being entered**: grass 5, forest 8, hills 8,
+  swamp 12, mountain 15. Entering a water hex is a bridge span at 30. Any
+  segment touching water is a bridge.
+- Timber is paid up front. Segments are then built **one at a time in order from
+  the start**, 2 s per segment.
+- Destroyed segments you own are **repaired** when your drag covers them: 40%
+  of the segment's stored build cost (rounded down), 3 s per segment, and the
+  repair pauses while any enemy squad is within 1 hex of the segment. Destroyed
+  enemy or neutral-rubble segments are rebuilt at full price under your flag.
+  Dragging over existing or queued segments skips them at no cost.
+- **Squad speed:** both sides move 30% faster on any active road (step cost 769
+  instead of the terrain move cost). Wagons move **2.0 hexes/s** on roads and
+  **0.8 ÷ terrain move cost** off-road (grass 0.8, forest 0.47, hills 0.57,
+  mountain/swamp 0.4). Water can only be crossed along an active bridge.
+- **Supply:** roads still cost 0.6 supply per step, so they stretch supply
+  fields. A bridge also lets a field cross water.
+- **Sabotage:** an enemy squad standing on either endpoint of one of your
+  segments accumulates sabotage. After 5 s (10 s for a bridge) the segment is
+  destroyed; the progress bar is drawn on the segment and the owner gets an
+  alert. Standing off the segment resets the progress.
+- **Repair** needs no enemy nearby; **Guard road** (squad card button, then click
+  a road segment) sends the selected squads to patrol between the segment's
+  passable endpoints. A guarding squad of the owner freezes enemy sabotage on
+  every segment with an endpoint within 1 hex of the guard's current hex, and a
+  gold dot marks guarded segments.
+
+## Shipments
+
+Wagons only ever move on shipments you create; there are no automatic extractor
+wagons any more.
+
+1. Pick **Route** (`5`) and click a source (gold rings mark valid choices):
+   - a farm or lumber camp (ships its resource), or
+   - a town or warehouse (ships food from its stock).
+2. Click a destination:
+   - from a farm/lumber camp: a completed town or warehouse;
+   - from a town/warehouse: a completed town, warehouse, depot or camp (not the
+     same building).
+   Drop points are one-off deliveries and never need a route.
+3. The fastest path (wagon travel time) is suggested. **Drag on the map** to add
+   a waypoint (drag an existing diamond to move it); right-click removes the
+   last waypoint. The path is recomputed through the waypoints in order.
+4. In the draft panel choose **1–3 wagons** (limited by the shared pool),
+   **priority** (Low/Normal/High) and **if road cut** policy (Detour/Wait), then
+   press **Create shipment** or `Enter`.
+5. Click any route arrow to open its card: change wagons, priority, cut policy,
+   pause/resume, **Edit waypoints** (same drag editor, applies on confirm) or
+   delete. Enemy routes show a read-only card.
+
+**How a shipment runs**
+- Each wagon cycles: wait at the source → **load 3 s** (cargo is taken from the
+  source when loading starts) → drive through waypoints to the destination →
+  **unload 3 s** (destination waste applies; leftover that does not fit rides
+  back to the source) → drive back empty → repeat.
+- Food deliveries apply the destination's waste: town/warehouse 0%, depot 10%,
+  camp 25%. Timber from lumber camps becomes spendable timber at a town or
+  warehouse. Farm/town shipments carry food only.
+- Higher-priority shipments load first when several wagons compete for the same
+  source stock. Shipments are otherwise updated in priority then creation order.
+- **If a road on the committed path is cut:**
+  - **Detour (default):** recompute the fastest path through the same waypoints.
+    On land this may simply mean crossing the broken segment as slow off-road
+    ground (broken road edges are ordinary terrain); if no path exists the
+    shipment is **BLOCKED · no route**.
+  - **Wait:** keep the route and hold every wagon until the cut commits are
+    active again (repaired). The shipment is **BLOCKED · road cut** meanwhile.
+- Route warnings are drawn on the map with the reason: `BLOCKED · road cut —
+  waiting for repair`, `BLOCKED · no route`, `STARVED · source empty`,
+  `FULL · destination full`, `PAUSED`.
+
+**Wagon pool**
+- Shared per faction: 6 at start, **+2 per completed warehouse**, and extra
+  wagons at **40 timber** each (top-bar button). Every non-deleted shipment's
+  wagon count (including slots waiting to respawn) counts against the pool.
+- Destroyed wagons drop their cargo as loot and **return after 15 s** at the
+  source of the shipment they belonged to.
+
+**Supply coverage: full reach, effective reach and weak spots**
+- Every completed building has two fields. **Full coverage** is its reach at full
+  stock and never shrinks; it is the stable planning area drawn with a soft team
+  border. All building reach values are multiplied by
+  `supply.reachScalePermille` (currently **400**, i.e. coverage reduced by 60%):
+  town 8.8, warehouse 6.4, depot 4, camp 2, drop point 0.4 hex-equivalents.
+- **Effective coverage** is the field at the current stock, rounded to the nearest
+  **5% band** (`supply.fieldBandPermille` 50) so the boundary moves in coarse
+  steps instead of after every ration. Troops are fed only inside effective
+  coverage of a building that has food (`FieldHexes`).
+- Map legend per hex:
+  - **solid team tint** — inside effective coverage of a linked building;
+  - **hatched amber on team tint** — inside effective coverage, but the supplying
+    building is unlinked/running on local stock;
+  - **crossed hex (`X`)** — inside full coverage but currently lost because stock
+    is too low for that distance (the weak spot); stock bars and cards show why.
+- Hovering any hex explains it in words: effective/linked, effective on local
+  stock, “within Town full reach, lost while stock is low (x/y)”, or outside
+  coverage (carried rations only). This works even with the overlay hidden (`Tab`).
+- A band change can drop an edge hex out of support; a squad there keeps its
+  rations and becomes unsupported without losing food. Emptying a building keeps
+  its crossed full coverage visible until it is restocked.
+
+**Linking and "needs route"**
+- A town is always linked. Any other supply building (warehouse, depot, camp)
+  is **linked only while it has an unblocked, active incoming shipment from a
+  town or warehouse**. A paused or blocked incoming route leaves it unlinked
+  (hatched field, "running on stock").
+- A completed supply building with no incoming shipment at all shows a **needs
+  route** badge; extractors show it until they have an outgoing shipment.
+- Drop points always run on local stock and never show the badge.
+
+## Enemy logistics on Two Fords
+
+The map JSON defines enemy starting roads, a front depot and four enemy
+shipments (5 of the enemy's 6 wagons):
+
+- `Cinder Field Run` — enemy farm → Ashford, 1 wagon.
+- `Hollow Pines Haul` — enemy lumber camp → Ashford, 1 wagon.
+- `South Road Run` — Ashford → enemy front depot **Hollow Ford**, 2 wagons,
+  high priority, **Wait** on cut, 5 hops along the short exposed road
+  (35 timber ×5).
+- `East Loop Run` — Ashford → Hollow Ford, 1 wagon, low priority, **Detour**,
+  15 hops along the enemy-owned road hugging the eastern map edge.
+
+Park a squad on the short enemy road for 5 s and it collapses: `South Road Run`
+blocks (and shows it on the map), while the long eastern loop keeps the depot
+linked. The two old ford crossings remain neutral pre-built roads that cannot
+be sabotaged.
+
+## Alerts
+
+The latest alert is shown top-right and `G` jumps the camera to it. Alerts are
+edge-triggered per situation:
+
+| Alert | Fires when |
+| --- | --- |
+| `ROAD` | one of your road or bridge segments is destroyed |
+| `SHIPMENT` | one of your shipments becomes blocked (road cut / no route) |
+| `STOCK` | one of your completed buildings' food crosses down to 20% of capacity (re-arms above 30%) |
+| `HUNGER` | one of your squads runs out of food and becomes hungry |
+
+## Other rules
+
+- **Squads** eat 1 food per **3 s** and carry 6 rations (18 s). Inside a friendly
+  field with stock they eat from the building, refill their carried food and
+  gain +20% speed. Outside supply they eat carried food; at zero they are
+  hungry (−25% speed, waived when heading to a friendly stocked field), then
+  starving after 45 s and lose 2% health every 5 s.
+- **Fields** shrink with stock in 5% bands and grow with deliveries; full
+  coverage (at full stock) is always shown crossed where it is currently lost.
+  Reach is a budget spent on terrain supply cost or road supply cost (0.6);
+  bridges can be crossed and also extend both fields.
+- **Economy:** town starts with **300** food (capacity 800) and you start with
+  **200** timber. New buildings start empty. Farms make 120 food/min, lumber
+  camps 90 timber/min into 120-cap buffers that start at 60.
+- **Drop points:** `3` dispatches a special 70-load wagon from the nearest
+  town/warehouse with 40 food for 30 timber; it arrives with 35% lost
+  (26 food + 19 timber), waits 20 s for a friendly squad within 1 hex, and
+  returns (full refund) otherwise. Accepted drops become camps automatically
+  with a nearby squad and 15 local timber (15 s, pauses without a squad).
+  Camps → depots (60 timber, 30 s) and depots → warehouses (150 timber, 60 s)
+  upgrade in place via the card button or `U`, preserving absolute stock.
+- **Raiding:** any squad adjacent to an enemy wagon destroys it and the cargo
+  drops as loot; adjacent squads eat looted food. No combat or enemy AI yet.
+
+## Screen layout and symbols
+
+- Slim top bar, hover tooltip near the cursor, bottom toolbar with costs/reasons,
+  bottom-left card (squad, building or shipment) / route draft panel above the
+  toolbar, notice pill, alert banner, `H` help overlay, `F3` debug overlay.
+- Strong blue = yours, red = enemy. Squads are shields with a badge letter;
+  buildings are team-bordered squares with letters (`T W D C X`); extractors are
+  circles with a grain/log icon; wagons are carts with resource icons; loot is a
+  crate with icons. Terrain letters are drawn only when zoomed in or hovered.
+  Supply coverage is team-tinted (see above); `Tab` toggles the overlay.
+- **Drop points** stand out on the map: an inbound drop is a dashed gold square
+  with a gold supply crate and a downward chevron; a delivered drop point is a
+  square with `X`, a gold outer ring and a small crate pip, plus food and timber
+  bars, a gold wait bar while the wagon waits for a squad, and a conversion bar
+  while it becomes a camp. Its full/effective micro-field uses the same
+  tint/hatch/cross rules (at 26/40 food only its own hex is effective; the
+  neighbours are crossed weak spots). Clicking a drop point shows its stock,
+  local timber and wait/convert status in the card.
+- **Routes and roads fade unless focused.** Unfocused routes are thin and faint
+  with sparse small arrows (enemy routes fainter still); focused routes (selected,
+  hovered, being edited, or attached to the selected building) are bold with a
+  gold halo when selected. Roads are faded and thinner by default and become
+  full strength when they are committed by a focused route, hovered, used by the
+  Road tool preview, or targeted by Guard road. Construction, repair, sabotage
+  and destroyed-road marks stay readable regardless. Unfocused route warnings
+  collapse to a small `!` icon; the full reason text appears when the route is
+  selected, hovered or related. Wagon tokens and moving carts stay fully visible
+  (wagon leg lines are no longer drawn).
+
+## Tests
+
+```bash
+./test.sh
+```
+
+119 xUnit tests cover balance loading and validation, hex rules and A* (squad
+and wagon cost models, bridges), movement, buildings, supply fields (raw budget
+shrinkage, 5% band rounding, full vs effective coverage, per-faction lost/linked
+precedence, edge-squad support across band changes, drop-point micro-fields,
+roads extending both fields), roads
+(costs by terrain/bridge, sequential construction, repair at 40% pausing near
+enemies, sabotage timers and alerts, Guard road stopping sabotage, roads
+stretching fields), shipments (endpoint/pool/wagon validation, loading and
+unloading timers, road and off-road speeds, priority ordering, source-empty and
+destination-full warnings, edit/pause/delete, pool growth and buying wagons,
+wait-policy cut blocking + unlink + repair resume, detour re-routing over cut roads
+and over newly built roads, blocked-no-route with bridge loss and recovery, pause/resume
+mid-route, the enemy
+map logistics and cutting its short route, alerts, drop points, camps, upgrades,
+raiding, starvation and deterministic logistics.
+
+## Data
+
+- `Game/data/balance.json`
+  - `road`: `supplyCost` 600; `terrainCosts` G5 F8 H8 S12 M15; `bridgeCost` 30;
+    `buildSecondsPerSegment` 2; `repairSecondsPerSegment` 3;
+    `repairCostPermille` 400; `sabotageSeconds` 5; `bridgeSabotageSeconds` 10;
+    `guardRadius` 1; `squadSpeedBonusPermille` 300.
+  - `logistics`: `wagonCapacity` 60; `wagonRoadSpeedPermillePerSecond` 2000;
+    `wagonOffroadSpeedPermillePerSecond` 800; `loadSeconds` 3; `unloadSeconds` 3;
+    drop-off settings; `lootFoodPerTick`; `dropWagonCapacity` 70;
+    `dropAcceptRadius`; `campBuildRadius`.
+  - `routes`: `wagonPool` 6; `wagonsPerWarehouse` 2; `extraWagonTimberCost` 40;
+    `wagonRespawnSeconds` 15; `minWagonsPerRoute` 1; `maxWagonsPerRoute` 3.
+  - `alerts`: `stockLowPermille` 200; `stockRearmPermille` 300.
+  - `supply`: `fieldBandPermille` 50 — stock is rounded to the nearest 5% of
+    building capacity for the effective field (at least one band while positive);
+    `reachScalePermille` 400 — global multiplier on every building's reach
+    (400 = all coverage reduced by 60%; applied to full and effective fields,
+    previews and drop points alike).
+  - `view`: besides camera/letters/spread: `unfocusedRouteAlphaPermille` 240,
+    `focusedRouteAlphaPermille` 920, `unfocusedRoadAlphaPermille` 380,
+    `focusedRoadAlphaPermille` 1000, `unfocusedRoadWidthPermille` 600,
+    `focusedRoadWidthPermille` 1000, `lostHexMarkAlphaPermille` 500.
+  - `squads.eatFoodEveryTicks` 30; `economy.startingTimber` 200;
+    `economy.townStartingFood` 300; plus clock rules from Stage 1.
+- `Game/data/maps/two_fords.json`: 30×20 terrain, sites, a starting enemy depot
+  (`buildings`), neutral ford roads plus two enemy-owned roads (`roads` with
+  `owner`/`path`), four enemy `shipments`, starting squads.
+
+## Debug helpers
+
+- `BP_SCREENSHOT=/path.png`, `BP_DEBUG_LAYOUT=1`, `BP_DEBUG_INPUT=1`,
+  `BP_DEBUG_BUILD=depot` as before.
+
+## Assumptions and decisions
+
+1. **Destroyed roads are gone, not impassable:** a road segment can be cut to
+   rubble; land hexes remain passable off-road, water remains passable only via
+   an active bridge. "Detour" therefore re-runs the fastest path (often just
+   slowly over the broken segment); "Wait" holds for repair.
+2. **Road cost direction:** cost is by the hex being entered as the drag goes,
+   so a segment's stored build price (and its 40% repair price) depends on the
+   direction it was first built. Entering water costs 30; leaving water onto
+   land costs the land hex's price.
+3. **Repair is ordered with the Road tool** by dragging over destroyed own
+   segments; repair work pauses while an enemy squad is within 1 hex.
+4. **Only opposing squads sabotage roads owned by Player/Enemy**; neutral map
+   roads are permanent. Enemy roads are never repaired automatically (there is
+   no enemy AI yet), so cutting them sticks.
+5. **Guard road patrols between the selected segment's passable endpoints**
+   (a bridge over water is guarded from its land end). Guarding freezes enemy
+   sabotage progress on segments with an endpoint within 1 hex of the guard.
+6. **Priority** decides which shipment loads first when stock is short; wagons
+   still belong to the shipment that allocated them. Editing cannot exceed the
+   shared pool; deleting or shrinking a shipment returns its wagons at once.
+   Destroyed wagons stay allocated and return to the same shipment after 15 s.
+7. **Town/warehouse-to-supply shipments carry food only**; timber becomes
+   spendable at a town or warehouse. Town/warehouse-to-town/warehouse food
+   transfers are allowed; farms/lumber camps can only ship to towns/warehouses.
+8. **A town is always linked**; drop points are always local-stock. Buildings
+   and extractors without any route show "needs route".
+9. **Drop points remain one-off dispatches**, and drop wagons now use the same
+   road/off-road wagon speeds (no loading timer for them).
+10. **Pause and speed live in the game layer** (`SimClock`); simulation results
+    stay deterministic at any speed.
+11. **Top-bar food is total stored food** across your completed buildings.
+12. **Field preview for a new building shows unlinked** (it needs a route first).
+13. **Old automatic extractor wagons, old wagon respawn (10 s) and old
+    safe-reach linking are gone**, replaced by shipments and route-based linking.
+14. **Effective supply fields are quantized into 5% bands** (rounded to nearest,
+    minimum one band while stock > 0) to stop the boundary flickering after every
+    ration. Full coverage at full stock is stable and shown with crossed hexes
+    where it is currently lost. Feeding still follows the effective field, so a
+    band drop (or stock reaching zero) can leave an edge squad unsupported without
+    costing it rations.
+15. **Overlay states are per faction** and aggregate as Linked > Unlinked > Lost;
+    lost cells from one building never hide effective coverage of another.
+16. **Drop-point markers**: inbound drops use a dashed square with a crate and
+    chevron; delivered drop points use a gold ring, `X` and a crate pip, with
+    wait/conversion bars. The `X` letter remains the drop-point building glyph.
+    With the 60% coverage reduction the drop point's 0.4-hex reach covers only
+    its own hex at full and effective stock.
+17. **Routes/roads fade unless focused** (selected, hovered, edited, or attached
+    to the selected building; roads also focus on hover/guard target/selected
+    route commits). Unfocused warnings show as `!` icons; full text needs focus.

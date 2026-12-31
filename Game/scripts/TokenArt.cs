@@ -1,0 +1,410 @@
+using BreadAndPowder.Sim;
+using Godot;
+using System;
+using System.Collections.Generic;
+
+namespace BreadAndPowder.Game;
+
+/// <summary>
+/// Shared code-drawn tokens, shapes and icons. One glyph means one thing:
+/// a grain ear is always food, stacked logs are always timber, letters belong
+/// to buildings and squad badges, and carts have icons instead of letters.
+/// </summary>
+public static class TokenArt
+{
+    public static readonly Color PlayerTeam = Color.FromHtml("3b8eea");
+    public static readonly Color EnemyTeam = Color.FromHtml("e0453a");
+    public static readonly Color NeutralTeam = Color.FromHtml("b8b2a2");
+
+    public static readonly Color FoodColor = Color.FromHtml("9fd37c");
+    public static readonly Color TimberColor = Color.FromHtml("c9a66b");
+    public static readonly Color FoodIconColor = Color.FromHtml("b6e58f");
+    public static readonly Color TimberIconColor = Color.FromHtml("f0cf9a");
+
+    public static readonly Color Ink = new(0.045f, 0.055f, 0.062f, 0.97f);
+    public static readonly Color InkShadow = new(0f, 0f, 0f, 0.38f);
+    public static readonly Color Paper = Color.FromHtml("f4ecd8");
+    public static readonly Color Gold = Color.FromHtml("f2cf6b");
+    public static readonly Color Good = Color.FromHtml("8fd16a");
+    public static readonly Color Warning = Color.FromHtml("f0a04b");
+    public static readonly Color Danger = Color.FromHtml("ee5f52");
+
+    /// <summary>
+    /// Edge i of HexMapView.HexPolygon (corner i to corner i+1) faces this
+    /// axial neighbour. Corners start top-right and run clockwise.
+    /// </summary>
+    public static readonly Hex[] EdgeNeighborDirections =
+    {
+        new(1, 0),   // east: top-right to bottom-right
+        new(0, 1),   // south-east: bottom-right to bottom
+        new(-1, 1),  // south-west: bottom to bottom-left
+        new(-1, 0),  // west: bottom-left to top-left
+        new(0, -1),  // north-west: top-left to top
+        new(1, -1),  // north-east: top to top-right
+    };
+
+    private static readonly Vector2[] ShieldShape =
+    {
+        new(-0.82f, -0.82f),
+        new(0.82f, -0.82f),
+        new(0.96f, -0.05f),
+        new(0.62f, 0.55f),
+        new(0.0f, 0.95f),
+        new(-0.62f, 0.55f),
+        new(-0.96f, -0.05f),
+    };
+
+    public static Color Team(Faction owner) => owner switch
+    {
+        Faction.Player => PlayerTeam,
+        Faction.Enemy => EnemyTeam,
+        _ => NeutralTeam,
+    };
+
+    public static Color ResourceColor(ResourceType resource) =>
+        resource == ResourceType.Food ? FoodColor : TimberColor;
+
+    public static Color ResourceIconColor(ResourceType resource) =>
+        resource == ResourceType.Food ? FoodIconColor : TimberIconColor;
+
+    public static void DrawCenteredText(
+        CanvasItem canvas,
+        Font font,
+        string text,
+        Vector2 center,
+        int fontSize,
+        Color color,
+        int outline = 0)
+    {
+        Vector2 size = font.GetStringSize(text, HorizontalAlignment.Left, -1, fontSize);
+        float baseline = (font.GetAscent(fontSize) - font.GetDescent(fontSize)) * 0.5f;
+        var position = new Vector2(center.X - size.X * 0.5f, center.Y + baseline);
+        if (outline > 0)
+            canvas.DrawStringOutline(font, position, text, HorizontalAlignment.Left, -1, fontSize, outline, Ink);
+        canvas.DrawString(font, position, text, HorizontalAlignment.Left, -1, fontSize, color);
+    }
+
+    /// <summary>A grain ear: three pairs of kernels on a stalk. Always means food.</summary>
+    public static void DrawFoodIcon(CanvasItem canvas, Vector2 center, float radius, Color color)
+    {
+        float stemWidth = MathF.Max(1.4f, radius * 0.20f);
+        canvas.DrawLine(
+            new Vector2(center.X, center.Y + radius),
+            new Vector2(center.X, center.Y - radius * 0.90f),
+            color,
+            stemWidth,
+            true);
+
+        float kernelWidth = MathF.Max(1.6f, radius * 0.34f);
+        float[] heights = { 0.44f, 0.04f, -0.36f };
+        foreach (float height in heights)
+        {
+            float y = center.Y + radius * height;
+            float x0 = radius * 0.08f;
+            canvas.DrawLine(
+                new Vector2(center.X - x0, y),
+                new Vector2(center.X - radius * 0.62f, y - radius * 0.42f),
+                color,
+                kernelWidth,
+                true);
+            canvas.DrawLine(
+                new Vector2(center.X + x0, y),
+                new Vector2(center.X + radius * 0.62f, y - radius * 0.42f),
+                color,
+                kernelWidth,
+                true);
+        }
+
+        canvas.DrawLine(
+            new Vector2(center.X, center.Y - radius * 0.38f),
+            new Vector2(center.X, center.Y - radius * 0.96f),
+            color,
+            kernelWidth,
+            true);
+    }
+
+    /// <summary>Two stacked logs seen from the side with end grain. Always means timber.</summary>
+    public static void DrawTimberIcon(CanvasItem canvas, Vector2 center, float radius, Color color)
+    {
+        float length = radius * 1.86f;
+        float thickness = MathF.Max(2.2f, radius * 0.42f);
+        float gap = thickness * 0.92f;
+        float left = center.X - length * 0.5f;
+        float right = center.X + length * 0.5f;
+        Color endGrain = color.Lightened(0.28f);
+        Color heart = color.Darkened(0.35f);
+
+        float[] offsets = { gap * 0.55f, -gap * 0.55f };
+        foreach (float offset in offsets)
+        {
+            float y = center.Y + offset;
+            canvas.DrawLine(new Vector2(left, y), new Vector2(right, y), color, thickness, true);
+            canvas.DrawCircle(new Vector2(right, y), thickness * 0.5f, endGrain);
+            canvas.DrawCircle(new Vector2(right, y), thickness * 0.18f, heart);
+        }
+    }
+
+    public static void DrawResourceIcon(
+        CanvasItem canvas,
+        ResourceType resource,
+        Vector2 center,
+        float radius,
+        Color? color = null)
+    {
+        Color tint = color ?? ResourceIconColor(resource);
+        if (resource == ResourceType.Food)
+            DrawFoodIcon(canvas, center, radius, tint);
+        else
+            DrawTimberIcon(canvas, center, radius, tint);
+    }
+
+    /// <summary>
+    /// A wagon: dark cart bed with a thick team border, two wheels, a drawbar
+    /// and resource icons inside the bed. No letters.
+    /// </summary>
+    public static void DrawCart(
+        CanvasItem canvas,
+        Vector2 center,
+        float scale,
+        Color team,
+        bool food,
+        bool timber)
+    {
+        float width = 34f * scale;
+        float height = 19f * scale;
+        Vector2 bedCenter = center + new Vector2(0f, -3f * scale);
+        var bed = new Rect2(
+            bedCenter - new Vector2(width * 0.5f, height * 0.5f),
+            new Vector2(width, height));
+
+        // Drawbar pointing forward (right).
+        Vector2 hitchStart = bedCenter + new Vector2(width * 0.5f, 1.5f * scale);
+        Vector2 hitchEnd = bedCenter + new Vector2(width * 0.5f + 8f * scale, 5f * scale);
+        canvas.DrawLine(hitchStart, hitchEnd, Ink, 3.4f * scale, true);
+        canvas.DrawLine(hitchStart, hitchEnd, team, 1.6f * scale, true);
+
+        // Wheels sit behind the lower edge of the bed.
+        float wheelRadius = 5.4f * scale;
+        float[] wheelX = { -9.5f, 9.5f };
+        foreach (float dx in wheelX)
+        {
+            Vector2 wheel = bedCenter + new Vector2(dx * scale, height * 0.5f + 3.2f * scale);
+            canvas.DrawCircle(wheel + new Vector2(0f, 1.2f * scale), wheelRadius + 1.2f * scale, InkShadow);
+            canvas.DrawCircle(wheel, wheelRadius, Ink);
+            canvas.DrawCircle(wheel, wheelRadius * 0.42f, team);
+        }
+
+        // Cart body.
+        canvas.DrawRect(new Rect2(bed.Position + new Vector2(1.5f, 2.5f) * scale, bed.Size), InkShadow);
+        canvas.DrawRect(bed, Ink);
+        canvas.DrawRect(bed, team, false, 3.2f * scale, true);
+
+        // Cargo icons inside the bed.
+        if (food && timber)
+        {
+            DrawFoodIcon(canvas, bedCenter + new Vector2(-7.6f * scale, 0f), 5.0f * scale, FoodIconColor);
+            DrawTimberIcon(canvas, bedCenter + new Vector2(7.8f * scale, 0f), 4.8f * scale, TimberIconColor);
+        }
+        else if (food)
+        {
+            DrawFoodIcon(canvas, bedCenter, 6.4f * scale, FoodIconColor);
+        }
+        else if (timber)
+        {
+            DrawTimberIcon(canvas, bedCenter, 6.0f * scale, TimberIconColor);
+        }
+    }
+
+    /// <summary>Closed rounded-rectangle path (first point repeated at the end).</summary>
+    public static Vector2[] RoundedRectPath(Rect2 rect, float radius, int segments = 4)
+    {
+        radius = Math.Min(radius, Math.Min(rect.Size.X, rect.Size.Y) * 0.5f);
+        var points = new List<Vector2>();
+        (Vector2 Corner, float StartDegrees)[] corners =
+        {
+            (new Vector2(rect.End.X - radius, rect.Position.Y + radius), -90f),
+            (new Vector2(rect.End.X - radius, rect.End.Y - radius), 0f),
+            (new Vector2(rect.Position.X + radius, rect.End.Y - radius), 90f),
+            (new Vector2(rect.Position.X + radius, rect.Position.Y + radius), 180f),
+        };
+
+        foreach ((Vector2 corner, float startDegrees) in corners)
+        {
+            for (int i = 0; i <= segments; i++)
+            {
+                float angle = Mathf.DegToRad(startDegrees + 90f * i / segments);
+                points.Add(corner + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius);
+            }
+        }
+
+        points.Add(points[0]);
+        return points.ToArray();
+    }
+
+    public static void DrawRoundedSquare(
+        CanvasItem canvas,
+        Vector2 center,
+        float half,
+        float radius,
+        Color fill,
+        Color border,
+        float borderWidth)
+    {
+        Vector2[] path = RoundedRectPath(
+            new Rect2(center - new Vector2(half, half), new Vector2(half * 2f, half * 2f)),
+            radius);
+        if (fill.A > 0f)
+        {
+            var fillPoints = new Vector2[path.Length - 1];
+            Array.Copy(path, fillPoints, fillPoints.Length);
+            canvas.DrawColoredPolygon(fillPoints, fill);
+        }
+
+        if (borderWidth > 0f)
+            canvas.DrawPolyline(path, border, borderWidth, true);
+    }
+
+    /// <summary>
+    /// A wooden supply crate with a coloured border. With <paramref name="incoming"/>
+    /// a small chevron below it marks an inbound drop.
+    /// </summary>
+    public static void DrawSupplyCrate(CanvasItem canvas, Vector2 center, float half, Color border, bool incoming = false)
+    {
+        DrawRoundedSquare(canvas, center + new Vector2(1f, 1.8f), half, half * 0.28f, InkShadow, new Color(0, 0, 0, 0), 0f);
+        DrawRoundedSquare(canvas, center, half, half * 0.28f, Color.FromHtml("5d4426"), border, MathF.Max(1.8f, half * 0.34f));
+        canvas.DrawLine(
+            center + new Vector2(-half * 0.70f, -half * 0.05f),
+            center + new Vector2(half * 0.70f, -half * 0.05f),
+            new Color(0.18f, 0.12f, 0.06f, 0.65f),
+            MathF.Max(1.2f, half * 0.16f),
+            true);
+        canvas.DrawLine(
+            center + new Vector2(0f, -half * 0.70f),
+            center + new Vector2(0f, half * 0.70f),
+            new Color(border.R, border.G, border.B, 0.85f),
+            MathF.Max(1.4f, half * 0.18f),
+            true);
+
+        if (!incoming) return;
+        Vector2 chevron = center + new Vector2(0f, half + 8f);
+        float w = MathF.Max(4.5f, half * 0.62f);
+        canvas.DrawLine(chevron + new Vector2(-w, -w * 0.55f), chevron + new Vector2(0f, w * 0.45f), border, 2.6f, true);
+        canvas.DrawLine(chevron + new Vector2(w, -w * 0.55f), chevron + new Vector2(0f, w * 0.45f), border, 2.6f, true);
+    }
+
+    /// <summary>Closed shield path for squads (first point repeated at the end).</summary>
+    public static Vector2[] ShieldPath(Vector2 center, float radius)
+    {
+        var points = new Vector2[ShieldShape.Length + 1];
+        for (int i = 0; i < ShieldShape.Length; i++)
+            points[i] = center + ShieldShape[i] * radius;
+        points[^1] = points[0];
+        return points;
+    }
+
+    public static void DrawShield(
+        CanvasItem canvas,
+        Vector2 center,
+        float radius,
+        Color fill,
+        Color outline,
+        float outlineWidth)
+    {
+        Vector2[] path = ShieldPath(center, radius);
+        var fillPoints = new Vector2[path.Length - 1];
+        Array.Copy(path, fillPoints, fillPoints.Length);
+        canvas.DrawColoredPolygon(fillPoints, fill);
+
+        // Inner highlight plate and dark rim give the token depth.
+        Vector2[] inner = ShieldPath(center + new Vector2(0f, -radius * 0.05f), radius * 0.78f);
+        var innerPoints = new Vector2[inner.Length - 1];
+        Array.Copy(inner, innerPoints, innerPoints.Length);
+        canvas.DrawColoredPolygon(innerPoints, new Color(1f, 1f, 1f, 0.10f));
+
+        canvas.DrawPolyline(path, outline, outlineWidth, true);
+    }
+
+    public static void DrawDashedCircle(
+        CanvasItem canvas,
+        Vector2 center,
+        float radius,
+        Color color,
+        float width = 2f,
+        int segments = 14)
+    {
+        for (int i = 0; i < segments; i++)
+        {
+            float start = Mathf.Tau * i / segments;
+            float end = start + Mathf.Tau / segments * 0.55f;
+            canvas.DrawArc(center, radius, start, end, 6, color, width, true);
+        }
+    }
+
+    public static void DrawDashedRoundedSquare(
+        CanvasItem canvas,
+        Vector2 center,
+        float half,
+        float radius,
+        Color color,
+        float width = 2.4f)
+    {
+        Vector2[] path = RoundedRectPath(
+            new Rect2(center - new Vector2(half, half), new Vector2(half * 2f, half * 2f)),
+            radius);
+        // Walk the path by length and draw dashes.
+        float dash = 7f;
+        float gap = 5f;
+        float travelled = 0f;
+        for (int i = 0; i < path.Length - 1; i++)
+        {
+            Vector2 a = path[i];
+            Vector2 b = path[i + 1];
+            float length = a.DistanceTo(b);
+            if (length <= 0.001f) continue;
+            float position = 0f;
+            while (position < length)
+            {
+                float period = Mathf.PosMod(travelled, dash + gap);
+                float remainingInPeriod = period < dash ? dash - period : dash + gap - period;
+                float step = Math.Min(remainingInPeriod, length - position);
+                if (period < dash)
+                {
+                    Vector2 from = a.Lerp(b, position / length);
+                    Vector2 to = a.Lerp(b, (position + step) / length);
+                    canvas.DrawLine(from, to, color, width, true);
+                }
+                position += step;
+                travelled += step;
+            }
+        }
+    }
+
+    public static void DrawBar(
+        CanvasItem canvas,
+        Vector2 origin,
+        float width,
+        float height,
+        float fraction,
+        Color fill)
+    {
+        var rect = new Rect2(origin, new Vector2(width, height));
+        canvas.DrawRect(new Rect2(origin - new Vector2(1f, 1f), new Vector2(width + 2f, height + 2f)), Ink);
+        canvas.DrawRect(rect, new Color(0.10f, 0.12f, 0.13f, 0.95f));
+        if (fraction <= 0f) return;
+        canvas.DrawRect(
+            new Rect2(origin, new Vector2(width * Mathf.Clamp(fraction, 0f, 1f), height)),
+            fill);
+    }
+
+    /// <summary>Offsets for tokens sharing one hex: one is centered, more form a ring.</summary>
+    public static Vector2 SharedHexOffset(int index, int count, float spread)
+    {
+        if (count <= 1) return Vector2.Zero;
+        float radius = count <= 3 ? spread : spread * 1.45f;
+        float angle = -Mathf.Pi * 0.5f + Mathf.Tau * index / count;
+        return new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius;
+    }
+
+    public static float SharedHexScale(int count) =>
+        count <= 1 ? 1f : count <= 3 ? 0.80f : 0.66f;
+}

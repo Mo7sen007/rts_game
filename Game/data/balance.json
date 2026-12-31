@@ -1,0 +1,214 @@
+{
+  "schemaVersion": 1,
+  "costScale": 1000,
+  "simulation": {
+    "ticksPerSecond": 10,
+    "seed": 1337
+  },
+  "road": {
+    "supplyCost": 600,
+    "terrainCosts": {
+      "G": 5,
+      "F": 8,
+      "H": 8,
+      "S": 12,
+      "M": 15
+    },
+    "bridgeCost": 30,
+    "buildSecondsPerSegment": 2,
+    "repairSecondsPerSegment": 3,
+    "repairCostPermille": 400,
+    "sabotageSeconds": 5,
+    "bridgeSabotageSeconds": 10,
+    "guardRadius": 1,
+    "squadSpeedBonusPermille": 300
+  },
+  "terrain": [
+    {
+      "code": "G",
+      "name": "Grass",
+      "moveCost": 1000,
+      "supplyCost": 1000,
+      "passable": true
+    },
+    {
+      "code": "F",
+      "name": "Forest",
+      "moveCost": 1700,
+      "supplyCost": 1200,
+      "passable": true
+    },
+    {
+      "code": "H",
+      "name": "Hills",
+      "moveCost": 1400,
+      "supplyCost": 1200,
+      "passable": true
+    },
+    {
+      "code": "M",
+      "name": "Mountain",
+      "moveCost": 2000,
+      "supplyCost": 1500,
+      "passable": true
+    },
+    {
+      "code": "S",
+      "name": "Swamp",
+      "moveCost": 2000,
+      "supplyCost": 1600,
+      "passable": true
+    },
+    {
+      "code": "~",
+      "name": "Deep water",
+      "moveCost": 1000,
+      "supplyCost": 1000,
+      "passable": false
+    }
+  ],
+  "buildings": [
+    {
+      "key": "town",
+      "letter": "T",
+      "name": "Town",
+      "reach": 22,
+      "foodStock": 800,
+      "wastePermille": 0,
+      "timberCost": 0,
+      "buildTimeSeconds": 0,
+      "starting": true,
+      "buildable": false
+    },
+    {
+      "key": "warehouse",
+      "letter": "W",
+      "name": "Warehouse",
+      "reach": 16,
+      "foodStock": 500,
+      "wastePermille": 0,
+      "timberCost": 150,
+      "buildTimeSeconds": 60,
+      "upgradesTo": null,
+      "buildable": true
+    },
+    {
+      "key": "depot",
+      "letter": "D",
+      "name": "Depot",
+      "reach": 10,
+      "foodStock": 200,
+      "wastePermille": 100,
+      "timberCost": 60,
+      "buildTimeSeconds": 30,
+      "upgradesTo": "warehouse",
+      "buildable": true
+    },
+    {
+      "key": "camp",
+      "letter": "C",
+      "name": "Camp",
+      "reach": 5,
+      "foodStock": 80,
+      "wastePermille": 250,
+      "timberCost": 15,
+      "buildTimeSeconds": 15,
+      "upgradesTo": "depot",
+      "buildable": false
+    },
+    {
+      "key": "drop_point",
+      "letter": "X",
+      "name": "Drop point",
+      "reach": 1,
+      "foodStock": 40,
+      "wastePermille": 350,
+      "timberCost": 0,
+      "buildTimeSeconds": 0,
+      "upgradesTo": null,
+      "buildable": false
+    }
+  ],
+  "squads": {
+    "eatFoodEveryTicks": 30,
+    "carriedFood": 6,
+    "speedPermillePerSecond": 1000,
+    "suppliedSpeedBonusPermille": 200,
+    "hungrySpeedPenaltyPermille": 250,
+    "hungryTicks": 450,
+    "starveDamagePermille": 20,
+    "starveDamageEveryTicks": 50,
+    "maxHealthPermille": 1000
+  },
+  "logistics": {
+    "wagonCapacity": 60,
+    "wagonRoadSpeedPermillePerSecond": 2000,
+    "wagonOffroadSpeedPermillePerSecond": 800,
+    "loadSeconds": 3,
+    "unloadSeconds": 3,
+    "dropOffFood": 40,
+    "dropOffTimber": 30,
+    "dropOffLossPermille": 350,
+    "dropOffWaitSeconds": 20,
+    "lootFoodPerTick": 1,
+    "dropWagonCapacity": 70,
+    "dropAcceptRadius": 1,
+    "campBuildRadius": 1
+  },
+  "economy": {
+    "startingTimber": 200,
+    "townStartingFood": 300
+  },
+  "clock": {
+    "speedMultipliers": [1, 2, 3],
+    "maxCatchUpSteps": 8
+  },
+  "routes": {
+    "wagonPool": 6,
+    "wagonsPerWarehouse": 2,
+    "extraWagonTimberCost": 40,
+    "wagonRespawnSeconds": 15,
+    "minWagonsPerRoute": 1,
+    "maxWagonsPerRoute": 3
+  },
+  "alerts": {
+    "stockLowPermille": 200,
+    "stockRearmPermille": 300
+  },
+  "supply": {
+    "fieldBandPermille": 50,
+    "reachScalePermille": 400
+  },
+  "view": {
+    "cameraFitPaddingPermille": 930,
+    "terrainLettersAtZoomPermille": 1150,
+    "sharedHexSpread": 15,
+    "unfocusedRouteAlphaPermille": 240,
+    "focusedRouteAlphaPermille": 920,
+    "unfocusedRoadAlphaPermille": 380,
+    "focusedRoadAlphaPermille": 1000,
+    "unfocusedRoadWidthPermille": 600,
+    "focusedRoadWidthPermille": 1000,
+    "lostHexMarkAlphaPermille": 500
+  },
+  "extractors": [
+    {
+      "key": "farm",
+      "letter": "P",
+      "name": "Farm",
+      "resource": "food",
+      "productionPerMinute": 120,
+      "bufferCapacity": 120,
+      "startingBuffer": 60
+    },
+    {
+      "key": "lumber",
+      "letter": "L",
+      "name": "Lumber camp",
+      "resource": "timber",
+      "productionPerMinute": 90,
+      "bufferCapacity": 120,
+      "startingBuffer": 60
+    }
+  ]
+}

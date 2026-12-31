@@ -1,0 +1,172 @@
+using System.Collections.Generic;
+
+namespace BreadAndPowder.Sim;
+
+public enum SupplyCellState
+{
+    /// <summary>Inside the effective field of an unlinked building (runs on local stock).</summary>
+    Unlinked,
+    /// <summary>Inside the effective field of a linked building.</summary>
+    Linked,
+    /// <summary>Inside a building's full coverage, but outside every effective field right now.</summary>
+    Lost,
+}
+
+/// <summary>
+/// Computes supply fields. Every completed building has two fields:
+/// - full coverage at full stock (the stable planning area), and
+/// - effective coverage at the current stock quantized into bands, so the
+///   boundary moves in coarse readable steps instead of every single ration.
+/// Field reach is a budget spent on terrain or road supply cost; active roads
+/// (including bridges) cost 0.6 and can be crossed. Whether a building is
+/// linked is decided by its incoming shipments (Simulation.UpdateBuildingLinks)
+/// and decides whether its effective field is drawn solid or hatched.
+/// </summary>
+public sealed class SupplySystem
+{
+    private static readonly HashSet<Hex> Empty = new();
+
+    private readonly HexMap _map;
+    private readonly Balance _balance;
+    private readonly RoadNetwork? _roads;
+    private readonly int _bandPermille;
+    private readonly int _reachScalePermille;
+    private readonly Dictionary<Hex, SupplyCellState> _overlayPlayer = new();
+    private readonly Dictionary<Hex, SupplyCellState> _overlayEnemy = new();
+
+    /// <summary>Player display overlay: effective coverage plus lost full coverage.</summary>
+    public IReadOnlyDictionary<Hex, SupplyCellState> Overlay => _overlayPlayer;
+    public IReadOnlyDictionary<Hex, SupplyCellState> OverlayFor(Faction faction) =>
+        faction == Faction.Enemy ? _overlayEnemy : _overlayPlayer;
+    public long Revision { get; private set; }
+
+    public SupplySystem(HexMap map, Balance balance, RoadNetwork? roads = null)
+    {
+        _map = map;
+        _balance = balance;
+        _roads = roads;
+        _bandPermille = balance.Supply.FieldBandPermille;
+        _reachScalePermille = balance.Supply.ReachScalePermille;
+    }
+
+    /// <summary>
+    /// Stock used for the effective field: rounded to the nearest band
+    /// (a permille of capacity), with any positive stock counting as at least
+    /// one band so a building always supplies its own hex while it has food.
+    /// </summary>
+    public int EffectiveStock(BuildingDef def, int stock)
+    {
+        if (stock <= 0 || def.FoodStock <= 0) return 0;
+        int band = Math.Max(1, def.FoodStock * _bandPermille / 1000);
+        int bands = (stock + band / 2) / band;
+        if (bands < 1) bands = 1;
+        return System.Math.Min(def.FoodStock, bands * band);
+    }
+
+    public void Recompute(IReadOnlyList<Building> buildings)
+    {
+        _overlayPlayer.Clear();
+        _overlayEnemy.Clear();
+
+        foreach (Building building in buildings)
+        {
+            if (!building.IsComplete)
+            {
+                building.SetSupply(false, Empty, Empty);
+                continue;
+            }
+
+            HashSet<Hex> full = ComputeField(building.Def, building.Position, building.Def.FoodStock);
+            int effectiveStock = EffectiveStock(building.Def, building.FoodStock);
+            HashSet<Hex> effective = effectiveStock <= 0
+                ? Empty
+                : ComputeField(building.Def, building.Position, effectiveStock);
+            building.SetSupply(building.IsLinked, effective, full);
+
+            Dictionary<Hex, SupplyCellState>? overlay = building.Owner switch
+            {
+                Faction.Player => _overlayPlayer,
+                Faction.Enemy => _overlayEnemy,
+                _ => null,
+            };
+            if (overlay is null) continue;
+
+            foreach (Hex hex in full)
+            {
+                SupplyCellState desired = effective.Contains(hex)
+                    ? (building.IsLinked ? SupplyCellState.Linked : SupplyCellState.Unlinked)
+                    : SupplyCellState.Lost;
+                if (!overlay.TryGetValue(hex, out SupplyCellState current) ||
+                    Rank(desired) > Rank(current))
+                    overlay[hex] = desired;
+            }
+        }
+
+        Revision++;
+    }
+
+    private static int Rank(SupplyCellState state) => state switch
+    {
+        SupplyCellState.Linked => 2,
+        SupplyCellState.Unlinked => 1,
+        _ => 0,
+    };
+
+    public HashSet<Hex> ComputeField(BuildingDef def, Hex origin, int stock)
+    {
+        var result = new HashSet<Hex>();
+        if (stock <= 0 || !_map.Contains(origin)) return result;
+
+        long budget = (long)def.Reach * _balance.CostScale * _reachScalePermille * stock /
+                      ((long)def.FoodStock * 1000);
+        var distance = new Dictionary<Hex, int> { [origin] = 0 };
+        var queue = new PriorityQueue<Hex, int>();
+        queue.Enqueue(origin, 0);
+        result.Add(origin);
+
+        while (queue.TryDequeue(out Hex current, out int currentCost))
+        {
+            if (!distance.TryGetValue(current, out int known) || currentCost != known)
+                continue;
+
+            foreach (Hex direction in Hex.Directions)
+            {
+                Hex next = current + direction;
+                if (!HexPathfinder.StepAllowed(_map, _roads, current, next)) continue;
+
+                bool onRoad = _roads is not null
+                    ? _roads.HasActiveRoad(current, next)
+                    : _map.HasRoad(current, next);
+                int stepCost = onRoad
+                    ? _balance.Road.SupplyCost
+                    : _map.TerrainAt(next)!.SupplyCost;
+                int nextCost = currentCost + stepCost;
+                if (nextCost > budget) continue;
+
+                if (distance.TryGetValue(next, out int previous) && nextCost >= previous)
+                    continue;
+
+                distance[next] = nextCost;
+                result.Add(next);
+                queue.Enqueue(next, nextCost);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Field a not-yet-built building would have at the given stock. A new
+    /// building has no incoming shipment yet, so it previews as unlinked
+    /// (running on local stock) until a route is created.
+    /// </summary>
+    public (bool Linked, HashSet<Hex> Field) Preview(
+        BuildingDef def,
+        Hex position,
+        Faction owner,
+        int stock)
+    {
+        var field = ComputeField(def, position, stock);
+        return (false, field);
+    }
+}

@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "name": "Two Fords",
+  "width": 30,
+  "height": 20,
+  "offset": "odd-r",
+  "terrainRows": [
+    "MMMMMMGGGGGGHHHG~~GGGGMMMMMMGG",
+    "MMMMMMMMGGGGHHHG~~GGGGGMMMMMMG",
+    "MMMMGMFFFFFGGHHG~~GGFFGGMMMMMM",
+    "MMMGGFFMMFFFGHHH~~GGFFFGGGMMMM",
+    "GGGGGFFMMFFFFGHH~~GGFFFFGGGGGG",
+    "GGGGFFFGFFFFGGGGGGFGFFFGGGGFFG",
+    "GGGGGGGGFFFFGGGG~~FFFFGGGGGFFG",
+    "GGGGGGGGGFFGGGGG~~FFFFFGGGGFFG",
+    "GGGGGGHHGGGHGGGG~~GFGGHHFFGGFF",
+    "GGGGGGHHHGGHGGGG~~GGGGHHFFFGGG",
+    "GGGGGGGHHHGGGGGGG~~GGGHHGGFFGG",
+    "GGGGGGGGHHHGGGGGG~~GGGHHHGGGGG",
+    "GGGFFGGGGHHHGGGGG~~GGGGHHGFFGG",
+    "GGGFFGGGGGHHGGGGG~~GGGHHFFGFFG",
+    "GGGGFFGGGGGGGGGGGHHHHHHHFFGFFG",
+    "GGGFFGGGGGGGGG~~~~~~~~SSGFFGFG",
+    "GGFFFSSGGGSGSS~~~~~~~~SSGGFFFF",
+    "GGGGGSSSGSSGSS~~~~~~~~SSGGGGGG",
+    "GGGGGGSSSSGGSS~~~~~~~~SSGSSGGG",
+    "GGGGGGGSSSSGSSGGG~~~~~GGSSSSGG"
+  ],
+  "sites": [
+    { "kind": "town", "owner": "player", "name": "Miller's Rest", "col": 4, "row": 10 },
+    { "kind": "town", "owner": "enemy", "name": "Ashford", "col": 25, "row": 10 },
+    { "kind": "farm", "owner": "player", "name": "South Field", "col": 7, "row": 13 },
+    { "kind": "lumber", "owner": "player", "name": "West Pines", "col": 5, "row": 5 },
+    { "kind": "farm", "owner": "enemy", "name": "Cinder Field", "col": 25, "row": 12 },
+    { "kind": "lumber", "owner": "enemy", "name": "Hollow Pines", "col": 27, "row": 5 }
+  ],
+  "buildings": [
+    { "kind": "depot", "owner": "enemy", "name": "Hollow Ford", "col": 24, "row": 14 }
+  ],
+  "roads": [
+    [[14, 5], [15, 5], [16, 5], [17, 5], [18, 5], [19, 5]],
+    [[16, 14], [17, 14], [18, 14], [19, 14], [20, 14], [21, 14], [22, 14]],
+    {
+      "owner": "enemy",
+      "path": [[25, 10], [25, 11], [25, 12], [25, 13], [25, 14], [24, 14]]
+    },
+    {
+      "owner": "enemy",
+      "path": [[25, 10], [26, 10], [27, 10], [28, 10], [29, 10], [29, 11], [29, 12], [29, 13], [29, 14], [29, 15], [28, 15], [27, 15], [26, 15], [25, 15], [25, 14], [24, 14]]
+    }
+  ],
+  "shipments": [
+    {
+      "name": "Cinder Field Run",
+      "owner": "enemy",
+      "source": [25, 12],
+      "destination": [25, 10],
+      "wagons": 1,
+      "priority": "normal",
+      "cutPolicy": "detour",
+      "waypoints": []
+    },
+    {
+      "name": "Hollow Pines Haul",
+      "owner": "enemy",
+      "source": [27, 5],
+      "destination": [25, 10],
+      "wagons": 1,
+      "priority": "normal",
+      "cutPolicy": "detour",
+      "waypoints": []
+    },
+    {
+      "name": "South Road Run",
+      "owner": "enemy",
+      "source": [25, 10],
+      "destination": [24, 14],
+      "wagons": 2,
+      "priority": "high",
+      "cutPolicy": "wait",
+      "waypoints": []
+    },
+    {
+      "name": "East Loop Run",
+      "owner": "enemy",
+      "source": [25, 10],
+      "destination": [24, 14],
+      "wagons": 1,
+      "priority": "low",
+      "cutPolicy": "detour",
+      "waypoints": [[29, 10], [29, 15], [26, 15]]
+    }
+  ],
+  "squads": [
+    { "name": "1st Foot", "owner": "player", "col": 6, "row": 10 },
+    { "name": "2nd Foot", "owner": "player", "col": 5, "row": 11 },
+    { "name": "Ashford Guard", "owner": "enemy", "col": 24, "row": 10 }
+  ]
+}

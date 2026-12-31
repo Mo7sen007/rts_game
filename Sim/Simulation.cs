@@ -1,0 +1,2711 @@
+namespace BreadAndPowder.Sim;
+
+/// <summary>
+/// Root of the deterministic simulation. Rendering code may read state and
+/// submit commands, but it must never mutate this object directly.
+/// </summary>
+public sealed class Simulation
+{
+    public Balance Balance { get; }
+    public HexMap Map { get; }
+    public SimRandom Random { get; }
+    public long TickCount { get; private set; }
+    public RoadNetwork Roads { get; }
+    public SupplySystem Supply { get; }
+
+    private readonly List<Squad> _squads = new();
+    private readonly Dictionary<int, Squad> _squadsById = new();
+    private readonly HexPathfinder _pathfinder;
+
+    private readonly List<Building> _buildings = new();
+    private readonly Dictionary<int, Building> _buildingsById = new();
+    private readonly Dictionary<Hex, Building> _buildingsByHex = new();
+
+    private readonly List<Extractor> _extractors = new();
+    private readonly Dictionary<int, Extractor> _extractorsById = new();
+    private readonly Dictionary<Hex, Extractor> _extractorsByHex = new();
+
+    private readonly List<Shipment> _shipments = new();
+    private readonly Dictionary<int, Shipment> _shipmentsById = new();
+
+    private readonly List<DropWagon> _dropWagons = new();
+    private readonly Dictionary<int, DropWagon> _dropWagonsById = new();
+
+    private readonly List<LootCrate> _lootCrates = new();
+    private readonly Dictionary<Hex, LootCrate> _lootByHex = new();
+
+    private readonly List<Alert> _alerts = new();
+    private readonly Dictionary<Faction, FactionEconomy> _economies = new();
+    private readonly Dictionary<Faction, int> _extraWagons = new();
+    private readonly List<SimEvent> _events = new();
+
+    private int _nextSquadId = 1;
+    private int _nextBuildingId = 1;
+    private int _nextExtractorId = 1;
+    private int _nextWagonId = 1;
+    private int _nextLootId = 1;
+    private int _nextDropWagonId = 1;
+    private int _nextShipmentId = 1;
+    private int _nextRoadProjectId = 1;
+    private int _nextAlertId = 1;
+
+    public IReadOnlyList<Squad> Squads => _squads;
+    public IReadOnlyList<Building> Buildings => _buildings;
+    public IReadOnlyList<Extractor> Extractors => _extractors;
+    public IReadOnlyList<Shipment> Shipments => _shipments;
+    public IReadOnlyList<DropWagon> DropWagons => _dropWagons;
+    public IReadOnlyList<LootCrate> LootCrates => _lootCrates;
+    public IReadOnlyList<Alert> Alerts => _alerts;
+    public Alert? LatestAlert => _alerts.Count > 0 ? _alerts[^1] : null;
+    public IReadOnlyList<SimEvent> Events => _events;
+
+    public Simulation(Balance balance, HexMap map, ulong? seed = null)
+    {
+        Balance = balance;
+        Map = map;
+        Random = new SimRandom(seed ?? balance.Seed);
+        Roads = new RoadNetwork(map);
+        _pathfinder = new HexPathfinder(map, balance, Roads);
+        Supply = new SupplySystem(map, balance, Roads);
+
+        foreach (Faction faction in new[] { Faction.Player, Faction.Enemy, Faction.Neutral })
+        {
+            int timber = faction == Faction.Neutral ? 0 : balance.Economy.StartingTimber;
+            _economies.Add(faction, new FactionEconomy(faction, timber));
+            _extraWagons.Add(faction, 0);
+        }
+
+        SeedStartingRoads(map);
+        SeedStartingBuildings();
+        SeedExtractors();
+        SeedSquads();
+        SeedStartingShipments();
+
+        RefreshLogistics(networkChanged: true, emitAlerts: false);
+    }
+
+    // ------------------------------------------------------------ construction
+
+    private void SeedStartingRoads(HexMap map)
+    {
+        foreach (MapRoad road in map.StartingRoads)
+        {
+            for (int i = 1; i < road.Path.Count; i++)
+            {
+                Hex a = road.Path[i - 1];
+                Hex b = road.Path[i];
+                var edge = new HexEdge(a, b);
+                if (Roads.HasStaticRoad(a, b) || Roads.SegmentAt(edge) is not null) continue;
+
+                bool bridge = IsBridgeEdge(edge);
+                RoadKind kind = bridge ? RoadKind.Bridge : RoadKind.Road;
+                int cost = RoadStepPrice(b, !Map.IsPassable(b));
+                int sabotageTicks = bridge
+                    ? Balance.Road.BridgeSabotageTicks
+                    : Balance.Road.SabotageTicks;
+                var segment = new RoadSegment(edge, road.Owner, kind, cost, sabotageTicks)
+                {
+                    State = RoadSegmentState.Active,
+                };
+                Roads.Put(segment);
+            }
+        }
+    }
+
+    private void SeedStartingBuildings()
+    {
+        BuildingDef? townDef = Balance.Buildings.TryGetValue("town", out BuildingDef? town)
+            ? town
+            : Balance.Buildings.Values.FirstOrDefault(b => b.IsStarting);
+
+        if (townDef is not null)
+        {
+            foreach (MapSite site in Map.Sites.Where(s => s.Kind == MapSiteKind.Town))
+            {
+                AddBuilding(new Building(
+                    _nextBuildingId++,
+                    townDef,
+                    site.Owner,
+                    site.Position,
+                    complete: true,
+                    initialFoodStock: Balance.Economy.TownStartingFood));
+            }
+        }
+
+        foreach (MapBuilding placed in Map.StartingBuildings)
+        {
+            if (!Balance.Buildings.TryGetValue(placed.Kind, out BuildingDef? def))
+                throw new InvalidDataException(
+                    $"map: starting building '{placed.Name}' has unknown kind '{placed.Kind}'.");
+            AddBuilding(new Building(
+                _nextBuildingId++,
+                def,
+                placed.Owner,
+                placed.Position,
+                complete: true));
+        }
+    }
+
+    private void SeedExtractors()
+    {
+        foreach (MapSite site in Map.Sites)
+        {
+            if (site.Kind is not (MapSiteKind.Farm or MapSiteKind.LumberCamp)) continue;
+
+            string key = site.Kind == MapSiteKind.Farm ? "farm" : "lumber";
+            if (!Balance.Extractors.TryGetValue(key, out ExtractorDef? extractorDef))
+                throw new InvalidDataException(
+                    $"map: no extractor definition '{key}' for site '{site.Name}'.");
+
+            var extractor = new Extractor(_nextExtractorId++, extractorDef, site.Owner, site.Position);
+            _extractors.Add(extractor);
+            _extractorsById.Add(extractor.Id, extractor);
+            _extractorsByHex.Add(extractor.Position, extractor);
+        }
+    }
+
+    private void SeedSquads()
+    {
+        foreach (SquadSpawn spawn in Map.StartingSquads)
+        {
+            var squad = new Squad(
+                _nextSquadId++,
+                spawn.Name,
+                spawn.Owner,
+                spawn.Position,
+                Balance.Squads);
+            _squads.Add(squad);
+            _squadsById.Add(squad.Id, squad);
+        }
+    }
+
+    private void SeedStartingShipments()
+    {
+        foreach (MapShipment ms in Map.StartingShipments)
+        {
+            RouteEndpoint source = ResolveSourceByHex(ms.Owner, ms.Source);
+            Building? destination = BuildingAt(ms.Destination);
+            if (destination is null || destination.Owner != ms.Owner)
+                throw new InvalidDataException(
+                    $"map: shipment '{ms.Name}' destination {ms.Destination} is not a {ms.Owner} building.");
+
+            ShipmentRejection rejection = ValidateEndpoints(
+                ms.Owner, source, destination.Id, out destination, out Extractor? extractor, out Building? sourceBuilding);
+            if (rejection != ShipmentRejection.None)
+                throw new InvalidDataException(
+                    $"map: shipment '{ms.Name}' has an invalid route ({rejection}).");
+
+            if (ms.Wagons < Balance.Routes.MinWagonsPerRoute || ms.Wagons > Balance.Routes.MaxWagonsPerRoute)
+                throw new InvalidDataException(
+                    $"map: shipment '{ms.Name}' has {ms.Wagons} wagons, outside the allowed range.");
+            if (ms.Wagons > FreeWagons(ms.Owner))
+                throw new InvalidDataException(
+                    $"map: shipment '{ms.Name}' needs {ms.Wagons} wagons but only {FreeWagons(ms.Owner)} are free.");
+
+            foreach (Hex waypoint in ms.Waypoints)
+            {
+                if (!Map.Contains(waypoint))
+                    throw new InvalidDataException(
+                        $"map: shipment '{ms.Name}' waypoint {waypoint} is outside the map.");
+            }
+
+            var stops = new List<Hex> { source.IsExtractor ? extractor!.Position : sourceBuilding!.Position };
+            stops.AddRange(ms.Waypoints);
+            stops.Add(destination!.Position);
+            if (_pathfinder.FindPathVia(stops, wagon: true) is null)
+                throw new InvalidDataException($"map: shipment '{ms.Name}' has no path.");
+
+            string sourceLabel = source.IsExtractor ? extractor!.Def.Name : sourceBuilding!.Def.Name;
+            ResourceType cargo = source.IsExtractor ? extractor!.Def.Resource : ResourceType.Food;
+            Shipment shipment = BuildShipment(
+                ms.Name, ms.Owner, source, destination, cargo, sourceLabel,
+                stops[0], ms.Wagons, ms.Priority, ms.CutPolicy, ms.Waypoints);
+            InitializeShipmentRoute(shipment);
+        }
+    }
+
+    private RouteEndpoint ResolveSourceByHex(Faction owner, Hex hex)
+    {
+        Extractor? extractor = _extractors.FirstOrDefault(e => e.Position == hex && e.Owner == owner);
+        if (extractor is not null) return RouteEndpoint.FromExtractor(extractor.Id);
+
+        Building? building = BuildingAt(hex);
+        if (building is not null && building.Owner == owner) return RouteEndpoint.FromBuilding(building.Id);
+        return new RouteEndpoint(0, 0);
+    }
+
+    // ------------------------------------------------------------ accessors
+
+    public Squad? GetSquad(int id) =>
+        _squadsById.TryGetValue(id, out Squad? squad) ? squad : null;
+
+    public Building? GetBuilding(int id) =>
+        _buildingsById.TryGetValue(id, out Building? building) ? building : null;
+
+    public Building? BuildingAt(Hex position) =>
+        _buildingsByHex.TryGetValue(position, out Building? building) ? building : null;
+
+    public Extractor? GetExtractor(int id) =>
+        _extractorsById.TryGetValue(id, out Extractor? extractor) ? extractor : null;
+
+    public Extractor? ExtractorAt(Hex position) =>
+        _extractorsByHex.TryGetValue(position, out Extractor? extractor) ? extractor : null;
+
+    public Shipment? GetShipment(int id) =>
+        _shipmentsById.TryGetValue(id, out Shipment? shipment) ? shipment : null;
+
+    public DropWagon? GetDropWagon(int id) =>
+        _dropWagonsById.TryGetValue(id, out DropWagon? wagon) ? wagon : null;
+
+    public IEnumerable<DropWagon> DropWagonsAt(Hex position) =>
+        _dropWagons.Where(wagon => wagon.Position == position ||
+                                   wagon.Phase == DropWagonPhase.Waiting &&
+                                   wagon.Target == position);
+
+    public LootCrate? LootAt(Hex position) =>
+        _lootByHex.TryGetValue(position, out LootCrate? crate) ? crate : null;
+
+    public FactionEconomy GetEconomy(Faction faction) => _economies[faction];
+
+    /// <summary>Food stored across all completed buildings owned by a faction.</summary>
+    public int GetTotalFood(Faction owner)
+    {
+        int total = 0;
+        foreach (Building building in _buildings)
+        {
+            if (building.Owner == owner && building.IsComplete)
+                total += building.FoodStock;
+        }
+        return total;
+    }
+
+    public IEnumerable<ShipmentWagon> EnumerateWagons()
+    {
+        foreach (Shipment shipment in _shipments)
+        {
+            foreach (ShipmentWagon wagon in shipment._wagons)
+                yield return wagon;
+        }
+    }
+
+    public IEnumerable<ShipmentWagon> WagonsAt(Hex position) =>
+        EnumerateWagons().Where(wagon => wagon.Position == position);
+
+    // ------------------------------------------------------------ wagon pool
+
+    public int WagonPoolCapacity(Faction owner)
+    {
+        int warehouses = 0;
+        foreach (Building building in _buildings)
+        {
+            if (building.Owner == owner && building.IsComplete && building.Def.Key == "warehouse")
+                warehouses++;
+        }
+        return Balance.Routes.WagonPool +
+               warehouses * Balance.Routes.WagonsPerWarehouse +
+               _extraWagons[owner];
+    }
+
+    public int WagonsInUse(Faction owner)
+    {
+        int used = 0;
+        foreach (Shipment shipment in _shipments)
+        {
+            if (shipment.Owner == owner) used += shipment.WagonCount;
+        }
+        return used;
+    }
+
+    public int FreeWagons(Faction owner) =>
+        Math.Max(0, WagonPoolCapacity(owner) - WagonsInUse(owner));
+
+    public bool CanBuyExtraWagon(Faction owner) =>
+        GetEconomy(owner).CanAfford(Balance.Routes.ExtraWagonTimberCost);
+
+    /// <summary>Buys one extra wagon for the faction's shared pool.</summary>
+    public bool TryBuyExtraWagon(Faction owner)
+    {
+        if (!GetEconomy(owner).TrySpendTimber(Balance.Routes.ExtraWagonTimberCost))
+            return false;
+        _extraWagons[owner]++;
+        return true;
+    }
+
+    // ------------------------------------------------------------ tick
+
+    /// <summary>
+    /// Advances exactly one fixed simulation tick. Systems run in a stable
+    /// order: production, construction, squads, road works, sabotage, routes,
+    /// shipment wagons, respawns, drop wagons, upgrades, raids, loot, warnings,
+    /// building links and supply recomputation.
+    /// </summary>
+    public void Step()
+    {
+        TickCount++;
+        bool supplyDirty = false;
+        bool networkChanged = false;
+
+        foreach (Extractor extractor in _extractors)
+            extractor.Produce(Balance);
+
+        foreach (Building building in _buildings)
+        {
+            if (building.IsComplete) continue;
+            building.TickConstruction();
+            if (building.IsComplete) supplyDirty = true;
+        }
+
+        foreach (Squad squad in _squads)
+        {
+            if (!squad.IsAlive) continue;
+
+            UpdateSquadSustenance(squad, ref supplyDirty);
+            if (!squad.IsAlive) continue;
+
+            if (squad.IsMoving)
+                AdvanceSquad(squad);
+
+            if (squad.IsAlive && squad.IsGuarding && !squad.IsMoving)
+                ContinueGuardPatrol(squad);
+        }
+
+        RemoveDeadSquads();
+
+        if (TickRoadProjects())
+            networkChanged = true;
+
+        if (TickSabotage())
+            networkChanged = true;
+
+        if (networkChanged)
+            UpdateAllShipmentRoutes();
+
+        foreach (Shipment shipment in ShipmentsInUpdateOrder())
+            UpdateShipmentWagons(shipment, ref supplyDirty);
+
+        TickWagonRespawns();
+
+        foreach (DropWagon dropWagon in _dropWagons.ToArray())
+            UpdateDropWagon(dropWagon, ref supplyDirty);
+
+        TickUpgradesAndConversions(ref supplyDirty);
+
+        if (DestroyRaidedWagons())
+            supplyDirty = true;
+
+        UpdateLootPickup();
+
+        UpdateAllShipmentWarnings(emitAlerts: true);
+        UpdateBuildingLinks();
+        if (supplyDirty || networkChanged)
+            Supply.Recompute(_buildings);
+        UpdateStockLowAlerts();
+    }
+
+    private void UpdateSquadSustenance(Squad squad, ref bool supplyDirty)
+    {
+        SquadHungerState previousState = squad.HungerState;
+        Building? feeder = FindFeedingBuilding(squad);
+        squad.SetSupported(feeder is not null);
+
+        if (squad.TickEatCounter(Balance.Squads.EatFoodEveryTicks))
+        {
+            if (feeder is not null && feeder.ConsumeFood(1) > 0)
+            {
+                squad.EatFromField();
+                supplyDirty = true;
+            }
+            else
+            {
+                squad.EatFromCarry();
+            }
+        }
+
+        squad.IsHeadingToSupply = IsHeadingToSupply(squad);
+        squad.UpdateHungerTimer();
+
+        if (squad.TicksWithoutFood >= Balance.Squads.HungryTicks &&
+            (squad.TicksWithoutFood - Balance.Squads.HungryTicks) %
+            Balance.Squads.StarveDamageEveryTicks == 0)
+        {
+            squad.ApplyStarvationDamage(Balance.Squads.StarveDamagePermille);
+        }
+
+        SquadHungerState currentState = squad.HungerState;
+        if (squad.Owner == Faction.Player && currentState != previousState)
+        {
+            if (currentState == SquadHungerState.Hungry)
+            {
+                Emit(SimEventKind.SquadHungry, squad.Owner, squad.Name, squad.Position);
+                AddAlert(AlertKind.ArmyHungry, $"Army hungry: {squad.Name} has no food", squad.Position);
+            }
+            else if (currentState == SquadHungerState.Starving)
+            {
+                Emit(SimEventKind.SquadStarving, squad.Owner, squad.Name, squad.Position);
+            }
+        }
+    }
+
+    private Building? FindFeedingBuilding(Squad squad)
+    {
+        Building? best = null;
+        int bestDistance = int.MaxValue;
+
+        foreach (Building building in _buildings)
+        {
+            if (!building.IsComplete ||
+                building.Owner != squad.Owner ||
+                building.FoodStock <= 0 ||
+                !building.FieldHexes.Contains(squad.Position))
+                continue;
+
+            int distance = building.Position.DistanceTo(squad.Position);
+            if (distance < bestDistance ||
+                (distance == bestDistance && (best is null || building.Id < best.Id)))
+            {
+                best = building;
+                bestDistance = distance;
+            }
+        }
+
+        return best;
+    }
+
+    private bool IsHeadingToSupply(Squad squad)
+    {
+        if (!squad.IsMoving || squad.Path.Count == 0) return false;
+        Hex destination = squad.Path[^1];
+
+        foreach (Building building in _buildings)
+        {
+            if (!building.IsComplete ||
+                building.Owner != squad.Owner ||
+                building.FoodStock <= 0)
+                continue;
+            if (building.FieldHexes.Contains(destination)) return true;
+        }
+
+        return false;
+    }
+
+    private int GetSquadSpeed(Squad squad)
+    {
+        int speed = Math.Max(1, Balance.Squads.SpeedPermillePerSecond / Balance.TicksPerSecond);
+
+        if (squad.IsSupported)
+            return Math.Max(1, speed * (1000 + Balance.Squads.SuppliedSpeedBonusPermille) / 1000);
+
+        if (squad.IsOutOfFood && !squad.IsHeadingToSupply)
+            return Math.Max(1, speed * (1000 - Balance.Squads.HungrySpeedPenaltyPermille) / 1000);
+
+        return speed;
+    }
+
+    private int SquadProgressCost(Hex from, Hex to) =>
+        HexPathfinder.SquadStepCost(Map, Balance, Roads, from, to);
+
+    private void AdvanceSquad(Squad squad)
+    {
+        int speed = GetSquadSpeed(squad);
+        squad.Advance(SquadProgressCost, (_, _) => speed);
+    }
+
+    private bool RemoveDeadSquads()
+    {
+        bool removed = false;
+        for (int i = _squads.Count - 1; i >= 0; i--)
+        {
+            Squad squad = _squads[i];
+            if (squad.IsAlive) continue;
+
+            if (squad.Owner == Faction.Player)
+                Emit(SimEventKind.SquadDied, squad.Owner, squad.Name, squad.Position);
+
+            _squads.RemoveAt(i);
+            _squadsById.Remove(squad.Id);
+            removed = true;
+        }
+        return removed;
+    }
+
+    // ------------------------------------------------------------ road works
+
+    private bool IsBridgeEdge(HexEdge edge) =>
+        !Map.IsPassable(edge.A) || !Map.IsPassable(edge.B);
+
+    private int RoadStepPrice(Hex entered, bool bridge)
+    {
+        if (bridge) return Balance.Road.BridgeCost;
+        TerrainDef? terrain = Map.TerrainAt(entered);
+        return terrain is null ? 0 : Balance.Road.TerrainCost(terrain.Code);
+    }
+
+    private RoadPlanStep PlanRoadStep(Faction owner, Hex from, Hex to, HexEdge edge)
+    {
+        if (Roads.HasStaticRoad(edge.A, edge.B))
+            return new RoadPlanStep(from, to, RoadWorkKind.Skip, RoadKind.Road, 0, 0);
+
+        RoadSegment? existing = Roads.SegmentAt(edge);
+        if (existing is not null && existing.State != RoadSegmentState.Destroyed)
+        {
+            // Already active or already being built: nothing to pay.
+            return new RoadPlanStep(from, to, RoadWorkKind.Skip, existing.Kind, 0, 0);
+        }
+
+        bool bridge = !Map.IsPassable(from) || !Map.IsPassable(to);
+        RoadKind kind = bridge ? RoadKind.Bridge : RoadKind.Road;
+        // Price is by the hex being entered: entering water is a bridge span (30);
+        // leaving water onto land costs the land terrain's price.
+        int price = RoadStepPrice(to, !Map.IsPassable(to));
+
+        if (existing is not null && existing.State == RoadSegmentState.Destroyed && existing.Owner == owner)
+        {
+            int repairCost = (int)((long)existing.BuildCost * Balance.Road.RepairCostPermille / 1000);
+            return new RoadPlanStep(from, to, RoadWorkKind.Repair, existing.Kind, repairCost, Balance.Road.RepairTicksPerSegment);
+        }
+
+        return new RoadPlanStep(from, to, RoadWorkKind.Build, kind, price, Balance.Road.BuildTicksPerSegment);
+    }
+
+    /// <summary>
+    /// Describes what dragging a road along <paramref name="path"/> would build
+    /// or repair. Cost is per segment by the hex being entered; a bridge costs
+    /// the bridge price when either endpoint is water. Destroyed own segments
+    /// are repaired at a fraction of their original build cost.
+    /// </summary>
+    public RoadPreview PreviewRoad(Faction owner, IReadOnlyList<Hex> path)
+    {
+        var steps = new List<RoadPlanStep>();
+        RoadRejection rejection = RoadRejection.None;
+
+        if (path.Count < 2)
+        {
+            rejection = RoadRejection.TooShort;
+        }
+        else
+        {
+            foreach (Hex hex in path)
+            {
+                if (!Map.Contains(hex))
+                {
+                    rejection = RoadRejection.OutOfBounds;
+                    break;
+                }
+            }
+
+            if (rejection == RoadRejection.None)
+            {
+                for (int i = 1; i < path.Count; i++)
+                {
+                    if (path[i - 1].DistanceTo(path[i]) != 1)
+                    {
+                        rejection = RoadRejection.InvalidStep;
+                        break;
+                    }
+                }
+            }
+        }
+
+        int totalCost = 0;
+        int totalTicks = 0;
+        int work = 0;
+        int repairs = 0;
+
+        if (rejection == RoadRejection.None)
+        {
+            for (int i = 1; i < path.Count; i++)
+            {
+                Hex from = path[i - 1];
+                Hex to = path[i];
+                RoadPlanStep step = PlanRoadStep(owner, from, to, new HexEdge(from, to));
+                steps.Add(step);
+                totalCost += step.Cost;
+                totalTicks += step.Ticks;
+                if (step.Kind != RoadWorkKind.Skip)
+                {
+                    work++;
+                    if (step.Kind == RoadWorkKind.Repair) repairs++;
+                }
+            }
+
+            if (work == 0)
+                rejection = RoadRejection.NothingToBuild;
+            else if (GetEconomy(owner).Timber < totalCost)
+                rejection = RoadRejection.NotEnoughTimber;
+        }
+
+        return new RoadPreview(
+            owner,
+            path.ToArray(),
+            steps,
+            totalCost,
+            totalTicks,
+            work,
+            repairs,
+            rejection == RoadRejection.None,
+            rejection);
+    }
+
+    public bool TryBuildRoad(
+        Faction owner,
+        IReadOnlyList<Hex> path,
+        out RoadProject? project,
+        out RoadRejection rejection)
+    {
+        project = null;
+        RoadPreview preview = PreviewRoad(owner, path);
+        if (!preview.Legal)
+        {
+            rejection = preview.Rejection;
+            return false;
+        }
+
+        if (!GetEconomy(owner).TrySpendTimber(preview.TotalCost))
+        {
+            rejection = RoadRejection.NotEnoughTimber;
+            return false;
+        }
+
+        var items = new List<RoadWorkItem>();
+        foreach (RoadPlanStep step in preview.Steps)
+        {
+            if (step.Kind == RoadWorkKind.Skip) continue;
+            items.Add(new RoadWorkItem(step.Edge, step.Kind, step.Cost, step.Ticks));
+        }
+
+        project = new RoadProject(_nextRoadProjectId++, owner, items, preview.TotalCost);
+        Roads.AddProject(project);
+
+        foreach (RoadWorkItem item in items)
+        {
+            bool bridge = IsBridgeEdge(item.Edge);
+            RoadKind kind = bridge ? RoadKind.Bridge : RoadKind.Road;
+            int sabotageTicks = bridge ? Balance.Road.BridgeSabotageTicks : Balance.Road.SabotageTicks;
+
+            if (item.Kind == RoadWorkKind.Repair)
+            {
+                RoadSegment segment = Roads.SegmentAt(item.Edge)!;
+                segment.State = RoadSegmentState.UnderConstruction;
+                segment.IsRepair = true;
+                segment.IsCurrentWork = false;
+                segment.BuildTicksTotal = item.Ticks;
+                segment.BuildTicksRemaining = item.Ticks;
+                segment.SabotageProgress = 0;
+            }
+            else
+            {
+                var segment = new RoadSegment(item.Edge, owner, kind, item.Cost, sabotageTicks)
+                {
+                    State = RoadSegmentState.UnderConstruction,
+                    IsRepair = false,
+                    BuildTicksTotal = item.Ticks,
+                    BuildTicksRemaining = item.Ticks,
+                };
+                Roads.Put(segment);
+            }
+        }
+
+        MarkCurrentWork(project);
+        rejection = RoadRejection.None;
+        return true;
+    }
+
+    private void MarkCurrentWork(RoadProject project)
+    {
+        if (project.IsComplete) return;
+        RoadSegment? segment = Roads.SegmentAt(project.Items[project.CurrentIndex].Edge);
+        if (segment is not null) segment.IsCurrentWork = true;
+    }
+
+    /// <summary>True when an alive hostile squad is within <paramref name="radius"/> of either endpoint.</summary>
+    private bool IsEnemyNearEdge(Faction owner, HexEdge edge, int radius)
+    {
+        foreach (Squad squad in _squads)
+        {
+            if (!squad.IsAlive || squad.Owner == owner || squad.Owner == Faction.Neutral) continue;
+            if (squad.Position.DistanceTo(edge.A) <= radius ||
+                squad.Position.DistanceTo(edge.B) <= radius)
+                return true;
+        }
+        return false;
+    }
+
+    private bool TickRoadProjects()
+    {
+        bool changed = false;
+
+        foreach (RoadProject project in Roads.Projects)
+        {
+            while (!project.IsComplete)
+            {
+                RoadWorkItem item = project.Items[project.CurrentIndex];
+                RoadSegment? segment = Roads.SegmentAt(item.Edge);
+                if (segment is null ||
+                    segment.State != RoadSegmentState.UnderConstruction ||
+                    segment.Owner != project.Owner)
+                {
+                    project.CurrentIndex++;
+                    continue;
+                }
+
+                if (!segment.IsCurrentWork) segment.IsCurrentWork = true;
+
+                // Repairs pause while any enemy squad is near the segment.
+                if (segment.IsRepair && IsEnemyNearEdge(project.Owner, item.Edge, Balance.Road.GuardRadius))
+                    break;
+
+                segment.BuildTicksRemaining--;
+                if (segment.BuildTicksRemaining > 0)
+                    break;
+
+                segment.BuildTicksRemaining = 0;
+                segment.State = RoadSegmentState.Active;
+                segment.IsCurrentWork = false;
+                segment.IsRepair = false;
+                segment.SabotageProgress = 0;
+                Roads.Touch();
+                changed = true;
+
+                project.CurrentIndex++;
+                if (project.IsComplete)
+                {
+                    Hex position = Map.IsPassable(item.Edge.A) ? item.Edge.A : item.Edge.B;
+                    Emit(SimEventKind.RoadCompleted, project.Owner, "road", position);
+                }
+                else
+                {
+                    MarkCurrentWork(project);
+                }
+                break;
+            }
+        }
+
+        return changed;
+    }
+
+    // ------------------------------------------------------------ sabotage / guards
+
+    /// <summary>True while a guarding squad of the road's owner covers this edge.</summary>
+    public bool IsEdgeGuarded(HexEdge edge)
+    {
+        RoadSegment? segment = Roads.SegmentAt(edge);
+        if (segment is null) return false;
+        return IsGuarded(edge, segment.Owner);
+    }
+
+    private bool IsGuarded(HexEdge edge, Faction roadOwner)
+    {
+        int radius = Balance.Road.GuardRadius;
+        foreach (Squad squad in _squads)
+        {
+            if (!squad.IsAlive || squad.Owner != roadOwner || !squad.IsGuarding) continue;
+            if (squad.Position.DistanceTo(edge.A) <= radius ||
+                squad.Position.DistanceTo(edge.B) <= radius)
+                return true;
+        }
+        return false;
+    }
+
+    private bool TickSabotage()
+    {
+        bool changed = false;
+        if (Roads.Segments.Count == 0) return false;
+
+        List<RoadSegment> ordered = Roads.Segments.Values
+            .OrderBy(s => s.Edge.A)
+            .ThenBy(s => s.Edge.B)
+            .ToList();
+
+        foreach (RoadSegment segment in ordered)
+        {
+            if (segment.State != RoadSegmentState.Active) continue;
+            if (segment.Owner == Faction.Neutral) continue;
+
+            bool saboteurPresent = false;
+            foreach (Squad squad in _squads)
+            {
+                if (!squad.IsAlive || squad.Owner == segment.Owner || squad.Owner == Faction.Neutral)
+                    continue;
+                if (squad.Position == segment.Edge.A || squad.Position == segment.Edge.B)
+                {
+                    saboteurPresent = true;
+                    break;
+                }
+            }
+
+            if (!saboteurPresent)
+            {
+                segment.SabotageProgress = 0;
+                continue;
+            }
+
+            if (IsGuarded(segment.Edge, segment.Owner))
+                continue; // a guarding squad freezes sabotage progress
+
+            segment.SabotageProgress++;
+            if (segment.SabotageProgress < segment.SabotageTicks)
+                continue;
+
+            segment.State = RoadSegmentState.Destroyed;
+            segment.SabotageProgress = 0;
+            segment.IsCurrentWork = false;
+            segment.IsRepair = false;
+            segment.BuildTicksRemaining = 0;
+            Roads.Touch();
+            changed = true;
+
+            Hex at = Map.IsPassable(segment.Edge.A) ? segment.Edge.A : segment.Edge.B;
+            Emit(SimEventKind.RoadDestroyed, segment.Owner, "road", at);
+            if (segment.Owner == Faction.Player)
+            {
+                var (col, row) = at.ToOddROffset();
+                AddAlert(AlertKind.RoadDestroyed, $"Road destroyed near ({col},{row})", at);
+            }
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Orders squads to patrol the stretch of road containing <paramref name="edge"/>.
+    /// They alternate between the passable endpoints; a guarding squad blocks
+    /// enemy sabotage on segments within the guard radius of its position.
+    /// </summary>
+    public bool IssueGuardOrder(IEnumerable<int> squadIds, HexEdge edge, Faction owner)
+    {
+        var targets = new List<Hex>();
+        if (Map.IsPassable(edge.A)) targets.Add(edge.A);
+        if (Map.IsPassable(edge.B) && edge.B != edge.A) targets.Add(edge.B);
+        if (targets.Count == 0) return false;
+        targets.Sort();
+
+        var squads = new List<Squad>();
+        var seen = new HashSet<int>();
+        foreach (int id in squadIds)
+        {
+            if (!seen.Add(id)) continue;
+            Squad? squad = GetSquad(id);
+            if (squad is null || !squad.IsAlive || squad.Owner != owner) continue;
+            squads.Add(squad);
+        }
+        if (squads.Count == 0) return false;
+
+        for (int i = 0; i < squads.Count; i++)
+        {
+            Squad squad = squads[i];
+            squad.ClearPath();
+            squad.SetGuardOrder(targets, i % targets.Count);
+            ContinueGuardPatrol(squad);
+        }
+        return true;
+    }
+
+    private void ContinueGuardPatrol(Squad squad)
+    {
+        if (!squad.IsGuarding) return;
+        int count = squad.GuardTargets.Count;
+        if (count == 0) return;
+
+        Hex target = squad.GuardTargets[squad.GuardIndex % count];
+        if (squad.Position == target)
+        {
+            if (count == 1) return; // hold the single guarded hex
+            squad.GuardIndex = (squad.GuardIndex + 1) % count;
+            target = squad.GuardTargets[squad.GuardIndex];
+        }
+
+        PathResult? path = _pathfinder.FindPath(squad.Position, target);
+        if (path is null || path.Path.Count == 0) return;
+        squad.SetPath(path.Path, SquadProgressCost);
+        squad.IsHeadingToSupply = IsHeadingToSupply(squad);
+    }
+
+    // ------------------------------------------------------------ shipments
+
+    private IEnumerable<Shipment> ShipmentsInUpdateOrder() =>
+        _shipments.OrderByDescending(s => (int)s.Priority).ThenBy(s => s.Id);
+
+    private ShipmentRejection ValidateEndpoints(
+        Faction owner,
+        RouteEndpoint source,
+        int destinationBuildingId,
+        out Building? destination,
+        out Extractor? extractor,
+        out Building? sourceBuilding)
+    {
+        destination = null;
+        extractor = null;
+        sourceBuilding = null;
+
+        if (source.IsExtractor)
+        {
+            extractor = GetExtractor(source.ExtractorId);
+            if (extractor is null) return ShipmentRejection.UnknownSource;
+        }
+        else if (source.BuildingId > 0)
+        {
+            sourceBuilding = GetBuilding(source.BuildingId);
+            if (sourceBuilding is null) return ShipmentRejection.UnknownSource;
+        }
+        else
+        {
+            return ShipmentRejection.UnknownSource;
+        }
+
+        destination = GetBuilding(destinationBuildingId);
+        if (destination is null) return ShipmentRejection.UnknownDestination;
+
+        if (source.IsExtractor)
+        {
+            if (extractor!.Owner != owner) return ShipmentRejection.WrongOwner;
+        }
+        else
+        {
+            if (sourceBuilding!.Owner != owner) return ShipmentRejection.WrongOwner;
+            if (!sourceBuilding.IsComplete || sourceBuilding.Def.Key is not ("town" or "warehouse"))
+                return ShipmentRejection.SourceNotUsable;
+        }
+
+        if (destination.Owner != owner) return ShipmentRejection.WrongOwner;
+        if (!destination.IsComplete) return ShipmentRejection.DestinationNotUsable;
+
+        if (source.IsExtractor)
+        {
+            if (destination.Def.Key is not ("town" or "warehouse"))
+                return ShipmentRejection.DestinationNotUsable;
+        }
+        else
+        {
+            if (destination.Def.Key is not ("town" or "warehouse" or "depot" or "camp"))
+                return ShipmentRejection.DestinationNotUsable;
+            if (destination.Id == source.BuildingId)
+                return ShipmentRejection.SameEndpoint;
+        }
+
+        return ShipmentRejection.None;
+    }
+
+    public bool IsValidShipmentSource(Faction owner, RouteEndpoint source)
+    {
+        if (source.IsExtractor)
+        {
+            Extractor? extractor = GetExtractor(source.ExtractorId);
+            return extractor is not null && extractor.Owner == owner;
+        }
+        Building? building = GetBuilding(source.BuildingId);
+        return building is not null &&
+               building.Owner == owner &&
+               building.IsComplete &&
+               building.Def.Key is "town" or "warehouse";
+    }
+
+    public bool IsValidShipmentDestination(Faction owner, RouteEndpoint source, Building destination)
+    {
+        if (destination.Owner != owner || !destination.IsComplete) return false;
+        if (source.IsExtractor)
+            return destination.Def.Key is "town" or "warehouse";
+        return destination.Id != source.BuildingId &&
+               destination.Def.Key is "town" or "warehouse" or "depot" or "camp";
+    }
+
+    /// <summary>
+    /// Describes a new or edited shipment: the fastest path through the given
+    /// waypoints, its one-way ETA and whether wagons/pool allow it right now.
+    /// </summary>
+    public ShipmentPreview? PreviewShipment(
+        Faction owner,
+        RouteEndpoint source,
+        int destinationBuildingId,
+        IReadOnlyList<Hex> waypoints,
+        int wagons,
+        int editingShipmentId = 0)
+    {
+        ShipmentRejection rejection = ValidateEndpoints(
+            owner, source, destinationBuildingId,
+            out Building? destination, out Extractor? extractor, out Building? sourceBuilding);
+
+        if (rejection is ShipmentRejection.UnknownSource or ShipmentRejection.UnknownDestination)
+            return null;
+
+        Hex sourcePosition;
+        string sourceLabel;
+        ResourceType cargoType;
+        if (source.IsExtractor)
+        {
+            sourcePosition = extractor!.Position;
+            sourceLabel = extractor.Def.Name;
+            cargoType = extractor.Def.Resource;
+        }
+        else
+        {
+            sourcePosition = sourceBuilding!.Position;
+            sourceLabel = sourceBuilding.Def.Name;
+            cargoType = ResourceType.Food;
+        }
+
+        Hex destinationPosition = destination!.Position;
+        var path = new List<Hex>();
+        int pathCost = 0;
+
+        if (rejection == ShipmentRejection.None)
+        {
+            foreach (Hex waypoint in waypoints)
+            {
+                if (!Map.Contains(waypoint))
+                {
+                    rejection = ShipmentRejection.InvalidWaypoint;
+                    break;
+                }
+            }
+        }
+
+        if (rejection == ShipmentRejection.None)
+        {
+            var stops = new List<Hex> { sourcePosition };
+            stops.AddRange(waypoints);
+            stops.Add(destinationPosition);
+            PathResult? via = _pathfinder.FindPathVia(stops, wagon: true);
+            if (via is null)
+            {
+                rejection = ShipmentRejection.NoPath;
+            }
+            else
+            {
+                path.AddRange(via.Path);
+                pathCost = via.Cost;
+            }
+        }
+
+        if (rejection == ShipmentRejection.None)
+        {
+            if (wagons < Balance.Routes.MinWagonsPerRoute || wagons > Balance.Routes.MaxWagonsPerRoute)
+            {
+                rejection = ShipmentRejection.InvalidWagons;
+            }
+            else
+            {
+                int alreadyAllocated = 0;
+                if (editingShipmentId > 0 && GetShipment(editingShipmentId) is { } editing)
+                    alreadyAllocated = editing.WagonCount;
+                if (wagons - alreadyAllocated > FreeWagons(owner))
+                    rejection = ShipmentRejection.NotEnoughWagons;
+            }
+        }
+
+        int travelTicks = EstimateWagonTravelTicks(sourcePosition, path);
+        return new ShipmentPreview(
+            owner,
+            source,
+            destinationBuildingId,
+            sourcePosition,
+            destinationPosition,
+            sourceLabel,
+            destination!.Def.Name,
+            cargoType,
+            path,
+            rejection is ShipmentRejection.NoPath or ShipmentRejection.InvalidWaypoint ? 0 : pathCost,
+            travelTicks,
+            rejection == ShipmentRejection.None,
+            rejection);
+    }
+
+    public bool TryCreateShipment(
+        Faction owner,
+        RouteEndpoint source,
+        int destinationBuildingId,
+        int wagons,
+        ShipmentPriority priority,
+        CutPolicy cutPolicy,
+        IReadOnlyList<Hex> waypoints,
+        out Shipment? shipment,
+        out ShipmentRejection rejection)
+    {
+        shipment = null;
+
+        ShipmentPreview? preview = PreviewShipment(
+            owner, source, destinationBuildingId, waypoints, wagons);
+        if (preview is null)
+        {
+            rejection = ShipmentRejection.UnknownSource;
+            return false;
+        }
+        if (!preview.Legal)
+        {
+            rejection = preview.Rejection;
+            return false;
+        }
+
+        ValidateEndpoints(
+            owner, source, destinationBuildingId,
+            out Building? destination, out _, out _);
+
+        string name = $"{preview.SourceLabel} \u2192 {preview.DestinationLabel}";
+        shipment = BuildShipment(
+            name,
+            owner,
+            source,
+            destination!,
+            preview.CargoType,
+            preview.SourceLabel,
+            preview.SourcePosition,
+            wagons,
+            priority,
+            cutPolicy,
+            waypoints);
+        InitializeShipmentRoute(shipment);
+
+        RefreshLogistics(networkChanged: false, emitAlerts: true);
+        rejection = ShipmentRejection.None;
+        return true;
+    }
+
+    private Shipment BuildShipment(
+        string name,
+        Faction owner,
+        RouteEndpoint source,
+        Building destination,
+        ResourceType cargoType,
+        string sourceLabel,
+        Hex sourcePosition,
+        int wagons,
+        ShipmentPriority priority,
+        CutPolicy cutPolicy,
+        IReadOnlyList<Hex> waypoints)
+    {
+        var shipment = new Shipment(
+            _nextShipmentId++,
+            name,
+            owner,
+            source,
+            destination.Id,
+            cargoType,
+            sourceLabel,
+            destination.Def.Name,
+            sourcePosition,
+            destination.Position,
+            wagons,
+            priority,
+            cutPolicy,
+            waypoints.ToArray());
+        _shipments.Add(shipment);
+        _shipmentsById.Add(shipment.Id, shipment);
+
+        for (int i = 0; i < wagons; i++)
+            AddWagon(shipment);
+
+        return shipment;
+    }
+
+    private ShipmentWagon AddWagon(Shipment shipment)
+    {
+        var wagon = new ShipmentWagon(
+            _nextWagonId++,
+            shipment.Id,
+            shipment.Owner,
+            shipment.SourcePosition,
+            shipment.CargoType,
+            Balance.Logistics.WagonCapacity);
+        shipment._wagons.Add(wagon);
+        return wagon;
+    }
+
+    private void RemoveOneWagon(Shipment shipment, ref bool supplyDirty)
+    {
+        if (shipment._respawnTicks.Count > 0)
+        {
+            shipment._respawnTicks.RemoveAt(shipment._respawnTicks.Count - 1);
+            return;
+        }
+        if (shipment._wagons.Count == 0) return;
+
+        // Prefer removing idle wagons, then returning, then the rest.
+        ShipmentWagon? chosen = null;
+        ShipmentWagonState[] preference =
+        {
+            ShipmentWagonState.AtSource,
+            ShipmentWagonState.Returning,
+            ShipmentWagonState.Outbound,
+            ShipmentWagonState.Unloading,
+            ShipmentWagonState.Loading,
+        };
+        foreach (ShipmentWagonState state in preference)
+        {
+            for (int i = shipment._wagons.Count - 1; i >= 0; i--)
+            {
+                if (shipment._wagons[i].State != state) continue;
+                chosen = shipment._wagons[i];
+                break;
+            }
+            if (chosen is not null) break;
+        }
+        if (chosen is null) return;
+
+        if (chosen.Cargo > 0)
+            ReturnWagonCargoToSource(shipment, chosen, ref supplyDirty);
+        shipment._wagons.Remove(chosen);
+    }
+
+    private void ReturnWagonCargoToSource(Shipment shipment, ShipmentWagon wagon, ref bool supplyDirty)
+    {
+        if (wagon.Cargo <= 0)
+        {
+            wagon.Cargo = 0;
+            return;
+        }
+
+        if (shipment.CargoType == ResourceType.Food || shipment.CargoType == ResourceType.Timber)
+        {
+            if (shipment.Source.IsExtractor)
+            {
+                Extractor? extractor = GetExtractor(shipment.Source.ExtractorId);
+                if (extractor is not null) extractor.AddBuffer(wagon.Cargo);
+            }
+            else
+            {
+                Building? building = GetBuilding(shipment.Source.BuildingId);
+                if (building is not null)
+                {
+                    building.AddFood(wagon.Cargo);
+                    supplyDirty = true;
+                }
+            }
+        }
+        wagon.Cargo = 0;
+    }
+
+    /// <summary>
+    /// Edits wagon count, priority, cut policy and waypoints of an existing
+    /// shipment. Endpoints stay fixed; delete and recreate to change them.
+    /// </summary>
+    public bool TryUpdateShipment(
+        Faction owner,
+        int shipmentId,
+        int wagons,
+        ShipmentPriority priority,
+        CutPolicy cutPolicy,
+        IReadOnlyList<Hex> waypoints,
+        out ShipmentRejection rejection)
+    {
+        Shipment? shipment = GetShipment(shipmentId);
+        if (shipment is null)
+        {
+            rejection = ShipmentRejection.NotFound;
+            return false;
+        }
+        if (shipment.Owner != owner)
+        {
+            rejection = ShipmentRejection.WrongOwner;
+            return false;
+        }
+
+        ShipmentPreview? preview = PreviewShipment(
+            owner, shipment.Source, shipment.DestinationBuildingId, waypoints, wagons,
+            editingShipmentId: shipmentId);
+        if (preview is null)
+        {
+            rejection = ShipmentRejection.UnknownSource;
+            return false;
+        }
+        if (!preview.Legal)
+        {
+            rejection = preview.Rejection;
+            return false;
+        }
+
+        bool supplyDirty = false;
+        int delta = wagons - shipment.WagonCount;
+        if (delta > 0)
+        {
+            for (int i = 0; i < delta; i++) AddWagon(shipment);
+        }
+        else if (delta < 0)
+        {
+            for (int i = 0; i < -delta; i++) RemoveOneWagon(shipment, ref supplyDirty);
+        }
+
+        shipment.WagonCount = wagons;
+        shipment.Priority = priority;
+        shipment.CutPolicy = cutPolicy;
+        shipment.Waypoints = waypoints.ToArray();
+
+        RebuildShipmentPathAfterEdit(shipment);
+        RefreshLogistics(networkChanged: false, emitAlerts: true);
+        rejection = ShipmentRejection.None;
+        return true;
+    }
+
+    private void RebuildShipmentPathAfterEdit(Shipment shipment)
+    {
+        if (shipment.CutPolicy == CutPolicy.Detour)
+        {
+            UpdateShipmentRoute(shipment, recomputeWagonLegs: true);
+            return;
+        }
+
+        if (ComputeShipmentPath(
+                shipment.Waypoints, shipment.SourcePosition, shipment.DestinationPosition,
+                out List<Hex> path, out List<HexEdge> committed, out int cost))
+        {
+            shipment.Path = path;
+            shipment.CommittedRoadEdges = committed;
+            shipment.PathCost = cost;
+            shipment.RouteBlockedNoPath = false;
+            RecomputeWagonLegs(shipment);
+            UpdateShipmentRoute(shipment, recomputeWagonLegs: false);
+        }
+        else
+        {
+            shipment.RouteBlockedNoPath = true;
+            shipment.RouteBlockedCut = false;
+        }
+    }
+
+    public bool SetShipmentPaused(
+        Faction owner,
+        int shipmentId,
+        bool paused,
+        out ShipmentRejection rejection)
+    {
+        Shipment? shipment = GetShipment(shipmentId);
+        if (shipment is null)
+        {
+            rejection = ShipmentRejection.NotFound;
+            return false;
+        }
+        if (shipment.Owner != owner)
+        {
+            rejection = ShipmentRejection.WrongOwner;
+            return false;
+        }
+
+        if (shipment.IsPaused == paused)
+        {
+            rejection = ShipmentRejection.None;
+            return true;
+        }
+
+        shipment.IsPaused = paused;
+        if (!paused)
+            RebuildShipmentPathAfterEdit(shipment);
+
+        RefreshLogistics(networkChanged: false, emitAlerts: true);
+        rejection = ShipmentRejection.None;
+        return true;
+    }
+
+    public bool TryDeleteShipment(Faction owner, int shipmentId, out ShipmentRejection rejection)
+    {
+        Shipment? shipment = GetShipment(shipmentId);
+        if (shipment is null)
+        {
+            rejection = ShipmentRejection.NotFound;
+            return false;
+        }
+        if (shipment.Owner != owner)
+        {
+            rejection = ShipmentRejection.WrongOwner;
+            return false;
+        }
+
+        bool supplyDirty = false;
+        foreach (ShipmentWagon wagon in shipment._wagons)
+        {
+            if (wagon.Cargo > 0)
+                ReturnWagonCargoToSource(shipment, wagon, ref supplyDirty);
+        }
+
+        _shipments.Remove(shipment);
+        _shipmentsById.Remove(shipment.Id);
+        RefreshLogistics(networkChanged: false, emitAlerts: true);
+        rejection = ShipmentRejection.None;
+        return true;
+    }
+
+    // ------------------------------------------------------------ shipment routing
+
+    private bool ComputeShipmentPath(
+        IReadOnlyList<Hex> waypoints,
+        Hex sourcePosition,
+        Hex destinationPosition,
+        out List<Hex> path,
+        out List<HexEdge> committed,
+        out int cost)
+    {
+        path = new List<Hex>();
+        committed = new List<HexEdge>();
+        cost = 0;
+
+        var stops = new List<Hex>(waypoints.Count + 2) { sourcePosition };
+        stops.AddRange(waypoints);
+        stops.Add(destinationPosition);
+
+        Hex at = sourcePosition;
+        for (int i = 1; i < stops.Count; i++)
+        {
+            PathResult? leg = _pathfinder.FindWagonPath(at, stops[i]);
+            if (leg is null) return false;
+
+            foreach (Hex step in leg.Path)
+            {
+                path.Add(step);
+                if (Roads.HasActiveRoad(at, step))
+                    committed.Add(new HexEdge(at, step));
+                at = step;
+            }
+            cost += leg.Cost;
+        }
+
+        return true;
+    }
+
+    private void InitializeShipmentRoute(Shipment shipment)
+    {
+        if (ComputeShipmentPath(
+                shipment.Waypoints, shipment.SourcePosition, shipment.DestinationPosition,
+                out List<Hex> path, out List<HexEdge> committed, out int cost))
+        {
+            shipment.Path = path;
+            shipment.CommittedRoadEdges = committed;
+            shipment.PathCost = cost;
+        }
+        else
+        {
+            shipment.RouteBlockedNoPath = true;
+        }
+    }
+
+    private void UpdateAllShipmentRoutes()
+    {
+        foreach (Shipment shipment in _shipments.OrderBy(s => s.Id))
+            UpdateShipmentRoute(shipment, recomputeWagonLegs: true);
+    }
+
+    private void UpdateShipmentRoute(Shipment shipment, bool recomputeWagonLegs)
+    {
+        if (shipment.CutPolicy == CutPolicy.Detour)
+        {
+            if (ComputeShipmentPath(
+                    shipment.Waypoints, shipment.SourcePosition, shipment.DestinationPosition,
+                    out List<Hex> path, out List<HexEdge> committed, out int cost))
+            {
+                shipment.Path = path;
+                shipment.CommittedRoadEdges = committed;
+                shipment.PathCost = cost;
+                shipment.RouteBlockedNoPath = false;
+                shipment.RouteBlockedCut = false;
+                if (recomputeWagonLegs)
+                    RecomputeWagonLegs(shipment);
+            }
+            else
+            {
+                shipment.RouteBlockedNoPath = true;
+                shipment.RouteBlockedCut = false;
+            }
+            return;
+        }
+
+        // Wait policy: keep the committed route and wait for any cut road to be repaired.
+        bool cut = false;
+        foreach (HexEdge edge in shipment.CommittedRoadEdges)
+        {
+            if (Roads.HasActiveRoad(edge))
+                continue;
+            cut = true;
+            break;
+        }
+        shipment.RouteBlockedCut = cut;
+        if (!cut) shipment.RouteBlockedNoPath = false;
+    }
+
+    private void RecomputeWagonLegs(Shipment shipment)
+    {
+        foreach (ShipmentWagon wagon in shipment._wagons)
+        {
+            if (wagon.State is not (ShipmentWagonState.Outbound or ShipmentWagonState.Returning))
+                continue;
+            if (wagon.Targets.Count == 0) continue;
+            if (!StartNextLeg(wagon))
+                shipment.RouteBlockedNoPath = true;
+        }
+    }
+
+    /// <summary>
+    /// Starts the next leg toward the wagon's current target. Returns false
+    /// only when no path to that target exists; true when a leg was assigned
+    /// (or the wagon already stands on its final target).
+    /// </summary>
+    private bool StartNextLeg(ShipmentWagon wagon)
+    {
+        while (wagon.Targets.Count > 0 && wagon.Targets[0] == wagon.Position)
+            wagon.Targets.RemoveAt(0);
+
+        if (wagon.Targets.Count == 0)
+        {
+            wagon.ClearPath();
+            return true;
+        }
+
+        PathResult? leg = _pathfinder.FindWagonPath(wagon.Position, wagon.Targets[0]);
+        if (leg is null)
+        {
+            wagon.ClearPath();
+            return false;
+        }
+
+        if (leg.Path.Count == 0)
+        {
+            wagon.ClearPath();
+            return true;
+        }
+
+        wagon.SetLegPath(leg.Path, WagonProgressCost);
+        return true;
+    }
+
+    // ------------------------------------------------------------ shipment warnings / links / refresh
+
+    private int SourceCargoAvailable(Shipment shipment)
+    {
+        if (shipment.Source.IsExtractor)
+            return GetExtractor(shipment.Source.ExtractorId)?.Buffer ?? 0;
+        return GetBuilding(shipment.Source.BuildingId)?.FoodStock ?? 0;
+    }
+
+    private ShipmentWarning ComputeShipmentWarning(Shipment shipment)
+    {
+        if (shipment.IsPaused) return ShipmentWarning.Paused;
+        if (shipment.RouteBlockedCut) return ShipmentWarning.BlockedCut;
+        if (shipment.RouteBlockedNoPath) return ShipmentWarning.BlockedNoPath;
+
+        foreach (ShipmentWagon wagon in shipment._wagons)
+        {
+            if (wagon.State != ShipmentWagonState.AtSource) continue;
+
+            int available = SourceCargoAvailable(shipment);
+            if (available <= 0) return ShipmentWarning.SourceEmpty;
+
+            if (shipment.CargoType == ResourceType.Food)
+            {
+                Building? destination = GetBuilding(shipment.DestinationBuildingId);
+                if (destination is not null)
+                {
+                    int load = Math.Min(wagon.Capacity, available);
+                    int retained = DeliveryRules.ApplyWaste(load, destination.Def.WastePermille);
+                    if (destination.FoodFreeCapacity < retained)
+                        return ShipmentWarning.DestinationFull;
+                }
+            }
+
+            // The first waiting wagon can load; later wagons are not flagged.
+            break;
+        }
+
+        return ShipmentWarning.None;
+    }
+
+    private void UpdateAllShipmentWarnings(bool emitAlerts)
+    {
+        foreach (Shipment shipment in _shipments.OrderBy(s => s.Id))
+        {
+            shipment.Warning = ComputeShipmentWarning(shipment);
+
+            if (shipment.Owner != Faction.Player) continue;
+            bool blockedNow = shipment.IsRouteBlocked && !shipment.IsPaused;
+            if (blockedNow && !shipment.BlockAlerted)
+            {
+                shipment.BlockAlerted = true;
+                if (emitAlerts)
+                {
+                    string reason = shipment.RouteBlockedCut
+                        ? "road cut, waiting for repair"
+                        : "no detour available";
+                    AddAlert(AlertKind.ShipmentBlocked,
+                        $"Shipment blocked: {shipment.Name} \u2014 {reason}",
+                        BlockedPosition(shipment));
+                }
+            }
+            else if (!blockedNow)
+            {
+                shipment.BlockAlerted = false;
+            }
+        }
+    }
+
+    private Hex BlockedPosition(Shipment shipment)
+    {
+        foreach (HexEdge edge in shipment.CommittedRoadEdges)
+        {
+            if (Roads.HasActiveRoad(edge)) continue;
+            return Map.IsPassable(edge.A) ? edge.A : edge.B;
+        }
+        return shipment.DestinationPosition;
+    }
+
+    /// <summary>
+    /// A town is always linked. Any other supply building is linked only while
+    /// it has an unblocked, active incoming shipment from a town or warehouse;
+    /// HasIncomingRoute is true whenever such a shipment exists at all.
+    /// </summary>
+    private void UpdateBuildingLinks()
+    {
+        foreach (Building building in _buildings)
+        {
+            if (!building.IsComplete)
+            {
+                building.SetRouteState(false, false);
+                continue;
+            }
+
+            if (building.Def.Key == "town")
+            {
+                building.SetRouteState(true, true);
+                continue;
+            }
+
+            if (building.Def.Key == "drop_point")
+            {
+                building.SetRouteState(false, false);
+                continue;
+            }
+
+            bool hasIncoming = false;
+            bool linked = false;
+            foreach (Shipment shipment in _shipments)
+            {
+                if (shipment.Owner != building.Owner) continue;
+                if (shipment.DestinationBuildingId != building.Id) continue;
+                if (shipment.Source.IsExtractor) continue;
+
+                hasIncoming = true;
+                if (!shipment.IsPaused && !shipment.IsRouteBlocked)
+                {
+                    linked = true;
+                    break;
+                }
+            }
+
+            building.SetRouteState(hasIncoming, linked);
+        }
+    }
+
+    private void RefreshLogistics(bool networkChanged, bool emitAlerts)
+    {
+        if (networkChanged)
+            UpdateAllShipmentRoutes();
+        UpdateAllShipmentWarnings(emitAlerts);
+        UpdateBuildingLinks();
+        Supply.Recompute(_buildings);
+    }
+
+    // ------------------------------------------------------------ shipment wagons
+
+    private int WagonProgressCost(Hex from, Hex to) =>
+        HexPathfinder.WagonProgressCost(Map, Balance, Roads, from, to);
+
+    private int WagonSpeedPerTick(Hex from, Hex to) =>
+        HexPathfinder.WagonSpeedPerTick(Map, Balance, Roads, from, to);
+
+    private void UpdateShipmentWagons(Shipment shipment, ref bool supplyDirty)
+    {
+        if (shipment.IsPaused || shipment.IsRouteBlocked) return;
+
+        foreach (ShipmentWagon wagon in shipment._wagons.OrderBy(w => w.Id))
+        {
+            switch (wagon.State)
+            {
+                case ShipmentWagonState.AtSource:
+                    TryStartLoading(shipment, wagon, ref supplyDirty);
+                    break;
+
+                case ShipmentWagonState.Loading:
+                    if (wagon.TimerTicks > 0) wagon.TimerTicks--;
+                    if (wagon.TimerTicks == 0)
+                        StartOutbound(shipment, wagon);
+                    break;
+
+                case ShipmentWagonState.Outbound:
+                    if (AdvanceWagonTravel(wagon))
+                    {
+                        wagon.State = ShipmentWagonState.Unloading;
+                        wagon.TimerTicks = Balance.Logistics.UnloadTicks;
+                        wagon.TimerTotalTicks = Balance.Logistics.UnloadTicks;
+                        if (wagon.TimerTicks <= 0)
+                        {
+                            FinishUnloading(shipment, wagon, ref supplyDirty);
+                            StartReturn(shipment, wagon);
+                        }
+                    }
+                    break;
+
+                case ShipmentWagonState.Unloading:
+                    if (wagon.TimerTicks > 0) wagon.TimerTicks--;
+                    if (wagon.TimerTicks == 0)
+                    {
+                        FinishUnloading(shipment, wagon, ref supplyDirty);
+                        StartReturn(shipment, wagon);
+                    }
+                    break;
+
+                case ShipmentWagonState.Returning:
+                    if (AdvanceWagonTravel(wagon))
+                    {
+                        ReturnWagonCargoToSource(shipment, wagon, ref supplyDirty);
+                        wagon.State = ShipmentWagonState.AtSource;
+                        wagon.TimerTicks = 0;
+                        wagon.TimerTotalTicks = 0;
+                    }
+                    break;
+            }
+        }
+    }
+
+    private void TryStartLoading(Shipment shipment, ShipmentWagon wagon, ref bool supplyDirty)
+    {
+        int available = SourceCargoAvailable(shipment);
+        if (available <= 0) return;
+
+        int load = Math.Min(wagon.Capacity, available);
+        if (shipment.CargoType == ResourceType.Food)
+        {
+            Building? destination = GetBuilding(shipment.DestinationBuildingId);
+            if (destination is null) return;
+            int retained = DeliveryRules.ApplyWaste(load, destination.Def.WastePermille);
+            if (destination.FoodFreeCapacity < retained) return;
+        }
+
+        int taken;
+        if (shipment.Source.IsExtractor)
+        {
+            Extractor? extractor = GetExtractor(shipment.Source.ExtractorId);
+            if (extractor is null) return;
+            taken = extractor.TakeBuffer(load);
+        }
+        else
+        {
+            Building? source = GetBuilding(shipment.Source.BuildingId);
+            if (source is null) return;
+            taken = source.ConsumeFood(load);
+            if (taken > 0) supplyDirty = true;
+        }
+
+        if (taken <= 0) return;
+
+        wagon.Cargo = taken;
+        wagon.State = ShipmentWagonState.Loading;
+        wagon.TimerTicks = Balance.Logistics.LoadTicks;
+        wagon.TimerTotalTicks = Balance.Logistics.LoadTicks;
+        if (wagon.TimerTicks <= 0)
+            StartOutbound(shipment, wagon);
+    }
+
+    private void StartOutbound(Shipment shipment, ShipmentWagon wagon)
+    {
+        wagon.Targets.Clear();
+        wagon.Targets.AddRange(shipment.Waypoints);
+        wagon.Targets.Add(shipment.DestinationPosition);
+        wagon.State = ShipmentWagonState.Outbound;
+        wagon.TimerTicks = 0;
+        wagon.TimerTotalTicks = 0;
+        if (!StartNextLeg(wagon))
+            shipment.RouteBlockedNoPath = true;
+    }
+
+    private void StartReturn(Shipment shipment, ShipmentWagon wagon)
+    {
+        wagon.Targets.Clear();
+        for (int i = shipment.Waypoints.Count - 1; i >= 0; i--)
+            wagon.Targets.Add(shipment.Waypoints[i]);
+        wagon.Targets.Add(shipment.SourcePosition);
+        wagon.State = ShipmentWagonState.Returning;
+        wagon.TimerTicks = 0;
+        wagon.TimerTotalTicks = 0;
+        if (!StartNextLeg(wagon))
+            shipment.RouteBlockedNoPath = true;
+    }
+
+    /// <summary>
+    /// Advances a travelling wagon along its current leg. Returns true when it
+    /// has reached the final target of its queue (destination or source).
+    /// </summary>
+    private bool AdvanceWagonTravel(ShipmentWagon wagon)
+    {
+        if (wagon.IsMoving)
+            wagon.Advance(WagonProgressCost, WagonSpeedPerTick);
+
+        while (!wagon.IsMoving && wagon.Targets.Count > 0 && wagon.Targets[0] == wagon.Position)
+            wagon.Targets.RemoveAt(0);
+
+        if (!wagon.IsMoving && wagon.Targets.Count > 0)
+        {
+            PathResult? leg = _pathfinder.FindWagonPath(wagon.Position, wagon.Targets[0]);
+            if (leg is not null)
+                wagon.SetLegPath(leg.Path, WagonProgressCost);
+            return false;
+        }
+
+        return !wagon.IsMoving && wagon.Targets.Count == 0;
+    }
+
+    private void FinishUnloading(Shipment shipment, ShipmentWagon wagon, ref bool supplyDirty)
+    {
+        if (wagon.Cargo <= 0) return;
+
+        if (shipment.CargoType == ResourceType.Timber)
+        {
+            GetEconomy(shipment.Owner).AddTimber(wagon.Cargo);
+            wagon.Cargo = 0;
+            return;
+        }
+
+        Building? destination = GetBuilding(shipment.DestinationBuildingId);
+        if (destination is null)
+        {
+            wagon.Cargo = 0;
+            return;
+        }
+
+        int retained = DeliveryRules.ApplyWaste(wagon.Cargo, destination.Def.WastePermille);
+        int added = destination.AddFood(retained);
+        if (added > 0) supplyDirty = true;
+        wagon.Cargo = retained - added; // anything that did not fit rides back to the source
+    }
+
+    private void TickWagonRespawns()
+    {
+        foreach (Shipment shipment in _shipments.OrderBy(s => s.Id))
+        {
+            if (shipment._respawnTicks.Count == 0) continue;
+
+            int respawnNow = 0;
+            for (int i = 0; i < shipment._respawnTicks.Count; i++)
+            {
+                int remaining = shipment._respawnTicks[i] - 1;
+                shipment._respawnTicks[i] = remaining;
+                if (remaining <= 0) respawnNow++;
+            }
+
+            for (int i = 0; i < respawnNow; i++)
+            {
+                int done = shipment._respawnTicks.FindIndex(t => t <= 0);
+                if (done < 0) break;
+                shipment._respawnTicks.RemoveAt(done);
+                AddWagon(shipment);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ drop requests
+
+    public int EstimateWagonTravelTicks(Hex start, IReadOnlyList<Hex> path)
+    {
+        int ticks = 0;
+        Hex at = start;
+        int tps = Balance.TicksPerSecond;
+        int roadSpeed = Balance.Logistics.WagonRoadSpeedPermillePerSecond;
+        int offroadSpeed = Balance.Logistics.WagonOffroadSpeedPermillePerSecond;
+
+        foreach (Hex step in path)
+        {
+            if (Roads.HasActiveRoad(at, step))
+            {
+                ticks += (1000 * tps + roadSpeed - 1) / roadSpeed;
+            }
+            else
+            {
+                TerrainDef? terrain = Map.TerrainAt(step);
+                int cost = terrain?.MoveCost ?? 1000;
+                ticks += (cost * tps + offroadSpeed - 1) / offroadSpeed;
+            }
+            at = step;
+        }
+
+        return ticks;
+    }
+
+    public DropPreview? PreviewDropRequest(Hex target, Faction owner)
+    {
+        if (!Balance.Buildings.TryGetValue("drop_point", out BuildingDef? dropDef))
+            return null;
+
+        int foodCost = Balance.Logistics.DropOffFood;
+        int timberCost = Balance.Logistics.DropOffTimber;
+        int retainedFood = DeliveryRules.ApplyWaste(foodCost, dropDef.WastePermille);
+        int retainedTimber = DeliveryRules.ApplyWaste(timberCost, dropDef.WastePermille);
+
+        DropRejection rejection = ValidateDropTarget(target, owner);
+        Building? source = null;
+        PathResult? path = null;
+
+        if (rejection == DropRejection.None && !GetEconomy(owner).CanAfford(timberCost))
+            rejection = DropRejection.NotEnoughTimber;
+
+        if (rejection == DropRejection.None)
+        {
+            source = FindDropSource(target, owner, foodCost, out path, out bool hadFoodCandidate);
+            if (source is null)
+                rejection = hadFoodCandidate ? DropRejection.NoPath : DropRejection.NoFoodSource;
+        }
+
+        int etaTicks = 0;
+        if (path is not null)
+            etaTicks = EstimateWagonTravelTicks(target, path.Path);
+
+        return new DropPreview(
+            dropDef,
+            target,
+            owner,
+            source,
+            path,
+            rejection == DropRejection.None,
+            rejection,
+            foodCost,
+            timberCost,
+            retainedFood,
+            retainedTimber,
+            etaTicks);
+    }
+
+    public bool TryStartDropRequest(
+        Hex target,
+        Faction owner,
+        out DropRejection rejection,
+        out DropWagon? wagon)
+    {
+        wagon = null;
+        DropPreview? preview = PreviewDropRequest(target, owner);
+        if (preview is null)
+        {
+            rejection = DropRejection.OutOfBounds;
+            return false;
+        }
+
+        if (!preview.Legal)
+        {
+            rejection = preview.Rejection;
+            return false;
+        }
+
+        Building source = preview.Source!;
+        FactionEconomy economy = GetEconomy(owner);
+        if (!economy.TrySpendTimber(preview.TimberCost))
+        {
+            rejection = DropRejection.NotEnoughTimber;
+            return false;
+        }
+
+        if (source.ConsumeFood(preview.FoodCost) != preview.FoodCost)
+        {
+            economy.AddTimber(preview.TimberCost);
+            rejection = DropRejection.NoFoodSource;
+            return false;
+        }
+
+        wagon = new DropWagon(
+            _nextDropWagonId++,
+            owner,
+            source.Id,
+            target,
+            source.Position,
+            preview.FoodCost,
+            preview.TimberCost);
+        wagon.SetPath(preview.Path!.Path, WagonProgressCost);
+        _dropWagons.Add(wagon);
+        _dropWagonsById.Add(wagon.Id, wagon);
+
+        RefreshLogistics(networkChanged: false, emitAlerts: false);
+        rejection = DropRejection.None;
+        return true;
+    }
+
+    private DropRejection ValidateDropTarget(Hex target, Faction owner, DropWagon? ignore = null)
+    {
+        if (!Map.Contains(target)) return DropRejection.OutOfBounds;
+        if (!Map.IsPassable(target)) return DropRejection.Impassable;
+        if (BuildingAt(target) is not null) return DropRejection.OccupiedByBuilding;
+        if (Map.SiteAt(target) is not null) return DropRejection.OccupiedBySite;
+        if (_squads.Any(s => s.IsAlive &&
+                             s.Owner != owner &&
+                             s.Owner != Faction.Neutral &&
+                             s.Position == target))
+            return DropRejection.OccupiedByEnemySquad;
+        if (_dropWagons.Any(d => d != ignore && d.Target == target))
+            return DropRejection.PendingDrop;
+        return DropRejection.None;
+    }
+
+    private Building? FindDropSource(
+        Hex target,
+        Faction owner,
+        int foodCost,
+        out PathResult? path,
+        out bool hadFoodCandidate)
+    {
+        path = null;
+        hadFoodCandidate = false;
+        Building? best = null;
+        int bestCost = int.MaxValue;
+
+        foreach (Building building in _buildings)
+        {
+            if (building.Owner != owner ||
+                !building.IsComplete ||
+                building.FoodStock < foodCost ||
+                (building.Def.Key != "town" && building.Def.Key != "warehouse"))
+                continue;
+
+            hadFoodCandidate = true;
+            PathResult? result = _pathfinder.FindWagonPath(building.Position, target);
+            if (result is null) continue;
+
+            if (result.Cost < bestCost ||
+                (result.Cost == bestCost && (best is null || building.Id < best.Id)))
+            {
+                best = building;
+                bestCost = result.Cost;
+                path = result;
+            }
+        }
+
+        return best;
+    }
+
+    private void UpdateDropWagon(DropWagon wagon, ref bool supplyDirty)
+    {
+        switch (wagon.Phase)
+        {
+            case DropWagonPhase.Outbound:
+                if (wagon.IsMoving) wagon.Advance(WagonProgressCost, WagonSpeedPerTick);
+                if (!wagon.IsMoving) ArriveDropWagon(wagon, ref supplyDirty);
+                break;
+
+            case DropWagonPhase.Waiting:
+                if (HasFriendlySquadNear(wagon.Target, wagon.Owner, Balance.Logistics.DropAcceptRadius))
+                {
+                    RemoveDropWagon(wagon);
+                    Emit(SimEventKind.DropAccepted, wagon.Owner, "drop", wagon.Target);
+                    break;
+                }
+
+                if (wagon.WaitTicksRemaining > 0)
+                    wagon.WaitTicksRemaining--;
+
+                if (wagon.WaitTicksRemaining == 0)
+                    StartDropReturn(wagon, ref supplyDirty);
+                break;
+
+            case DropWagonPhase.Returning:
+                if (wagon.IsMoving) wagon.Advance(WagonProgressCost, WagonSpeedPerTick);
+                if (!wagon.IsMoving) CompleteDropReturn(wagon, ref supplyDirty);
+                break;
+        }
+    }
+
+    private void ArriveDropWagon(DropWagon wagon, ref bool supplyDirty)
+    {
+        DropRejection rejection = ValidateDropTarget(wagon.Target, wagon.Owner, wagon);
+
+        if (rejection != DropRejection.None)
+        {
+            wagon.RestoreOriginalCargo();
+            ReturnDropWagonToSource(wagon, ref supplyDirty);
+            Emit(SimEventKind.DropReturned, wagon.Owner, "drop", wagon.Target);
+            return;
+        }
+
+        if (!Balance.Buildings.TryGetValue("drop_point", out BuildingDef? dropDef))
+        {
+            wagon.RestoreOriginalCargo();
+            ReturnDropWagonToSource(wagon, ref supplyDirty);
+            Emit(SimEventKind.DropReturned, wagon.Owner, "drop", wagon.Target);
+            return;
+        }
+
+        int food = DeliveryRules.ApplyWaste(wagon.FoodCargo, dropDef.WastePermille);
+        int timber = DeliveryRules.ApplyWaste(wagon.TimberCargo, dropDef.WastePermille);
+
+        var dropPoint = new Building(
+            _nextBuildingId++,
+            dropDef,
+            wagon.Owner,
+            wagon.Target,
+            complete: true,
+            initialFoodStock: food);
+        dropPoint.AddTimber(timber);
+        AddBuilding(dropPoint);
+
+        wagon.DropPointBuildingId = dropPoint.Id;
+        wagon.ClearCargo();
+        wagon.ClearPath();
+        wagon.Phase = DropWagonPhase.Waiting;
+        wagon.WaitTicksRemaining = Balance.Logistics.DropOffWaitTicks;
+        supplyDirty = true;
+
+        Emit(SimEventKind.DropArrived, wagon.Owner, "drop", wagon.Target);
+
+        // If a friendly squad is already there, accept immediately so a nearby
+        // enemy cannot destroy the wagon before the next waiting-tick check.
+        if (HasFriendlySquadNear(wagon.Target, wagon.Owner, Balance.Logistics.DropAcceptRadius))
+        {
+            RemoveDropWagon(wagon);
+            Emit(SimEventKind.DropAccepted, wagon.Owner, "drop", wagon.Target);
+        }
+    }
+
+    private void StartDropReturn(DropWagon wagon, ref bool supplyDirty)
+    {
+        Building? dropPoint = GetBuilding(wagon.DropPointBuildingId);
+        if (dropPoint is not null)
+        {
+            RemoveBuilding(dropPoint);
+            supplyDirty = true;
+        }
+
+        wagon.DropPointBuildingId = 0;
+        wagon.RestoreOriginalCargo();
+        ReturnDropWagonToSource(wagon, ref supplyDirty);
+        Emit(SimEventKind.DropReturned, wagon.Owner, "drop", wagon.Target);
+    }
+
+    private void ReturnDropWagonToSource(DropWagon wagon, ref bool supplyDirty)
+    {
+        Building? source = GetBuilding(wagon.SourceBuildingId);
+        PathResult? path = source is null
+            ? null
+            : _pathfinder.FindWagonPath(wagon.Position, source.Position);
+
+        if (path is null)
+        {
+            // No route home: refund immediately instead of leaving an
+            // unusable wagon on the map.
+            if (source is not null)
+            {
+                source.AddFood(wagon.FoodCargo);
+                supplyDirty = true;
+            }
+            GetEconomy(wagon.Owner).AddTimber(wagon.TimberCargo);
+            RemoveDropWagon(wagon);
+            return;
+        }
+
+        wagon.SetPath(path.Path, WagonProgressCost);
+        wagon.Phase = DropWagonPhase.Returning;
+    }
+
+    private void CompleteDropReturn(DropWagon wagon, ref bool supplyDirty)
+    {
+        Building? source = GetBuilding(wagon.SourceBuildingId);
+        if (source is not null)
+        {
+            source.AddFood(wagon.FoodCargo);
+            supplyDirty = true;
+        }
+
+        GetEconomy(wagon.Owner).AddTimber(wagon.TimberCargo);
+        RemoveDropWagon(wagon);
+    }
+
+    private void RemoveDropWagon(DropWagon wagon)
+    {
+        _dropWagons.Remove(wagon);
+        _dropWagonsById.Remove(wagon.Id);
+    }
+
+    private bool HasFriendlySquadNear(Hex position, Faction owner, int radius)
+    {
+        foreach (Squad squad in _squads)
+        {
+            if (!squad.IsAlive || squad.Owner != owner) continue;
+            if (squad.Position.DistanceTo(position) <= radius) return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------ upgrades / conversions
+
+    private void TickUpgradesAndConversions(ref bool supplyDirty)
+    {
+        foreach (Building building in _buildings)
+        {
+            if (!building.IsUpgrading) continue;
+
+            bool squadNear = HasFriendlySquadNear(
+                building.Position,
+                building.Owner,
+                Balance.Logistics.CampBuildRadius);
+
+            if (!building.TickUpgrade(squadNear)) continue;
+
+            supplyDirty = true;
+            if (building.Def.Key == "camp")
+                Emit(SimEventKind.CampCompleted, building.Owner, building.Def.Name, building.Position);
+            else
+                Emit(SimEventKind.UpgradeCompleted, building.Owner, building.Def.Name, building.Position);
+        }
+
+        if (!Balance.Buildings.TryGetValue("camp", out BuildingDef? campDef)) return;
+
+        foreach (Building building in _buildings)
+        {
+            if (building.Def.Key != "drop_point" ||
+                !building.IsComplete ||
+                building.IsUpgrading ||
+                building.TimberStock < campDef.TimberCost)
+                continue;
+
+            if (!HasFriendlySquadNear(
+                    building.Position,
+                    building.Owner,
+                    Balance.Logistics.CampBuildRadius))
+                continue;
+
+            building.TakeTimber(campDef.TimberCost);
+            building.StartUpgrade(campDef, requiresSquad: true);
+            Emit(SimEventKind.CampStarted, building.Owner, campDef.Name, building.Position);
+        }
+    }
+
+    public UpgradePreview? PreviewUpgrade(int buildingId, Faction owner)
+    {
+        Building? building = GetBuilding(buildingId);
+        if (building is null ||
+            building.Owner != owner ||
+            building.Def.UpgradesTo is null ||
+            !Balance.Buildings.TryGetValue(building.Def.UpgradesTo, out BuildingDef? target))
+            return null;
+
+        UpgradeRejection rejection = UpgradeRejection.None;
+        if (!building.IsComplete)
+            rejection = UpgradeRejection.NotComplete;
+        else if (building.IsUpgrading)
+            rejection = UpgradeRejection.AlreadyUpgrading;
+        else if (!GetEconomy(owner).CanAfford(target.TimberCost))
+            rejection = UpgradeRejection.NotEnoughTimber;
+
+        return new UpgradePreview(building, target, rejection == UpgradeRejection.None, rejection);
+    }
+
+    public bool TryStartUpgrade(
+        int buildingId,
+        Faction owner,
+        out UpgradeRejection rejection)
+    {
+        UpgradePreview? preview = PreviewUpgrade(buildingId, owner);
+        if (preview is null)
+        {
+            rejection = UpgradeRejection.NoUpgrade;
+            return false;
+        }
+
+        if (!preview.Legal)
+        {
+            rejection = preview.Rejection;
+            return false;
+        }
+
+        if (!GetEconomy(owner).TrySpendTimber(preview.TimberCost))
+        {
+            rejection = UpgradeRejection.NotEnoughTimber;
+            return false;
+        }
+
+        preview.Building.StartUpgrade(preview.Target, requiresSquad: false);
+        Emit(SimEventKind.UpgradeStarted, owner, preview.Target.Name, preview.Building.Position);
+        rejection = UpgradeRejection.None;
+        return true;
+    }
+
+    private void RemoveBuilding(Building building)
+    {
+        _buildings.Remove(building);
+        _buildingsById.Remove(building.Id);
+        _buildingsByHex.Remove(building.Position);
+    }
+
+    // ------------------------------------------------------------ raids / loot
+
+    /// <summary>Destroys shipment wagons and drop wagons with a hostile squad within one hex.</summary>
+    private bool DestroyRaidedWagons()
+    {
+        if (_squads.Count == 0 && (_dropWagons.Count == 0 || _shipments.Count == 0))
+            return false;
+
+        bool destroyedAny = false;
+
+        foreach (Shipment shipment in _shipments.OrderBy(s => s.Id))
+        {
+            List<ShipmentWagon>? destroyed = null;
+            foreach (ShipmentWagon wagon in shipment._wagons)
+            {
+                bool raided = false;
+                foreach (Squad squad in _squads)
+                {
+                    if (!squad.IsAlive || squad.Owner == wagon.Owner || squad.Owner == Faction.Neutral)
+                        continue;
+                    if (squad.Position.DistanceTo(wagon.Position) > 1) continue;
+                    raided = true;
+                    break;
+                }
+                if (!raided) continue;
+
+                (destroyed ??= new List<ShipmentWagon>()).Add(wagon);
+            }
+
+            if (destroyed is null) continue;
+
+            foreach (ShipmentWagon wagon in destroyed)
+            {
+                if (wagon.Cargo > 0)
+                {
+                    int food = wagon.CargoType == ResourceType.Food ? wagon.Cargo : 0;
+                    int timber = wagon.CargoType == ResourceType.Timber ? wagon.Cargo : 0;
+                    AddLoot(wagon.Position, food, timber);
+                }
+
+                shipment._wagons.Remove(wagon);
+                int respawn = Balance.Routes.WagonRespawnTicks;
+                if (respawn > 0)
+                    shipment._respawnTicks.Add(respawn);
+                else
+                    AddWagon(shipment);
+
+                Emit(SimEventKind.WagonDestroyed, shipment.Owner, "wagon", wagon.Position);
+                destroyedAny = true;
+            }
+        }
+
+        var destroyedDrops = new List<DropWagon>();
+        foreach (DropWagon dropWagon in _dropWagons)
+        {
+            foreach (Squad squad in _squads)
+            {
+                if (!squad.IsAlive ||
+                    squad.Owner == dropWagon.Owner ||
+                    squad.Owner == Faction.Neutral)
+                    continue;
+                if (squad.Position.DistanceTo(dropWagon.Position) > 1) continue;
+
+                destroyedDrops.Add(dropWagon);
+                break;
+            }
+        }
+
+        foreach (DropWagon dropWagon in destroyedDrops)
+        {
+            if (dropWagon.Phase == DropWagonPhase.Waiting)
+            {
+                Building? dropPoint = GetBuilding(dropWagon.DropPointBuildingId);
+                if (dropPoint is not null)
+                {
+                    AddLoot(dropPoint.Position, dropPoint.FoodStock, dropPoint.TimberStock);
+                    RemoveBuilding(dropPoint);
+                }
+            }
+            else
+            {
+                AddLoot(dropWagon.Position, dropWagon.FoodCargo, dropWagon.TimberCargo);
+            }
+
+            RemoveDropWagon(dropWagon);
+            Emit(SimEventKind.DropWagonDestroyed, dropWagon.Owner, "drop wagon", dropWagon.Position);
+            destroyedAny = true;
+        }
+
+        return destroyedAny;
+    }
+
+    private void AddLoot(Hex position, int food, int timber)
+    {
+        if (food <= 0 && timber <= 0) return;
+
+        if (_lootByHex.TryGetValue(position, out LootCrate? existing))
+        {
+            existing.AddCargo(food, timber);
+            return;
+        }
+
+        var crate = new LootCrate(_nextLootId++, position, food, timber);
+        _lootCrates.Add(crate);
+        _lootByHex.Add(position, crate);
+    }
+
+    private void UpdateLootPickup()
+    {
+        if (_lootCrates.Count == 0) return;
+
+        int rate = Balance.Logistics.LootFoodPerTick;
+        foreach (Squad squad in _squads)
+        {
+            if (!squad.IsAlive) continue;
+
+            int remainingRate = rate;
+            foreach (LootCrate crate in _lootCrates)
+            {
+                if (remainingRate <= 0) break;
+                if (squad.CarriedFood >= squad.MaxCarriedFood) break;
+                if (squad.Position.DistanceTo(crate.Position) > 1) continue;
+                if (crate.Food <= 0) continue;
+
+                int free = squad.MaxCarriedFood - squad.CarriedFood;
+                int take = Math.Min(Math.Min(remainingRate, free), crate.Food);
+                if (take <= 0) continue;
+
+                crate.TakeFood(take);
+                squad.AddCarriedFood(take);
+                remainingRate -= take;
+            }
+        }
+
+        for (int i = _lootCrates.Count - 1; i >= 0; i--)
+        {
+            LootCrate crate = _lootCrates[i];
+            if (!crate.IsEmpty) continue;
+
+            _lootCrates.RemoveAt(i);
+            _lootByHex.Remove(crate.Position);
+        }
+    }
+
+    // ------------------------------------------------------------ alerts / events
+
+    private void AddAlert(AlertKind kind, string text, Hex position)
+    {
+        _alerts.Add(new Alert(_nextAlertId++, TickCount, kind, Faction.Player, text, position));
+    }
+
+    private void UpdateStockLowAlerts()
+    {
+        foreach (Building building in _buildings)
+        {
+            if (building.Owner != Faction.Player || !building.IsComplete || building.Def.FoodStock <= 0)
+                continue;
+
+            long scaled = (long)building.FoodStock * 1000;
+            if (!building.LowStockArmed)
+            {
+                if (scaled > (long)building.Def.FoodStock * Balance.Alerts.StockRearmPermille)
+                    building.LowStockArmed = true;
+            }
+            else if (scaled <= (long)building.Def.FoodStock * Balance.Alerts.StockLowPermille)
+            {
+                building.LowStockArmed = false;
+                AddAlert(
+                    AlertKind.StockLow,
+                    $"{building.Def.Name} stock low ({building.FoodStock}/{building.Def.FoodStock})",
+                    building.Position);
+            }
+        }
+    }
+
+    private void Emit(SimEventKind kind, Faction faction, string subject, Hex position)
+    {
+        _events.Add(new SimEvent(TickCount, kind, faction, subject, position));
+    }
+
+    // ------------------------------------------------------------ squad orders
+
+    public bool IssueMoveOrder(int squadId, Hex target) =>
+        IssueGroupMove(new[] { squadId }, target, Faction.Player);
+
+    public bool IssueGroupMove(IEnumerable<int> squadIds, Hex target) =>
+        IssueGroupMove(squadIds, target, Faction.Player);
+
+    /// <summary>
+    /// Issues a group move. The closest selected squad takes the exact target;
+    /// the rest are assigned deterministic free slots within one or two hexes.
+    /// A move order replaces any Guard road order. Returns true if at least one
+    /// squad received a path.
+    /// </summary>
+    public bool IssueGroupMove(
+        IEnumerable<int> squadIds,
+        Hex target,
+        Faction owner)
+    {
+        if (!Map.IsPassable(target))
+            return false;
+
+        var selected = new List<Squad>();
+        var selectedIds = new HashSet<int>();
+        foreach (int id in squadIds)
+        {
+            if (!selectedIds.Add(id)) continue;
+            Squad? squad = GetSquad(id);
+            if (squad is null || squad.Owner != owner || !squad.IsAlive) continue;
+            selected.Add(squad);
+        }
+
+        if (selected.Count == 0)
+            return false;
+
+        List<Squad> ordered = selected
+            .OrderBy(s => s.Position.DistanceTo(target))
+            .ThenBy(s => s.Id)
+            .ToList();
+
+        int radius = ordered.Count <= 6 ? 1 : 2;
+        List<Hex> candidates = BuildCandidates(target, radius);
+        var used = new HashSet<Hex>();
+        int issued = 0;
+
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            Squad squad = ordered[i];
+
+            IEnumerable<Hex> attempts;
+            if (i == 0)
+            {
+                // The primary squad always tries the clicked hex first.
+                attempts = new[] { target }
+                    .Concat(candidates.Where(c => c != target));
+            }
+            else
+            {
+                attempts = candidates
+                    .Where(c => !used.Contains(c))
+                    .OrderBy(c => squad.Position.DistanceTo(c))
+                    .ThenBy(c => c.DistanceTo(target))
+                    .ThenBy(c => c.Q)
+                    .ThenBy(c => c.R);
+            }
+
+            foreach (Hex candidate in attempts)
+            {
+                if (used.Contains(candidate)) continue;
+
+                bool occupiedByOther = _squads.Any(other =>
+                    !selectedIds.Contains(other.Id) && other.Position == candidate);
+                if (occupiedByOther && candidate != target) continue;
+
+                PathResult? path = _pathfinder.FindPath(squad.Position, candidate);
+                if (path is null) continue;
+
+                squad.ClearGuardOrder();
+                squad.SetPath(path.Path, SquadProgressCost);
+                squad.IsHeadingToSupply = IsHeadingToSupply(squad);
+                used.Add(candidate);
+                issued++;
+                break;
+            }
+        }
+
+        return issued > 0;
+    }
+
+    // ------------------------------------------------------------ buildings
+
+    /// <summary>
+    /// Describes placing a building without changing state. Returns null for an
+    /// unknown building type. The preview field assumes full stock and previews
+    /// as unlinked: a new building needs an incoming shipment before it links.
+    /// </summary>
+    public BuildPreview? PreviewBuilding(string defKey, Hex target, Faction owner)
+    {
+        if (string.IsNullOrWhiteSpace(defKey)) return null;
+        string key = defKey.Trim().ToLowerInvariant();
+        if (!Balance.Buildings.TryGetValue(key, out BuildingDef? def))
+            return null;
+
+        BuildRejection rejection = ValidateBuildPlacement(def, target, owner);
+        bool linked = false;
+        HashSet<Hex> field = new();
+
+        if (Map.IsPassable(target))
+        {
+            (linked, field) = Supply.Preview(def, target, owner, def.FoodStock);
+        }
+
+        return new BuildPreview(
+            def,
+            target,
+            owner,
+            rejection == BuildRejection.None,
+            rejection,
+            linked,
+            field);
+    }
+
+    public bool TryPlaceBuilding(
+        string defKey,
+        Hex target,
+        Faction owner,
+        out Building? building,
+        out BuildRejection rejection)
+    {
+        building = null;
+        BuildPreview? preview = PreviewBuilding(defKey, target, owner);
+        if (preview is null)
+        {
+            rejection = BuildRejection.UnknownType;
+            return false;
+        }
+
+        if (!preview.Legal)
+        {
+            rejection = preview.Rejection;
+            return false;
+        }
+
+        if (!GetEconomy(owner).TrySpendTimber(preview.TimberCost))
+        {
+            rejection = BuildRejection.NotEnoughTimber;
+            return false;
+        }
+
+        building = new Building(
+            _nextBuildingId++,
+            preview.Def,
+            owner,
+            target,
+            complete: false);
+        AddBuilding(building);
+        RefreshLogistics(networkChanged: false, emitAlerts: false);
+        rejection = BuildRejection.None;
+        return true;
+    }
+
+    private BuildRejection ValidateBuildPlacement(
+        BuildingDef def,
+        Hex target,
+        Faction owner)
+    {
+        if (!def.Buildable) return BuildRejection.NotBuildable;
+        if (!Map.Contains(target)) return BuildRejection.OutOfBounds;
+        if (!Map.IsPassable(target)) return BuildRejection.Impassable;
+        if (BuildingAt(target) is not null) return BuildRejection.OccupiedByBuilding;
+        if (Map.SiteAt(target) is not null) return BuildRejection.OccupiedBySite;
+        if (_dropWagons.Any(d => d.Target == target)) return BuildRejection.PendingDrop;
+        if (_squads.Any(s => s.IsAlive && s.Position == target)) return BuildRejection.OccupiedBySquad;
+        if (!GetEconomy(owner).CanAfford(def.TimberCost)) return BuildRejection.NotEnoughTimber;
+        return BuildRejection.None;
+    }
+
+    private void AddBuilding(Building building)
+    {
+        _buildings.Add(building);
+        _buildingsById.Add(building.Id, building);
+        _buildingsByHex.Add(building.Position, building);
+        building.LowStockArmed = building.IsComplete &&
+            (long)building.FoodStock * 1000 >
+            (long)building.Def.FoodStock * Balance.Alerts.StockRearmPermille;
+    }
+
+    private List<Hex> BuildCandidates(Hex target, int radius)
+    {
+        var result = new List<Hex>();
+        for (int dq = -radius; dq <= radius; dq++)
+        for (int dr = -radius; dr <= radius; dr++)
+        {
+            var candidate = new Hex(target.Q + dq, target.R + dr);
+            if (candidate.DistanceTo(target) > radius) continue;
+            if (Map.IsPassable(candidate)) result.Add(candidate);
+        }
+
+        result.Sort((a, b) =>
+        {
+            int distance = a.DistanceTo(target).CompareTo(b.DistanceTo(target));
+            if (distance != 0) return distance;
+            int q = a.Q.CompareTo(b.Q);
+            return q != 0 ? q : a.R.CompareTo(b.R);
+        });
+        return result;
+    }
+}
