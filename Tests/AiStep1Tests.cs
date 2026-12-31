@@ -117,7 +117,7 @@ public sealed class AiStep1Tests
         Assert.Contains(sim.Buildings, b => b.Owner == Faction.Enemy && b.Def.Key == "warehouse");
 
         for (int i = 0; i < 250; i++) sim.Step();
-        Assert.True(sim.Squads.Any(s => s.Owner == Faction.Enemy));
+        Assert.Contains(sim.Squads, s => s.Owner == Faction.Enemy);
         Assert.True(sim.GetEconomy(Faction.Enemy).Timber >= 0);
     }
 

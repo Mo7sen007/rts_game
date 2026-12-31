@@ -131,7 +131,7 @@ public sealed class Milestone1Tests
         Assert.Equal(2000, logistics.WagonRoadSpeedPermillePerSecond);
         Assert.Equal(800, logistics.WagonOffroadSpeedPermillePerSecond);
         Assert.Equal(30, logistics.LoadTicks);
-        Assert.Equal(30, logistics.UnloadTicks);
+        Assert.Equal(10, logistics.UnloadTicks);
         Assert.Equal(40, logistics.DropOffFood);
         Assert.Equal(30, logistics.DropOffTimber);
         Assert.Equal(350, logistics.DropOffLossPermille);

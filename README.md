@@ -219,8 +219,14 @@ wagons any more.
 **How a shipment runs**
 - Each wagon cycles: wait at the source → **load 3 s** (cargo is taken from the
   source when loading starts) → drive through waypoints to the destination →
-  **unload 3 s** (destination waste applies; leftover that does not fit rides
-  back to the source) → drive back empty → repeat.
+  **deliver on arrival** and play a **1 s unload beat** (destination waste
+  applies; leftover that does not fit rides back to the source) → drive back
+  empty → repeat. The destination stock changes on the arrival tick, not when
+  the animation ends.
+- Wagons take **partial loads**: a wagon is dispatched whenever the destination
+  can accept at least one unit. It loads only what will fit after waste and
+  leaves the rest at the source, so a half-full depot still gets supplied
+  instead of reporting "full" and waiting.
 - Food deliveries apply the destination's waste: town/warehouse 0%, depot 10%,
   camp 25%. Timber from lumber camps becomes spendable timber at a town or
   warehouse. Farm/town shipments carry food only.
@@ -252,8 +258,12 @@ wagons any more.
   town 8.8, warehouse 6.4, depot 4, camp 2, drop point 0.4 hex-equivalents.
 - **Effective coverage** is the field at the current stock, rounded to the nearest
   **5% band** (`supply.fieldBandPermille` 50) so the boundary moves in coarse
-  steps instead of after every ration. Troops are fed only inside effective
-  coverage of a building that has food (`FieldHexes`).
+  steps instead of after every ration. It has **hysteresis**: a newly unlocked
+  band is held until the building loses `supply.releaseBands` bands of stock
+  (default 2, i.e. 10% of capacity), one band at a time. A squad eating at the
+  edge therefore no longer makes the field flicker wider and narrower. Troops
+  are fed only inside effective coverage of a building that has food
+  (`FieldHexes`).
 - Map legend per hex:
   - **solid team tint** — inside effective coverage of a linked building;
   - **hatched amber on team tint** — inside effective coverage, but the supplying
@@ -263,7 +273,7 @@ wagons any more.
 - Hovering any hex explains it in words: effective/linked, effective on local
   stock, “within Town full reach, lost while stock is low (x/y)”, or outside
   coverage (carried rations only). This works even with the overlay hidden (`Tab`).
-- A band change can drop an edge hex out of support; a squad there keeps its
+- A sustained drop can still remove an edge hex; a squad there keeps its
   rations and becomes unsupported without losing food. Emptying a building keeps
   its crossed full coverage visible until it is restocked.
 
@@ -398,16 +408,16 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-170 xUnit tests cover balance loading and validation, hex rules and A* (squad
+177 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
-shrinkage, 5% band rounding, full vs effective coverage, per-faction lost/linked
-precedence, edge-squad support across band changes, drop-point micro-fields,
-roads extending both fields), roads
+shrinkage, 5% band rounding, hysteresis, full vs effective coverage, per-faction
+lost/linked precedence, edge-squad support across band changes, drop-point
+micro-fields, roads extending both fields), roads
 (costs by terrain/bridge, sequential construction, repair at 40% pausing near
 enemies, sabotage timers and alerts, Guard road stopping sabotage, roads
 stretching fields), shipments (endpoint/pool/wagon validation, loading and
-unloading timers, road and off-road speeds, priority ordering, source-empty and
-destination-full warnings, edit/pause/delete, pool growth and buying wagons,
+partial-load planning, arrival-tick delivery and unload timing, road and
+off-road speeds, priority ordering, source-empty and destination-full warnings, edit/pause/delete, pool growth and buying wagons,
 wait-policy cut blocking + unlink + repair resume, detour re-routing over cut roads
 and over newly built roads, blocked-no-route with bridge loss and recovery, pause/resume
 mid-route, the enemy
@@ -433,7 +443,8 @@ override, operation budgets and determinism).
     `repairCostPermille` 400; `sabotageSeconds` 5; `bridgeSabotageSeconds` 10;
     `guardRadius` 1; `squadSpeedBonusPermille` 300.
   - `logistics`: `wagonCapacity` 60; `wagonRoadSpeedPermillePerSecond` 2000;
-    `wagonOffroadSpeedPermillePerSecond` 800; `loadSeconds` 3; `unloadSeconds` 3;
+    `wagonOffroadSpeedPermillePerSecond` 800; `loadSeconds` 3; `unloadSeconds` 1
+    (visual only; cargo is delivered on arrival);
     drop-off settings; `lootFoodPerTick`; `dropWagonCapacity` 70;
     `dropAcceptRadius`; `campBuildRadius`.
   - `routes`: `wagonPool` 6; `wagonsPerWarehouse` 2; `extraWagonTimberCost` 40;
@@ -443,7 +454,8 @@ override, operation budgets and determinism).
     building capacity for the effective field (at least one band while positive);
     `reachScalePermille` 400 — global multiplier on every building's reach
     (400 = all coverage reduced by 60%; applied to full and effective fields,
-    previews and drop points alike).
+    previews and drop points alike); `releaseBands` 2 — hysteresis: the held
+    field only shrinks after losing this many bands, one at a time.
   - `view`: besides camera fit padding/spread: `unfocusedRouteAlphaPermille` 240,
     `focusedRouteAlphaPermille` 920, `unfocusedRoadAlphaPermille` 380,
     `focusedRoadAlphaPermille` 1000, `unfocusedRoadWidthPermille` 600,
@@ -579,11 +591,13 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 13. **Old automatic extractor wagons, old wagon respawn (10 s) and old
     safe-reach linking are gone**, replaced by shipments and route-based linking.
 14. **Effective supply fields are quantized into 5% bands** (rounded to nearest,
-    minimum one band while stock > 0) to stop the boundary flickering after every
-    ration. Full coverage at full stock is stable and shown with crossed hexes
-    where it is currently lost. Feeding still follows the effective field, so a
-    band drop (or stock reaching zero) can leave an edge squad unsupported without
-    costing it rations.
+    minimum one band while stock > 0) **and held by hysteresis**: a band that
+    unlocks is kept until stock falls `supply.releaseBands` bands below it, so
+    troops eating at the edge cannot make coverage flicker. Full coverage at
+    full stock is stable and shown with crossed hexes where it is currently lost.
+    Feeding still follows the effective field, so a sustained drop (or stock
+    reaching zero) can leave an edge squad unsupported without costing it
+    rations.
 15. **Overlay states are per faction** and aggregate as Linked > Unlinked > Lost;
     lost cells from one building never hide effective coverage of another.
 16. **Drop-point markers**: inbound drops use a dashed square with a crate and

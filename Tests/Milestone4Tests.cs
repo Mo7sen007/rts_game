@@ -85,7 +85,7 @@ public sealed class Milestone4Tests
     }
 
     [Fact]
-    public void Shipment_LoadsForThreeSecondsThenMovesOffroadAndUnloadsForThreeSeconds()
+    public void Shipment_LoadsForThreeSecondsThenMovesOffroadAndUnloadsOnArrival()
     {
         var sim = TestData.MakeSimulation(
             new[] { "GGG" },
@@ -119,19 +119,18 @@ public sealed class Milestone4Tests
         Assert.Equal(ShipmentWagonState.Outbound, wagon.State);
         Assert.Equal(H(1, 0), wagon.Position);
 
-        sim.Step(); // tick 56: arrives and starts unloading
+        sim.Step(); // tick 56: arrives and delivers immediately
         Assert.Equal(ShipmentWagonState.Unloading, wagon.State);
         Assert.Equal(H(2, 0), wagon.Position);
-        Assert.Equal(30, wagon.TimerTicks);
-        Assert.Equal(200, sim.GetEconomy(Faction.Player).Timber);
-
-        for (int i = 0; i < 29; i++) sim.Step(); // tick 85
-        Assert.Equal(ShipmentWagonState.Unloading, wagon.State);
-        Assert.Equal(200, sim.GetEconomy(Faction.Player).Timber);
-
-        sim.Step(); // tick 86: unloading done
-        Assert.Equal(260, sim.GetEconomy(Faction.Player).Timber);
+        Assert.Equal(10, wagon.TimerTicks);
+        Assert.Equal(260, sim.GetEconomy(Faction.Player).Timber); // stock changes on arrival
         Assert.Equal(0, wagon.Cargo);
+
+        for (int i = 0; i < 9; i++) sim.Step();
+        Assert.Equal(ShipmentWagonState.Unloading, wagon.State);
+        Assert.Equal(260, sim.GetEconomy(Faction.Player).Timber);
+
+        sim.Step(); // unload beat over
         Assert.Equal(ShipmentWagonState.Returning, wagon.State);
     }
 
@@ -145,7 +144,9 @@ public sealed class Milestone4Tests
         Extractor farm = sim.Extractors.Single();
 
         // Town full coverage is 8.8 hexes; at 100 food (120 band) the effective field is 1 hex.
+        // Forget the seeded full-stock band first: this test checks raw stock-to-field mapping.
         town.ConsumeFood(200);
+        sim.Supply.ResetHeldFields();
         sim.Supply.Recompute(sim.Buildings);
         Assert.Equal(100, town.FoodStock);
         Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(37, 0)]); // 2 hexes: full only

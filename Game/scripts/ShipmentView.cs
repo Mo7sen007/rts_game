@@ -93,7 +93,35 @@ public sealed partial class ShipmentView : Node2D
         foreach (Shipment shipment in _sim.Shipments.OrderBy(s => s.Id))
             DrawWarning(shipment);
 
+        DrawWagonProgress();
         DrawDraftPath();
+    }
+
+    /// <summary>
+    /// A small progress ring over wagons that are loading or unloading, so the
+    /// unload beat is visibly doing something instead of looking stuck.
+    /// </summary>
+    private void DrawWagonProgress()
+    {
+        if (_sim is null || _projection is null) return;
+
+        foreach (ShipmentWagon wagon in _sim.EnumerateWagons())
+        {
+            if (wagon.State is not (ShipmentWagonState.Loading or ShipmentWagonState.Unloading))
+                continue;
+            if (wagon.TimerTotalTicks <= 0) continue;
+
+            float progress = 1f - (float)wagon.TimerTicks / wagon.TimerTotalTicks;
+            Vector2 center = _projection.HexToScreen(wagon.Position, 0.30f) + new Vector2(0f, -16f);
+            Color color = wagon.State == ShipmentWagonState.Unloading
+                ? TokenArt.Good
+                : TokenArt.Gold;
+            DrawArc(center, 11f, 0f, Mathf.Tau, 24,
+                new Color(0.02f, 0.03f, 0.035f, 0.65f), 4.2f, true);
+            DrawArc(center, 11f, -Mathf.Pi * 0.5f,
+                -Mathf.Pi * 0.5f + Mathf.Tau * Mathf.Clamp(progress, 0f, 1f), 24,
+                color, 2.8f, true);
+        }
     }
 
     // ------------------------------------------------------------ routes

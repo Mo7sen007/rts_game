@@ -239,11 +239,18 @@ public sealed class SupplyRules
     /// coverage is reduced to 40% of the reach values in the building list.
     /// </summary>
     public int ReachScalePermille { get; }
+    /// <summary>
+    /// How many stock bands must be lost before the effective field shrinks.
+    /// One band is fieldBandPermille of capacity; 2 keeps a newly unlocked
+    /// range stable through a meal or two instead of flip-flopping at an edge.
+    /// </summary>
+    public int ReleaseBands { get; }
 
-    internal SupplyRules(int fieldBandPermille, int reachScalePermille)
+    internal SupplyRules(int fieldBandPermille, int reachScalePermille, int releaseBands)
     {
         FieldBandPermille = fieldBandPermille;
         ReachScalePermille = reachScalePermille;
+        ReleaseBands = releaseBands;
     }
 }
 
@@ -717,6 +724,8 @@ public sealed class Balance
             "supply.fieldBandPermille must be between 1 and 500.");
         Require(sp.ReachScalePermille is >= 50 and <= 3000,
             "supply.reachScalePermille must be between 50 and 3000.");
+        Require(sp.ReleaseBands is >= 0 and <= 20,
+            "supply.releaseBands must be between 0 and 20.");
 
         // --------------------------------------------------------------- clock
         ClockDto ck = dto.Clock ?? new ClockDto();
@@ -1016,7 +1025,7 @@ public sealed class Balance
                 rt.MinWagonsPerRoute,
                 rt.MaxWagonsPerRoute),
             new AlertRules(al.StockLowPermille, al.StockRearmPermille),
-            new SupplyRules(sp.FieldBandPermille, sp.ReachScalePermille),
+            new SupplyRules(sp.FieldBandPermille, sp.ReachScalePermille, sp.ReleaseBands),
             new ClockRules(speedMultipliers, ck.MaxCatchUpSteps),
             new ViewRules(
                 vw.CameraFitPaddingPermille,
@@ -1283,6 +1292,7 @@ public sealed class Balance
     {
         public int FieldBandPermille { get; set; } = 50;
         public int ReachScalePermille { get; set; } = 1000;
+        public int ReleaseBands { get; set; } = 2;
     }
 
     private sealed class RoutesDto

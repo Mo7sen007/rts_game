@@ -63,6 +63,7 @@ public sealed class SupplyCoverageTests
         Balance balance = Balance.LoadFromJson(root.ToJsonString());
         Assert.Equal(50, balance.Supply.FieldBandPermille);
         Assert.Equal(1000, balance.Supply.ReachScalePermille); // unscaled default
+        Assert.Equal(2, balance.Supply.ReleaseBands); // hysteresis default
         Assert.Equal(240, balance.View.UnfocusedRouteAlphaPermille);
         Assert.Equal(500, balance.View.LostHexMarkAlphaPermille);
     }
@@ -85,6 +86,10 @@ public sealed class SupplyCoverageTests
         JsonObject hugeReach = JsonNode.Parse(TestData.ReadFile("balance.json"))!.AsObject();
         hugeReach["supply"]!["reachScalePermille"] = 3001;
         Assert.Throws<InvalidDataException>(() => Balance.LoadFromJson(hugeReach.ToJsonString()));
+
+        JsonObject badRelease = JsonNode.Parse(TestData.ReadFile("balance.json"))!.AsObject();
+        badRelease["supply"]!["releaseBands"] = 21;
+        Assert.Throws<InvalidDataException>(() => Balance.LoadFromJson(badRelease.ToJsonString()));
 
         JsonObject badAlpha = JsonNode.Parse(TestData.ReadFile("balance.json"))!.AsObject();
         badAlpha["view"]!["unfocusedRouteAlphaPermille"] = 1001;
@@ -156,11 +161,20 @@ public sealed class SupplyCoverageTests
         Assert.Equal(effectiveAtStart, town.FieldHexes.ToHashSet());
         Assert.Equal(fullAtStart, town.FullFieldHexes.ToHashSet());
 
-        // Dropping into a lower band (240: stock 220..259, budget 2640 = 2 hexes) shrinks the
-        // effective field but not full coverage.
-        town.ConsumeFood(70); // 250 food -> band 240
+        // Dropping two bands is absorbed by hysteresis: the raw band is 240
+        // (stock 220..259), but the unlocked 280 field is still held.
+        town.ConsumeFood(70); // 250 food -> raw band 240
         Assert.Equal(240, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
         sim.Supply.Recompute(sim.Buildings);
+        Assert.Equal(fullAtStart, town.FullFieldHexes.ToHashSet());
+        Assert.Equal(effectiveAtStart, town.FieldHexes.ToHashSet());
+
+        // A deeper drop releases the held band one step at a time, so the
+        // effective field shrinks without ever collapsing to the raw band.
+        town.ConsumeFood(90); // 160 food -> raw band 160
+        Assert.Equal(160, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        sim.Supply.Recompute(sim.Buildings); // 280 -> 240
+        sim.Supply.Recompute(sim.Buildings); // 240 -> 200
         Assert.Equal(fullAtStart, town.FullFieldHexes.ToHashSet());
         Assert.True(town.FieldHexes.Count < effectiveAtStart.Count);
         Assert.Contains(H(23, 0), town.FieldHexes);       // 2 steps out
@@ -172,7 +186,7 @@ public sealed class SupplyCoverageTests
         Assert.All(town.FieldHexes, hex => Assert.Contains(hex, town.FullFieldHexes));
 
         // Emptying the building keeps full coverage as lost cells only.
-        town.ConsumeFood(250);
+        town.ConsumeFood(town.FoodStock);
         sim.Supply.Recompute(sim.Buildings);
         Assert.Empty(town.FieldHexes);
         Assert.Equal(fullAtStart, town.FullFieldHexes.ToHashSet());
@@ -238,10 +252,10 @@ public sealed class SupplyCoverageTests
     // ----------------------------------------------------------- stability at the edge
 
     [Fact]
-    public void EdgeSquad_LosesSupportOnlyWhenTheStockBandDrops()
+    public void EdgeSquad_KeepsSupportThroughTheFirstBandDrop()
     {
-        // Town at (9,0). At 260 food (band 280) the scaled town covers 3 hexes (budget 3080):
-        // the squad at (6,0) sits exactly on that edge.
+        // Town at (9,0). At 260 food (raw band 280) the scaled town covers 3
+        // hexes (budget 3080); the squad at (6,0) sits on that edge.
         var sim = TestData.MakeSimulation(
             new[] { new string('G', 10) },
             squads: new[] { ("Edge", 6, 0) });
@@ -258,21 +272,24 @@ public sealed class SupplyCoverageTests
         Assert.True(squad.IsSupported);
         Assert.Equal(260, town.FoodStock);
 
-        // Tick 30: the meal takes one food; 259 rounds down to the 240 band (budget 2640 = 2 hexes),
-        // so the edge hex drops out of the effective field.
+        // Tick 30: the meal drops raw stock to the 240 band, but hysteresis
+        // keeps the unlocked 280 field, so the edge does not flicker.
         sim.Step();
         Assert.Equal(259, town.FoodStock);
         Assert.Equal(240, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        Assert.Contains(H(6, 0), town.FieldHexes);
+        Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(6, 0)]);
+        Assert.True(squad.IsSupported);
+
+        // Sustained eating eventually releases the held band: the squad loses
+        // the edge once stock is well below the original 280 tier.
+        for (int i = 0; i < 2000 && squad.IsSupported; i++)
+            sim.Step();
+        Assert.False(squad.IsSupported);
+        Assert.InRange(town.FoodStock, 200, 229);
         Assert.DoesNotContain(H(6, 0), town.FieldHexes);
         Assert.Contains(H(6, 0), town.FullFieldHexes); // still within full coverage
         Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(6, 0)]);
-
-        // One tick later the squad notices it is no longer covered, without losing rations.
-        int carriedBefore = squad.CarriedFood;
-        sim.Step();
-        Assert.False(squad.IsSupported);
-        Assert.Equal(carriedBefore, squad.CarriedFood);
-        Assert.False(squad.IsHungry);
     }
 
     [Fact]
@@ -285,7 +302,7 @@ public sealed class SupplyCoverageTests
         Building town = sim.Buildings.Single(b => b.Def.Key == "town");
         Squad squad = sim.Squads.Single();
         squad.SetCarriedFood(1);
-        town.ConsumeFood(40); // 260 food -> band 280 (3 hexes, budget 3080)
+        town.ConsumeFood(40); // 260 food -> raw band 280 (3 hexes, budget 3080)
         sim.Supply.Recompute(sim.Buildings);
         Assert.Equal(280, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
 
@@ -293,7 +310,7 @@ public sealed class SupplyCoverageTests
         Assert.True(squad.IsSupported);
         Assert.Equal(260, town.FoodStock);
 
-        for (int i = 0; i < 29; i++) sim.Step(); // tick 30: meal -> 259, band 240 (2 hexes, budget 2640)
+        for (int i = 0; i < 29; i++) sim.Step(); // tick 30: meal -> 259, raw band 240
         Assert.Equal(259, town.FoodStock);
         Assert.Equal(240, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
         Assert.Contains(H(7, 0), town.FieldHexes);
@@ -307,9 +324,20 @@ public sealed class SupplyCoverageTests
         Assert.True(squad.IsSupported);
         Assert.Contains(H(7, 0), town.FieldHexes);
 
-        // Crossing into the 160 band (budget 1760 = 1 hex) finally loses the hex.
+        // Dropping to 160 (raw band 160) still holds 240 for a beat: the
+        // released band is one step above raw, and 2 hexes remain covered.
         town.ConsumeFood(town.FoodStock - 160);
         Assert.Equal(160, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        sim.Supply.Recompute(sim.Buildings);
+        Assert.Contains(H(7, 0), town.FieldHexes);
+        Assert.True(squad.IsSupported);
+
+        // Going down to 80 (raw band 80) releases the held bands one at a
+        // time; after two recomputes the field is down to 1 hex and the edge
+        // squad loses support.
+        town.ConsumeFood(town.FoodStock - 80);
+        Assert.Equal(80, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        sim.Supply.Recompute(sim.Buildings);
         sim.Supply.Recompute(sim.Buildings);
         Assert.DoesNotContain(H(7, 0), town.FieldHexes);
         Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(7, 0)]);
@@ -317,7 +345,38 @@ public sealed class SupplyCoverageTests
         Assert.False(squad.IsSupported);
     }
 
-    // ----------------------------------------------------------- drop point micro-field
+    [Fact]
+    public void Coverage_RaisesImmediatelyAndReleasesHeldBandsGradually()
+    {
+        // Town at (25,0), 300 food. Raw band 320 gives a 3-hex effective field.
+        var sim = TestData.MakeSimulation(GrassRow(26));
+        Building town = sim.Buildings.Single(b => b.Def.Key == "town");
+        sim.Supply.Recompute(sim.Buildings);
+        Assert.Contains(H(22, 0), town.FieldHexes);       // 3 steps out
+        Assert.DoesNotContain(H(21, 0), town.FieldHexes); // 4 steps out
+        int startCount = town.FieldHexes.Count;
+
+        // A short dip (one band) does not shrink the field.
+        town.ConsumeFood(40); // 260 -> raw band 280
+        sim.Supply.Recompute(sim.Buildings);
+        Assert.Equal(startCount, town.FieldHexes.Count);
+
+        // Refilling above the next band raises the field immediately.
+        town.AddFood(300); // 560 -> raw band 560
+        sim.Supply.Recompute(sim.Buildings);
+        Assert.Contains(H(19, 0), town.FieldHexes); // 6 steps out
+        int raisedCount = town.FieldHexes.Count;
+        Assert.True(raisedCount > startCount);
+
+        // A big drop releases at most one band per recompute, never snapping
+        // straight down to the raw band.
+        town.ConsumeFood(town.FoodStock - 160);
+        sim.Supply.Recompute(sim.Buildings);
+        Assert.True(town.FieldHexes.Count < raisedCount);
+        sim.Supply.Recompute(sim.Buildings);
+        int rawCount = sim.Supply.ComputeField(town.Def, town.Position, 160).Count;
+        Assert.True(town.FieldHexes.Count > rawCount);
+    }
 
     [Fact]
     public void DropPoint_WithReducedReachCoversOnlyItsOwnHex()

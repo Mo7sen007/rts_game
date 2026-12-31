@@ -30,6 +30,7 @@ public enum ShipmentWarning
     BlockedNoPath,
     SourceEmpty,
     DestinationFull,
+    DestinationNearlyFull,
 }
 
 public enum ShipmentRejection

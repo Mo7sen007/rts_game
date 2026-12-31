@@ -1121,6 +1121,13 @@ public sealed partial class GameRoot : Node2D
             ShipmentWagonState.Returning => "returning",
             _ => "moving",
         };
+        if (wagon.TimerTotalTicks > 0 &&
+            wagon.State is ShipmentWagonState.Loading or ShipmentWagonState.Unloading)
+        {
+            int tps = _sim?.Balance.TicksPerSecond ?? 10;
+            state += $" ({wagon.TimerTicks / (double)tps:0.0}s left)";
+        }
+
         string name = shipment?.Name ?? "shipment";
         return $"{OwnerLabel(wagon.Owner)} wagon  ·  {name}  ·  " +
                $"{ResourceLabel(wagon.CargoType)} {wagon.Cargo}/{wagon.Capacity}  ·  {state}";
@@ -1925,6 +1932,8 @@ public sealed partial class GameRoot : Node2D
             ShipmentWarning.BlockedNoPath => ("BLOCKED \u2014 no detour available", TokenArt.Danger),
             ShipmentWarning.SourceEmpty => ("STARVED \u2014 source has nothing to load", TokenArt.Warning),
             ShipmentWarning.DestinationFull => ("Destination is full \u2014 wagons wait at the source", TokenArt.Warning),
+            ShipmentWarning.DestinationNearlyFull =>
+                ("Running \u2014 destination nearly full, partial loads", TokenArt.Good),
             _ => ("Running", TokenArt.Good),
         };
         if (shipment.Warning == ShipmentWarning.None && shipment.RespawningWagons > 0 && shipment.WagonsAlive == 0)

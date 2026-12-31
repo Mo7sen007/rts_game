@@ -193,6 +193,16 @@
     "strategySeconds": 5,
     "stanceMinSeconds": 20,
     "firstRaidSeconds": 180,
+    "tacticsSeconds": 1,
+    "captureSeconds": 60,
+    "foodSafetyPermille": 800,
+    "retreatRatioPermille": 600,
+    "reinforcePermille": 900,
+    "searchRadius": 6,
+    "reinforceRadius": 8,
+    "raidCandidatesPerTick": 3,
+    "raidDefenderRadius": 2,
+    "raidDefenderDiscountPermille": 3000,
     "threatRadius": 4,
     "maxOpsPerTick": 400,
     "maxRoadCandidatesPerStrategy": 3,
@@ -320,7 +330,7 @@
     "wagonRoadSpeedPermillePerSecond": 2000,
     "wagonOffroadSpeedPermillePerSecond": 800,
     "loadSeconds": 3,
-    "unloadSeconds": 3,
+    "unloadSeconds": 1,
     "dropOffFood": 40,
     "dropOffTimber": 30,
     "dropOffLossPermille": 350,
@@ -356,7 +366,8 @@
   },
   "supply": {
     "fieldBandPermille": 50,
-    "reachScalePermille": 400
+    "reachScalePermille": 400,
+    "releaseBands": 2
   },
   "view": {
     "cameraFitPaddingPermille": 930,

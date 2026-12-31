@@ -17,6 +17,9 @@ public enum SupplyCellState
 /// - full coverage at full stock (the stable planning area), and
 /// - effective coverage at the current stock quantized into bands, so the
 ///   boundary moves in coarse readable steps instead of every single ration.
+/// Effective coverage has hysteresis: a newly unlocked band is held until the
+/// building loses <see cref="SupplyRules.ReleaseBands"/> bands of stock, so a
+/// squad eating at the edge cannot make the field flicker wider and narrower.
 /// Field reach is a budget spent on terrain or road supply cost; active roads
 /// (including bridges) cost 0.6 and can be crossed. Whether a building is
 /// linked is decided by its incoming shipments (Simulation.UpdateBuildingLinks)
@@ -31,8 +34,12 @@ public sealed class SupplySystem
     private readonly RoadNetwork? _roads;
     private readonly int _bandPermille;
     private readonly int _reachScalePermille;
+    private readonly int _releaseBands;
     private readonly Dictionary<Hex, SupplyCellState> _overlayPlayer = new();
     private readonly Dictionary<Hex, SupplyCellState> _overlayEnemy = new();
+    private readonly Dictionary<int, HeldField> _heldFields = new();
+
+    private readonly record struct HeldField(int Capacity, int Bands);
 
     /// <summary>Player display overlay: effective coverage plus lost full coverage.</summary>
     public IReadOnlyDictionary<Hex, SupplyCellState> Overlay => _overlayPlayer;
@@ -47,21 +54,26 @@ public sealed class SupplySystem
         _roads = roads;
         _bandPermille = balance.Supply.FieldBandPermille;
         _reachScalePermille = balance.Supply.ReachScalePermille;
+        _releaseBands = balance.Supply.ReleaseBands;
     }
 
     /// <summary>
     /// Stock used for the effective field: rounded to the nearest band
     /// (a permille of capacity), with any positive stock counting as at least
     /// one band so a building always supplies its own hex while it has food.
+    /// This is the raw band; <see cref="Recompute"/> holds a wider band through
+    /// short dips.
     /// </summary>
     public int EffectiveStock(BuildingDef def, int stock)
     {
         if (stock <= 0 || def.FoodStock <= 0) return 0;
-        int band = Math.Max(1, def.FoodStock * _bandPermille / 1000);
-        int bands = (stock + band / 2) / band;
-        if (bands < 1) bands = 1;
+        int band = BandSize(def);
+        int bands = RawBands(def, stock, band);
         return System.Math.Min(def.FoodStock, bands * band);
     }
+
+    /// <summary>Forget held bands; coverage follows raw stock again on the next recompute.</summary>
+    public void ResetHeldFields() => _heldFields.Clear();
 
     public void Recompute(IReadOnlyList<Building> buildings)
     {
@@ -72,15 +84,19 @@ public sealed class SupplySystem
         {
             if (!building.IsComplete)
             {
+                _heldFields.Remove(building.Id);
                 building.SetSupply(false, Empty, Empty);
                 continue;
             }
 
             HashSet<Hex> full = ComputeField(building.Def, building.Position, building.Def.FoodStock);
-            int effectiveStock = EffectiveStock(building.Def, building.FoodStock);
-            HashSet<Hex> effective = effectiveStock <= 0
+            int heldBands = HeldBands(building);
+            int heldStock = heldBands <= 0
+                ? 0
+                : System.Math.Min(building.Def.FoodStock, heldBands * BandSize(building.Def));
+            HashSet<Hex> effective = heldStock <= 0
                 ? Empty
-                : ComputeField(building.Def, building.Position, effectiveStock);
+                : ComputeField(building.Def, building.Position, heldStock);
             building.SetSupply(building.IsLinked, effective, full);
 
             Dictionary<Hex, SupplyCellState>? overlay = building.Owner switch
@@ -103,6 +119,58 @@ public sealed class SupplySystem
         }
 
         Revision++;
+    }
+
+    /// <summary>
+    /// The band level used for coverage: rises at once, falls only after the
+    /// building has lost the configured number of bands, one band at a time.
+    /// </summary>
+    private int HeldBands(Building building)
+    {
+        int capacity = building.Def.FoodStock;
+        int band = BandSize(building.Def);
+        int raw = RawBands(building.Def, building.FoodStock, band);
+
+        int held;
+        if (!_heldFields.TryGetValue(building.Id, out HeldField field) || field.Capacity != capacity)
+        {
+            held = raw;
+        }
+        else
+        {
+            held = field.Bands;
+            if (raw > held)
+            {
+                held = raw;
+            }
+            else if (raw == 0)
+            {
+                held = 0;
+            }
+            else if (held > raw)
+            {
+                held = _releaseBands <= 0
+                    ? raw
+                    : held - raw >= _releaseBands
+                        ? held - 1
+                        : held;
+            }
+        }
+
+        _heldFields[building.Id] = new HeldField(capacity, held);
+        return held;
+    }
+
+    private int BandSize(BuildingDef def) =>
+        System.Math.Max(1, def.FoodStock * _bandPermille / 1000);
+
+    private static int RawBands(BuildingDef def, int stock, int band)
+    {
+        if (stock <= 0 || def.FoodStock <= 0) return 0;
+        int bands = (stock + band / 2) / band;
+        if (bands < 1) bands = 1;
+        int maxBands = def.FoodStock / band;
+        return System.Math.Min(maxBands, bands);
     }
 
     private static int Rank(SupplyCellState state) => state switch

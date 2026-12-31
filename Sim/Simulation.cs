@@ -2709,10 +2709,12 @@ public sealed class Simulation
                 Building? destination = GetBuilding(shipment.DestinationBuildingId);
                 if (destination is not null)
                 {
-                    int load = Math.Min(wagon.Capacity, available);
-                    int retained = DeliveryRules.ApplyWaste(load, destination.Def.WastePermille);
-                    if (destination.FoodFreeCapacity < retained)
-                        return ShipmentWarning.DestinationFull;
+                    int wanted = Math.Min(wagon.Capacity, available);
+                    int load = WagonLoad.Plan(
+                        wagon.Capacity, available, destination.FoodFreeCapacity,
+                        destination.Def.WastePermille);
+                    if (load <= 0) return ShipmentWarning.DestinationFull;
+                    if (load < wanted) return ShipmentWarning.DestinationNearlyFull;
                 }
             }
 
@@ -2827,10 +2829,22 @@ public sealed class Simulation
 
     private void UpdateShipmentWagons(Shipment shipment, ref bool supplyDirty)
     {
-        if (shipment.IsPaused || shipment.IsRouteBlocked) return;
+        bool operational = !shipment.IsPaused && !shipment.IsRouteBlocked;
 
         foreach (ShipmentWagon wagon in shipment._wagons.OrderBy(w => w.Id))
         {
+            // A wagon that already reached the destination finishes unloading
+            // even if the route was paused or a road was cut meanwhile.
+            if (wagon.State == ShipmentWagonState.Unloading)
+            {
+                if (wagon.TimerTicks > 0) wagon.TimerTicks--;
+                if (wagon.TimerTicks == 0)
+                    StartReturn(shipment, wagon);
+                continue;
+            }
+
+            if (!operational) continue;
+
             switch (wagon.State)
             {
                 case ShipmentWagonState.AtSource:
@@ -2846,23 +2860,14 @@ public sealed class Simulation
                 case ShipmentWagonState.Outbound:
                     if (AdvanceWagonTravel(wagon))
                     {
+                        // Deliver on arrival: the stock changes immediately and
+                        // the unload timer is only a short visual beat.
+                        DeliverWagonCargo(shipment, wagon, ref supplyDirty);
                         wagon.State = ShipmentWagonState.Unloading;
                         wagon.TimerTicks = Balance.Logistics.UnloadTicks;
                         wagon.TimerTotalTicks = Balance.Logistics.UnloadTicks;
                         if (wagon.TimerTicks <= 0)
-                        {
-                            FinishUnloading(shipment, wagon, ref supplyDirty);
                             StartReturn(shipment, wagon);
-                        }
-                    }
-                    break;
-
-                case ShipmentWagonState.Unloading:
-                    if (wagon.TimerTicks > 0) wagon.TimerTicks--;
-                    if (wagon.TimerTicks == 0)
-                    {
-                        FinishUnloading(shipment, wagon, ref supplyDirty);
-                        StartReturn(shipment, wagon);
                     }
                     break;
 
@@ -2884,13 +2889,19 @@ public sealed class Simulation
         int available = SourceCargoAvailable(shipment);
         if (available <= 0) return;
 
-        int load = Math.Min(wagon.Capacity, available);
+        int load;
         if (shipment.CargoType == ResourceType.Food)
         {
             Building? destination = GetBuilding(shipment.DestinationBuildingId);
             if (destination is null || !destination.IsComplete) return;
-            int retained = DeliveryRules.ApplyWaste(load, destination.Def.WastePermille);
-            if (destination.FoodFreeCapacity < retained) return;
+            load = WagonLoad.Plan(
+                wagon.Capacity, available, destination.FoodFreeCapacity,
+                destination.Def.WastePermille);
+            if (load <= 0) return;
+        }
+        else
+        {
+            load = Math.Min(wagon.Capacity, available);
         }
 
         int taken;
@@ -2969,7 +2980,12 @@ public sealed class Simulation
         return !wagon.IsMoving && wagon.Targets.Count == 0;
     }
 
-    private void FinishUnloading(Shipment shipment, ShipmentWagon wagon, ref bool supplyDirty)
+    /// <summary>
+    /// Transfers the wagon's cargo at the destination. Food fills the building
+    /// up to capacity and anything that no longer fits rides back to the source.
+    /// Called on the arrival tick so stock never waits for the unload timer.
+    /// </summary>
+    private void DeliverWagonCargo(Shipment shipment, ShipmentWagon wagon, ref bool supplyDirty)
     {
         if (wagon.Cargo <= 0) return;
 
