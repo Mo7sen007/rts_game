@@ -69,6 +69,11 @@ public sealed partial class GameRoot : Node2D
     private int _hoveredShipmentId;
     private HexEdge? _hoveredRoadEdge;
     private bool _battleHoverShown;
+    private int _hoveredSquadId;
+    private bool _rangesVisible = true;
+    private bool _autoSlowEnabled;
+    private double _autoSlowRemaining;
+    private int _autoSlowRestoreIndex = -1;
 
     private BuildingDef? _buildDef;
     private string? _lastToolKey;
@@ -179,6 +184,10 @@ public sealed partial class GameRoot : Node2D
             GD.Print("Perf: enabled (BP_PERF=1); averages print every 2 s and appear in F3 debug text.");
         }
         _clock = new SimClock(balance.TicksPerSecond, balance.Clock.SpeedMultipliers, balance.Clock.MaxCatchUpSteps);
+        _autoSlowEnabled = balance.View.AutoSlowOnBattle;
+        string autoSlowEnv = OS.GetEnvironment("BP_AUTOSLOW");
+        if (autoSlowEnv == "1") _autoSlowEnabled = true;
+        else if (autoSlowEnv == "0") _autoSlowEnabled = false;
 
         _world3D = new WorldView3D { Name = "World3D" };
         AddChild(_world3D);
@@ -401,7 +410,9 @@ public sealed partial class GameRoot : Node2D
 
         PanFromKeyboard(delta);
         UpdateHover();
+        UpdateSquadHover();
         UpdateRouteHover();
+        UpdateAutoSlow(delta);
 
         if (steps > 0)
         {
@@ -571,6 +582,7 @@ public sealed partial class GameRoot : Node2D
     {
         if (_clock is null || _hud is null) return;
         if (!_clock.SetSpeedIndex(index)) return;
+        CancelAutoSlow();
 
         _clock.SetPaused(false);
         _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
@@ -581,11 +593,69 @@ public sealed partial class GameRoot : Node2D
     {
         if (_clock is null || _hud is null) return;
         if (!_clock.StepSpeed(direction)) return;
+        CancelAutoSlow();
 
         _clock.SetPaused(false);
         _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
         ShowNotice($"Simulation speed {_clock.Speed}\u00d7", ConfirmColor, 1.2);
         RefreshDebugText();
+    }
+
+    /// <summary>Optional: drop to 1x for a few seconds when a player battle starts.</summary>
+    private void MaybeAutoSlow()
+    {
+        if (!_autoSlowEnabled || _sim is null || _clock is null) return;
+        if (_clock.SpeedIndex == 0 || _autoSlowRestoreIndex > 0) return;
+
+        int seconds = _sim.Balance.View.AutoSlowSeconds;
+        if (seconds <= 0) return;
+
+        _autoSlowRestoreIndex = _clock.SpeedIndex;
+        _clock.SetSpeedIndex(0);
+        _clock.SetPaused(false);
+        _autoSlowRemaining = seconds;
+        _hud?.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
+        ShowNotice($"Contact! Auto-slow {_clock.Speed}\u00d7 for {seconds}s", TokenArt.Warning, 2.5);
+    }
+
+    private void UpdateAutoSlow(double delta)
+    {
+        if (_autoSlowRemaining <= 0) return;
+
+        _autoSlowRemaining -= delta;
+        if (_autoSlowRemaining > 0) return;
+
+        _autoSlowRemaining = 0;
+        if (_autoSlowRestoreIndex > 0 && _clock is not null)
+            _clock.SetSpeedIndex(_autoSlowRestoreIndex);
+        _autoSlowRestoreIndex = -1;
+        if (_clock is not null && _hud is not null)
+            _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
+    }
+
+    /// <summary>A manual speed change wins over the temporary battle slow-down.</summary>
+    private void CancelAutoSlow()
+    {
+        _autoSlowRemaining = 0;
+        _autoSlowRestoreIndex = -1;
+    }
+
+    private void ToggleAutoSlow()
+    {
+        _autoSlowEnabled = !_autoSlowEnabled;
+        if (!_autoSlowEnabled) CancelAutoSlow();
+        ShowNotice(
+            $"Auto-slow on battle: {(_autoSlowEnabled ? "ON" : "OFF")}",
+            ConfirmColor, 2.0);
+    }
+
+    private void ToggleRangeRings()
+    {
+        _rangesVisible = !_rangesVisible;
+        _squadView?.SetRangesVisible(_rangesVisible);
+        ShowNotice(
+            _rangesVisible ? "Attack ranges shown." : "Attack ranges hidden.",
+            NoticeColor, 1.6);
     }
 
     private void ToggleSupplyFields()
@@ -731,6 +801,24 @@ public sealed partial class GameRoot : Node2D
             GD.Print($"Input: screen={mouse} " +
                      $"hex={coord} hovered={hovered} terrain={terrain?.Code}");
         }
+    }
+
+    /// <summary>Feeds the hovered squad (any faction) to the range-ring overlay.</summary>
+    private void UpdateSquadHover()
+    {
+        if (_sim is null || _squadView is null)
+        {
+            _hoveredSquadId = 0;
+            return;
+        }
+
+        int id = 0;
+        if (!IsAnyModal && !IsPointerOverHud())
+            id = PickSquadAt(GetViewport().GetMousePosition())?.Id ?? 0;
+
+        if (id == _hoveredSquadId) return;
+        _hoveredSquadId = id;
+        _squadView.SetHovered(id);
     }
 
     /// <summary>
@@ -1233,6 +1321,16 @@ public sealed partial class GameRoot : Node2D
                     GetViewport().SetInputAsHandled();
                     return;
 
+                case Key.F6:
+                    ToggleAutoSlow();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.F7:
+                    ToggleRangeRings();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
                 case Key.Tab:
                     ToggleSupplyFields();
                     GetViewport().SetInputAsHandled();
@@ -1349,7 +1447,7 @@ public sealed partial class GameRoot : Node2D
 
             if (mouseButton.ButtonIndex == MouseButton.Right && mouseButton.Pressed)
             {
-                HandleRightPress();
+                HandleRightPress(mouseButton.CtrlPressed);
                 GetViewport().SetInputAsHandled();
                 return;
             }
@@ -1459,7 +1557,7 @@ public sealed partial class GameRoot : Node2D
             EndLeftDrag();
     }
 
-    private void HandleRightPress()
+    private void HandleRightPress(bool attackMove)
     {
         if (_sim is null) return;
 
@@ -1505,7 +1603,7 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        IssueMoveOrder();
+        IssueMoveOrder(attackMove);
     }
 
     private bool IsPointerOverHud() =>
@@ -1710,7 +1808,10 @@ public sealed partial class GameRoot : Node2D
     }
 
     /// <summary>Enemy squad token under the cursor, for right-click focus orders.</summary>
-    private Squad? PickEnemySquadAt(Vector2 screen)
+    private Squad? PickEnemySquadAt(Vector2 screen) => PickSquadAt(screen, Faction.Enemy);
+
+    /// <summary>Squad token under the cursor, optionally restricted to one faction.</summary>
+    private Squad? PickSquadAt(Vector2 screen, Faction? owner = null)
     {
         if (_sim is null || _squadView is null) return null;
 
@@ -1718,7 +1819,8 @@ public sealed partial class GameRoot : Node2D
         float bestDistance = 24f;
         foreach (Squad squad in _sim.Squads)
         {
-            if (squad.Owner != Faction.Enemy || !squad.IsAlive) continue;
+            if (!squad.IsAlive) continue;
+            if (owner is { } faction && squad.Owner != faction) continue;
             float distance = _squadView.VisualWorldPosition(squad).DistanceTo(screen);
             if (distance < bestDistance ||
                 (Mathf.IsEqualApprox(distance, bestDistance) &&
@@ -1774,7 +1876,7 @@ public sealed partial class GameRoot : Node2D
         RefreshSelectionPanel();
     }
 
-    private void IssueMoveOrder()
+    private void IssueMoveOrder(bool attackMove)
     {
         if (_sim is null || _projection is null) return;
         if (IsPointerOverHud()) return;
@@ -1811,7 +1913,8 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        bool issued = _sim.IssueGroupMove(_selectedIds, target);
+        SquadMoveMode mode = attackMove ? SquadMoveMode.AttackMove : SquadMoveMode.Move;
+        bool issued = _sim.IssueGroupMove(_selectedIds, target, Faction.Player, mode);
         if (!issued)
         {
             ShowNotice("No route to that hex.", NoticeColor);
@@ -1820,7 +1923,8 @@ public sealed partial class GameRoot : Node2D
 
         _squadView?.QueueRedraw();
         string noun = _selectedIds.Count == 1 ? "squad" : "squads";
-        ShowNotice($"Move order sent · {_selectedIds.Count} {noun}", ConfirmColor, 1.4);
+        string order = attackMove ? "Attack-move" : "Move (hold fire)";
+        ShowNotice($"{order} order sent · {_selectedIds.Count} {noun}", ConfirmColor, 1.4);
         RefreshSelectionPanel();
     }
 
@@ -4369,6 +4473,9 @@ public sealed partial class GameRoot : Node2D
 
             if (text.Length > 0)
                 ShowNotice(text, color, 3.0);
+
+            if (simEvent.Kind == SimEventKind.BattleStarted)
+                MaybeAutoSlow();
 
             switch (simEvent.Kind)
             {

@@ -284,6 +284,9 @@ public sealed class ViewRules
     public int FocusedRoadWidthPermille { get; }
     /// <summary>Strength of the crossed-hex marks drawn over coverage lost to low stock.</summary>
     public int LostHexMarkAlphaPermille { get; }
+    /// <summary>Default for the optional "drop to 1x when a battle starts" toggle.</summary>
+    public bool AutoSlowOnBattle { get; }
+    public int AutoSlowSeconds { get; }
 
     internal ViewRules(
         int cameraFitPaddingPermille,
@@ -295,7 +298,9 @@ public sealed class ViewRules
         int focusedRoadAlphaPermille,
         int unfocusedRoadWidthPermille,
         int focusedRoadWidthPermille,
-        int lostHexMarkAlphaPermille)
+        int lostHexMarkAlphaPermille,
+        bool autoSlowOnBattle,
+        int autoSlowSeconds)
     {
         CameraFitPaddingPermille = cameraFitPaddingPermille;
         TerrainLettersAtZoomPermille = terrainLettersAtZoomPermille;
@@ -307,6 +312,8 @@ public sealed class ViewRules
         UnfocusedRoadWidthPermille = unfocusedRoadWidthPermille;
         FocusedRoadWidthPermille = focusedRoadWidthPermille;
         LostHexMarkAlphaPermille = lostHexMarkAlphaPermille;
+        AutoSlowOnBattle = autoSlowOnBattle;
+        AutoSlowSeconds = autoSlowSeconds;
     }
 }
 
@@ -760,6 +767,8 @@ public sealed class Balance
             "view.focusedRoadWidthPermille must be between 100 and 2000.");
         Require(vw.LostHexMarkAlphaPermille is >= 0 and <= 1000,
             "view.lostHexMarkAlphaPermille must be between 0 and 1000.");
+        Require(vw.AutoSlowSeconds is >= 0 and <= 30,
+            "view.autoSlowSeconds must be between 0 and 30.");
 
         // --------------------------------------------------------------- combat
         CombatDto cb = dto.Combat ?? new CombatDto();
@@ -1037,7 +1046,9 @@ public sealed class Balance
                 vw.FocusedRoadAlphaPermille,
                 vw.UnfocusedRoadWidthPermille,
                 vw.FocusedRoadWidthPermille,
-                vw.LostHexMarkAlphaPermille));
+                vw.LostHexMarkAlphaPermille,
+                vw.AutoSlowOnBattle,
+                vw.AutoSlowSeconds));
     }
 
     private static void Require(bool condition, string message)
@@ -1286,6 +1297,8 @@ public sealed class Balance
         public int UnfocusedRoadWidthPermille { get; set; } = 600;
         public int FocusedRoadWidthPermille { get; set; } = 1000;
         public int LostHexMarkAlphaPermille { get; set; } = 500;
+        public bool AutoSlowOnBattle { get; set; }
+        public int AutoSlowSeconds { get; set; } = 4;
     }
 
     private sealed class SupplyDto

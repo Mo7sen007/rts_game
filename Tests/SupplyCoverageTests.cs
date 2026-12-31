@@ -51,6 +51,8 @@ public sealed class SupplyCoverageTests
         Assert.Equal(600, view.UnfocusedRoadWidthPermille);
         Assert.Equal(1000, view.FocusedRoadWidthPermille);
         Assert.Equal(500, view.LostHexMarkAlphaPermille);
+        Assert.False(view.AutoSlowOnBattle);
+        Assert.Equal(4, view.AutoSlowSeconds);
     }
 
     [Fact]
@@ -66,6 +68,8 @@ public sealed class SupplyCoverageTests
         Assert.Equal(2, balance.Supply.ReleaseBands); // hysteresis default
         Assert.Equal(240, balance.View.UnfocusedRouteAlphaPermille);
         Assert.Equal(500, balance.View.LostHexMarkAlphaPermille);
+        Assert.False(balance.View.AutoSlowOnBattle);
+        Assert.Equal(4, balance.View.AutoSlowSeconds);
     }
 
     [Fact]
@@ -90,6 +94,10 @@ public sealed class SupplyCoverageTests
         JsonObject badRelease = JsonNode.Parse(TestData.ReadFile("balance.json"))!.AsObject();
         badRelease["supply"]!["releaseBands"] = 21;
         Assert.Throws<InvalidDataException>(() => Balance.LoadFromJson(badRelease.ToJsonString()));
+
+        JsonObject badAutoSlow = JsonNode.Parse(TestData.ReadFile("balance.json"))!.AsObject();
+        badAutoSlow["view"]!["autoSlowSeconds"] = 31;
+        Assert.Throws<InvalidDataException>(() => Balance.LoadFromJson(badAutoSlow.ToJsonString()));
 
         JsonObject badAlpha = JsonNode.Parse(TestData.ReadFile("balance.json"))!.AsObject();
         badAlpha["view"]!["unfocusedRouteAlphaPermille"] = 1001;

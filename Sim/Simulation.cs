@@ -443,8 +443,16 @@ public sealed class Simulation
             UpdateSquadSustenance(squad, ref supplyDirty);
             if (!squad.IsAlive) continue;
 
-            if (squad.IsMoving)
+            // Attack-move units hold position while an enemy is in their
+            // range and resume toward the target once the fight is clear.
+            if (squad.IsMoving && squad.MoveMode == SquadMoveMode.AttackMove)
+                squad.SetHoldingForCombat(EnemyInEngagementRange(squad));
+
+            if (squad.IsMoving && !squad.HoldingForCombat)
                 AdvanceSquad(squad);
+
+            if (!squad.IsMoving && squad.MoveMode != SquadMoveMode.Idle)
+                squad.ClearMoveOrder();
 
             if (squad.IsAlive && squad.IsGuarding && !squad.IsMoving)
                 ContinueGuardPatrol(squad);
@@ -592,6 +600,15 @@ public sealed class Simulation
 
     private int GetSquadSpeed(Squad squad)
     {
+        int speed = GetSquadSpeedRaw(squad);
+        if (squad.PaceLimit > 0)
+            speed = Math.Min(speed, squad.PaceLimit);
+        return Math.Max(1, speed);
+    }
+
+    /// <summary>Speed before any group pace cap, used to compute a new group's pace.</summary>
+    private int GetSquadSpeedRaw(Squad squad)
+    {
         int speed = Math.Max(1, Balance.Squads.SpeedPermillePerSecond / Balance.TicksPerSecond);
         speed = Math.Max(1, speed * squad.Def.SpeedPermille / 1000);
 
@@ -611,6 +628,21 @@ public sealed class Simulation
     {
         int speed = GetSquadSpeed(squad);
         squad.Advance(SquadProgressCost, (_, _) => speed);
+    }
+
+    /// <summary>An enemy squad close enough to stop an attack-move and fight.</summary>
+    private bool EnemyInEngagementRange(Squad squad)
+    {
+        foreach (Squad other in _squads)
+        {
+            if (!other.IsAlive ||
+                other.Owner == squad.Owner ||
+                other.Owner == Faction.Neutral)
+                continue;
+            if (squad.Position.DistanceTo(other.Position) <= squad.Def.Range)
+                return true;
+        }
+        return false;
     }
 
     private bool RemoveDeadSquads()
@@ -659,6 +691,14 @@ public sealed class Simulation
             {
                 squad.SetCombatTarget(0);
                 squad.ClearFocusBuilding();
+                continue;
+            }
+
+            // Plain Move means hold fire: no acquisition, no attacks. An
+            // explicit focus/siege order clears the move mode first.
+            if (squad.MoveMode == SquadMoveMode.Move)
+            {
+                squad.SetCombatTarget(0);
                 continue;
             }
 
@@ -3672,21 +3712,24 @@ public sealed class Simulation
     // ------------------------------------------------------------ squad orders
 
     public bool IssueMoveOrder(int squadId, Hex target) =>
-        IssueGroupMove(new[] { squadId }, target, Faction.Player);
+        IssueGroupMove(new[] { squadId }, target, Faction.Player, SquadMoveMode.Move);
 
     public bool IssueGroupMove(IEnumerable<int> squadIds, Hex target) =>
-        IssueGroupMove(squadIds, target, Faction.Player);
+        IssueGroupMove(squadIds, target, Faction.Player, SquadMoveMode.AttackMove);
 
     /// <summary>
-    /// Issues a group move. The closest selected squad takes the exact target;
-    /// the rest are assigned deterministic free slots within one or two hexes.
+    /// Issues a group ground order. The closest selected squad takes the exact
+    /// target; the rest are assigned deterministic free slots within one or two
+    /// hexes. Every member is capped to the slowest member's speed so the group
+    /// arrives together; Move holds fire, AttackMove stops to fight in range.
     /// A move order replaces any Guard road order. Returns true if at least one
     /// squad received a path.
     /// </summary>
     public bool IssueGroupMove(
         IEnumerable<int> squadIds,
         Hex target,
-        Faction owner)
+        Faction owner,
+        SquadMoveMode mode = SquadMoveMode.AttackMove)
     {
         if (!Map.IsPassable(target))
             return false;
@@ -3713,6 +3756,7 @@ public sealed class Simulation
         int radius = ordered.Count <= 6 ? 1 : 2;
         List<Hex> candidates = BuildCandidates(target, radius);
         var used = new HashSet<Hex>();
+        var issuedSquads = new List<Squad>();
         int issued = 0;
 
         for (int i = 0; i < ordered.Count; i++)
@@ -3752,10 +3796,23 @@ public sealed class Simulation
                 squad.ClearFocusBuilding();
                 squad.SetPath(path.Path, SquadProgressCost);
                 squad.IsHeadingToSupply = IsHeadingToSupply(squad);
+                issuedSquads.Add(squad);
                 used.Add(candidate);
                 issued++;
                 break;
             }
+        }
+
+        // Pace the group to its slowest member once every path and supply
+        // status is known (a hungry squad heading to food keeps its full pace).
+        if (issuedSquads.Count > 0)
+        {
+            int pace = int.MaxValue;
+            foreach (Squad squad in issuedSquads)
+                pace = Math.Min(pace, GetSquadSpeedRaw(squad));
+            pace = Math.Max(1, pace);
+            foreach (Squad squad in issuedSquads)
+                squad.BeginMoveOrder(mode, pace);
         }
 
         return issued > 0;

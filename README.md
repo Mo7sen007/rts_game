@@ -66,7 +66,8 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | Shift + click / drag | Add to / toggle selection |
 | Left-click a building | Select it; towns open the recruit/rally card |
 | Left-click a route arrow | Select that shipment: edit, pause, delete, waypoints |
-| Right-click a hex | Move selected squads there (replaces a Guard road order) |
+| Right-click a hex | Move selected squads there without attacking (**hold fire**) |
+| Ctrl + right-click a hex | **Attack-move**: stop and fight enemies in range, then continue |
 | Right-click an enemy squad | Focus that enemy; squads close in and prioritise it |
 | Right-click an enemy building | Attack it; catapults bombard from range, others close in |
 | Town card | Recruit units, cancel the last order, or set a rally point |
@@ -90,6 +91,8 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | `Space` | Pause / resume (orders work while paused) |
 | `-` / `=` | Speed down / up (1×, 2×, 3×; resumes if paused) |
 | `Tab` | Show / hide supply fields |
+| `F6` | Toggle the optional battle auto-slow (drop to 1× for a few seconds) |
+| `F7` | Show / hide attack range rings for selected and hovered squads |
 | `H` | Show / hide the controls overlay |
 | `F3` | Show / hide the debug overlay |
 | `WASD` / arrows, middle-drag, wheel, `Home` | Pan, zoom, fit the whole map |
@@ -112,10 +115,22 @@ top-right; `[G]` jumps to the latest alert.
 
   Countering deals **1.6×**; the countered side deals **0.7×**.
 - **Ranges.** Melee starts when enemies are adjacent. Archers shoot at 3 hexes.
-  Every squad auto-attacks the nearest enemy in range without orders; nearby
-  squads join a fight whenever they come into range.
+  Idle squads auto-attack the nearest enemy in range; nearby squads join a fight
+  whenever they come into range. Selected and hovered squads draw a dashed range
+  ring (`F7` toggles them).
 - **Orders.** Right-click an enemy to focus it (the squad closes in if needed).
-  Right-click a hex still moves. Selected squads draw a red line to their focus.
+  Right-click a hex is a **Move**: the group walks in formation and holds fire.
+  **Ctrl + right-click** is an **Attack-move**: the group stops to fight enemies
+  in range and resumes toward the target when the way is clear.
+- **Group pace.** A selected group moves at its slowest squad's speed, so
+  cavalry does not arrive alone. The pace is computed once when the order is
+  issued; hungry/supplied modifiers still apply to each squad afterwards.
+- **Contact.** A live battle gets a pulsing double ring and crossed swords at the
+  contact point, a **CONTACT** label, and a screen-edge pointer when the fight is
+  off-screen. `G` still jumps to the latest battle alert.
+- **Auto-slow (option).** Off by default. `F6` turns it on: when a new player
+  battle starts, speed drops to 1× for `view.autoSlowSeconds` (4 s) and then
+  returns to the previous speed. Changing speed manually cancels the restore.
 - **Supply.** Fed squads (the normal hunger state, from a linked field or
   carried rations) deal **+20%** damage and take **10%** less. Hungry **−25%**
   damage; starving **−40%**.
@@ -408,7 +423,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-177 xUnit tests cover balance loading and validation, hex rules and A* (squad
+181 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, hysteresis, full vs effective coverage, per-faction
 lost/linked precedence, edge-squad support across band changes, drop-point
@@ -427,7 +442,7 @@ raiding, starvation and deterministic logistics, plus Stage 1 combat (type stats
 counters, ranges and archer melee penalty, seeded damage, supply/hunger/terrain
 modifiers, retreat penalty, rout destinations and uncontrollability, out-of-combat
 regen, focus orders and chasing, battle clusters and one-shot battle alerts,
-cavalry rations and unit speeds), plus Stage 2 siege (building HP, the workshop
+cavalry rations, group pace and Move/Attack-move orders), plus Stage 2 siege (building HP, the workshop
 warehouse gate, recruiting payment/refunds/limits, catapult unlock and stats,
 rally spawning, melee damage to buildings, catapult bombardment, town walls,
 destruction cleanup and invulnerable construction sites), plus AI Step 1
@@ -459,7 +474,8 @@ override, operation budgets and determinism).
   - `view`: besides camera fit padding/spread: `unfocusedRouteAlphaPermille` 240,
     `focusedRouteAlphaPermille` 920, `unfocusedRoadAlphaPermille` 380,
     `focusedRoadAlphaPermille` 1000, `unfocusedRoadWidthPermille` 600,
-    `focusedRoadWidthPermille` 1000, `lostHexMarkAlphaPermille` 500.
+    `focusedRoadWidthPermille` 1000, `lostHexMarkAlphaPermille` 500,
+    `autoSlowOnBattle` false, `autoSlowSeconds` 4 (optional battle slow-down).
   - `squads.eatFoodEveryTicks` 30; `economy.startingTimber` 200;
     `economy.townStartingFood` 300; plus clock rules from Stage 1.
   - `combat`: `damagePerSecond` 4; `damageVariancePermille` 100 (±10% seeded);

@@ -21,6 +21,7 @@ public sealed partial class CombatView : Node2D
     private long _lastTick = -1;
     private int _lastViewRev = -1;
     private MapProjection? _projection;
+    private double _pulse;
 
     public void Initialize(Simulation sim, MapProjection projection)
     {
@@ -31,7 +32,11 @@ public sealed partial class CombatView : Node2D
 
     public override void _Process(double delta)
     {
-        if (PollNeedsRedraw()) QueueRedraw();
+        _pulse += delta;
+        bool dirty = PollNeedsRedraw();
+        if (_sim is { Battles.Count: > 0 })
+            dirty = true; // contact markers pulse while a fight is live
+        if (dirty) QueueRedraw();
     }
 
     private bool PollNeedsRedraw()
@@ -51,6 +56,8 @@ public sealed partial class CombatView : Node2D
         foreach ((Battle battle, Rect2 rect) in LayoutBanners())
         {
             Vector2 centroid = Centroid(battle);
+            DrawContactMarker(centroid, font);
+            DrawEdgeContact(centroid, font);
             DrawBanner(battle, rect, centroid, font);
         }
     }
@@ -107,6 +114,62 @@ public sealed partial class CombatView : Node2D
         centroid.Y - 62f,
         BannerWidth,
         BannerHeight);
+
+    /// <summary>
+    /// Unmissable contact marker: a pulsing double ring and crossed swords at
+    /// the fight itself, plus a CONTACT label below it.
+    /// </summary>
+    private void DrawContactMarker(Vector2 center, Font font)
+    {
+        float pulse = 0.5f + 0.5f * Mathf.Sin((float)_pulse * 5f);
+        float radius = 26f + 10f * pulse;
+        Color gold = TokenArt.Gold;
+
+        DrawCircle(center, radius, new Color(gold.R, gold.G, gold.B, 0.08f));
+        DrawArc(center, radius, 0f, Mathf.Tau, 30,
+            new Color(gold.R, gold.G, gold.B, 0.55f + 0.25f * pulse), 2.6f, true);
+        DrawArc(center, 11f, 0f, Mathf.Tau, 20,
+            new Color(TokenArt.Danger.R, TokenArt.Danger.G, TokenArt.Danger.B, 0.9f), 2.2f, true);
+        TokenArt.DrawCrossedSwords(this, center, 7.5f, TokenArt.Paper);
+
+        TokenArt.DrawCenteredText(
+            this, font, "CONTACT", center + new Vector2(0f, 46f), 12, gold, outline: 4);
+    }
+
+    /// <summary>Screen-edge CONTACT badge when the fight is outside the view.</summary>
+    private void DrawEdgeContact(Vector2 world, Font font)
+    {
+        Vector2 view = GetViewportRect().Size;
+        const float margin = 54f;
+        if (world.X >= margin && world.X <= view.X - margin &&
+            world.Y >= margin && world.Y <= view.Y - margin)
+            return;
+
+        Vector2 center = view * 0.5f;
+        Vector2 direction = (world - center).Normalized();
+        if (direction == Vector2.Zero) direction = Vector2.Down;
+
+        var point = new Vector2(
+            Mathf.Clamp(world.X, margin, view.X - margin),
+            Mathf.Clamp(world.Y, margin, view.Y - margin));
+
+        Color gold = TokenArt.Gold;
+        DrawCircle(point, 18f, new Color(0.04f, 0.05f, 0.06f, 0.9f));
+        DrawArc(point, 18f, 0f, Mathf.Tau, 24, gold, 2.2f, true);
+        TokenArt.DrawCrossedSwords(this, point, 6f, TokenArt.Paper);
+
+        Vector2 tip = point + direction * 26f;
+        Vector2 side = new(-direction.Y, direction.X);
+        DrawColoredPolygon(new[]
+        {
+            tip,
+            point + direction * 12f + side * 7f,
+            point + direction * 12f - side * 7f,
+        }, gold);
+
+        TokenArt.DrawCenteredText(
+            this, font, "CONTACT", point - direction * 30f, 11, gold, outline: 3);
+    }
 
     private void DrawBanner(Battle battle, Rect2 rect, Vector2 centroid, Font font)
     {

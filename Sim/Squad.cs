@@ -7,6 +7,17 @@ public enum SquadHungerState
     Starving,
 }
 
+/// <summary>How a ground move order treats enemies met on the way.</summary>
+public enum SquadMoveMode
+{
+    /// <summary>No ground order; normal auto-engagement.</summary>
+    Idle,
+    /// <summary>Walk only: no auto-attacks (archers hold fire).</summary>
+    Move,
+    /// <summary>Stop and fight enemies in range, then resume to the target.</summary>
+    AttackMove,
+}
+
 /// <summary>
 /// A command squad: one token on the map, moving hex-to-hex along a planned
 /// path. Food, hunger and health are updated by the simulation each tick.
@@ -59,6 +70,14 @@ public sealed class Squad
     public int RetreatTicksRemaining { get; private set; }
     public bool IsRetreating => RetreatTicksRemaining > 0;
 
+    // ---------------------------------------------------------------- orders
+    /// <summary>Current ground-order behaviour; cleared when the path ends.</summary>
+    public SquadMoveMode MoveMode { get; private set; } = SquadMoveMode.Idle;
+    /// <summary>Speed cap from a group order (0 = no cap), so the group keeps pace.</summary>
+    public int PaceLimit { get; private set; }
+    /// <summary>True while an attack-move is waiting for an in-range fight to end.</summary>
+    public bool HoldingForCombat { get; private set; }
+
     private int _damageMilliCarry;
 
     private readonly List<Hex> _guardTargets = new();
@@ -98,10 +117,34 @@ public sealed class Squad
         HungryTicks = rules.HungryTicks;
     }
 
-    internal void SetPath(IReadOnlyList<Hex> path, Func<Hex, Hex, int> progressCost) =>
+    internal void SetPath(IReadOnlyList<Hex> path, Func<Hex, Hex, int> progressCost)
+    {
         _mover.SetPath(path, progressCost);
+        ClearMoveOrder();
+    }
 
-    internal void ClearPath() => _mover.ClearPath();
+    internal void ClearPath()
+    {
+        _mover.ClearPath();
+        ClearMoveOrder();
+    }
+
+    /// <summary>Starts a player group ground order with a shared pace cap.</summary>
+    internal void BeginMoveOrder(SquadMoveMode mode, int paceLimit)
+    {
+        MoveMode = mode;
+        PaceLimit = Math.Max(0, paceLimit);
+        HoldingForCombat = false;
+    }
+
+    internal void SetHoldingForCombat(bool holding) => HoldingForCombat = holding;
+
+    internal void ClearMoveOrder()
+    {
+        MoveMode = SquadMoveMode.Idle;
+        PaceLimit = 0;
+        HoldingForCombat = false;
+    }
 
     internal bool Advance(Func<Hex, Hex, int> progressCost, Func<Hex, Hex, int> speedForStep) =>
         _mover.Advance(progressCost, speedForStep);

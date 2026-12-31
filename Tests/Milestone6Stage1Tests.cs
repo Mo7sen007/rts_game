@@ -442,7 +442,7 @@ public sealed class Milestone6Stage1Tests
     // ------------------------------------------------------------ movement / economy
 
     [Fact]
-    public void UnitSpeedsAndCavalryRationsComeFromTheType()
+    public void GroupMovePacesToSlowestAndCavalryRationsComeFromTheType()
     {
         var sim = TestData.MakeSimulation(
             new[]
@@ -460,10 +460,12 @@ public sealed class Milestone6Stage1Tests
 
         Assert.True(sim.IssueGroupMove(sim.Squads.Select(s => s.Id), H(5, 1)));
 
+        // The group is capped to the pikemen's 0.9x speed, so cavalry and
+        // archers do not run ahead.
         for (int i = 0; i < 5; i++) sim.Step();
         Assert.Equal(450, sim.Squads.Single(s => s.Name == "Pike").StepProgress);
-        Assert.Equal(800, sim.Squads.Single(s => s.Name == "Horse").StepProgress);
-        Assert.Equal(500, sim.Squads.Single(s => s.Name == "Bow").StepProgress);
+        Assert.Equal(450, sim.Squads.Single(s => s.Name == "Horse").StepProgress);
+        Assert.Equal(450, sim.Squads.Single(s => s.Name == "Bow").StepProgress);
 
         // One meal tick: cavalry eats two rations, the others one.
         for (int i = 5; i < 30; i++) sim.Step();

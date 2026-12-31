@@ -23,6 +23,8 @@ public sealed partial class SquadView : Node2D
     private Simulation? _sim;
     private MapProjection? _projection;
     private readonly HashSet<int> _selected = new();
+    private int _hoveredId;
+    private bool _showRanges = true;
     private float _spread = 15f;
     private long _lastTick = -1;
     private int _lastViewRev = -1;
@@ -44,6 +46,20 @@ public sealed partial class SquadView : Node2D
     {
         _selected.Clear();
         foreach (int id in ids) _selected.Add(id);
+        QueueRedraw();
+    }
+
+    public void SetHovered(int squadId)
+    {
+        if (_hoveredId == squadId) return;
+        _hoveredId = squadId;
+        QueueRedraw();
+    }
+
+    public void SetRangesVisible(bool visible)
+    {
+        if (_showRanges == visible) return;
+        _showRanges = visible;
         QueueRedraw();
     }
 
@@ -92,6 +108,16 @@ public sealed partial class SquadView : Node2D
 
         Font font = ThemeDB.FallbackFont;
 
+        if (_showRanges)
+        {
+            foreach (Squad squad in _sim.Squads)
+            {
+                if (!squad.IsAlive) continue;
+                if (!_selected.Contains(squad.Id) && squad.Id != _hoveredId) continue;
+                DrawRangeRing(squad);
+            }
+        }
+
         foreach (Squad squad in _sim.Squads)
         {
             if (!_selected.Contains(squad.Id)) continue;
@@ -110,6 +136,26 @@ public sealed partial class SquadView : Node2D
         }
 
         _inDraw = false;
+    }
+
+    /// <summary>
+    /// Faint disc plus dashed ring at the squad's attack range. Shown for the
+    /// selection and the hovered squad so range differences are readable
+    /// without opening the help panel.
+    /// </summary>
+    private void DrawRangeRing(Squad squad)
+    {
+        if (_projection is null) return;
+
+        Vector2 center = VisualWorldPosition(squad);
+        float hexStep = _projection.ScreenHexRadius * 1.732f;
+        float radius = hexStep * Math.Max(1, squad.Def.Range) + TokenRadius * 0.35f;
+        Color team = TokenArt.Team(squad.Owner);
+        bool selected = _selected.Contains(squad.Id);
+
+        DrawCircle(center, radius, new Color(team.R, team.G, team.B, selected ? 0.06f : 0.035f));
+        var ring = new Color(team.R, team.G, team.B, selected ? 0.55f : 0.35f);
+        TokenArt.DrawDashedCircle(this, center, radius, ring, selected ? 1.8f : 1.3f, 22);
     }
 
     /// <summary>One pass per draw: shared-hex offsets, scales and token positions.</summary>
@@ -278,6 +324,14 @@ public sealed partial class SquadView : Node2D
         {
             TokenArt.DrawDashedCircle(this, position, radius + 3.5f,
                 new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.9f), 2f, 12);
+        }
+        else if (selected && squad.HoldingForCombat)
+        {
+            DrawStatusLabel(squad, position, radius, "HOLD", TokenArt.Warning, font);
+        }
+        else if (selected && squad.MoveMode == SquadMoveMode.Move)
+        {
+            DrawStatusLabel(squad, position, radius, "MOVE", TokenArt.Paper, font);
         }
 
         DrawCircle(position + new Vector2(1.5f, 3f), radius * 0.95f, TokenArt.InkShadow);

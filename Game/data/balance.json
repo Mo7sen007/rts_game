@@ -379,7 +379,9 @@
     "focusedRoadAlphaPermille": 1000,
     "unfocusedRoadWidthPermille": 600,
     "focusedRoadWidthPermille": 1000,
-    "lostHexMarkAlphaPermille": 500
+    "lostHexMarkAlphaPermille": 500,
+    "autoSlowOnBattle": false,
+    "autoSlowSeconds": 4
   },
   "extractors": [
     {
