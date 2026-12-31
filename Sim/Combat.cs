@@ -17,6 +17,8 @@ public sealed class SquadTypeDef
     public string Name { get; }
     public int FoodCost { get; }
     public int TimberCost { get; }
+    /// <summary>Iron cost for stronger units and siege; ordinary infantry use 0.</summary>
+    public int IronCost { get; }
     /// <summary>Multiplier on the base squad speed (1000 = normal).</summary>
     public int SpeedPermille { get; }
     /// <summary>Rations eaten per meal (cavalry eats double).</summary>
@@ -42,6 +44,7 @@ public sealed class SquadTypeDef
         string name,
         int foodCost,
         int timberCost,
+        int ironCost,
         int speedPermille,
         int mealSize,
         int range,
@@ -56,6 +59,7 @@ public sealed class SquadTypeDef
         Name = name;
         FoodCost = foodCost;
         TimberCost = timberCost;
+        IronCost = ironCost;
         SpeedPermille = speedPermille;
         MealSize = mealSize;
         Range = range;

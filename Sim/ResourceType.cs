@@ -4,4 +4,5 @@ public enum ResourceType
 {
     Food,
     Timber,
+    Iron,
 }

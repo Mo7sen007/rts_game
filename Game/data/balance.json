@@ -210,6 +210,8 @@
     "pathCacheSize": 128,
     "timberReserve": 40,
     "foodReserve": 40,
+    "ironReserve": 40,
+    "ironMineMaxDistance": 18,
     "jitterPermille": 250,
     "profiles": {
       "builder": {
@@ -288,6 +290,7 @@
       "name": "Cavalry",
       "foodCost": 90,
       "timberCost": 30,
+      "ironCost": 15,
       "speedPermille": 1600,
       "mealSize": 2,
       "range": 1,
@@ -316,6 +319,7 @@
       "name": "Catapults",
       "foodCost": 40,
       "timberCost": 120,
+      "ironCost": 25,
       "speedPermille": 500,
       "mealSize": 1,
       "range": 4,
@@ -393,7 +397,8 @@
       "bufferCapacity": 120,
       "startingBuffer": 60,
       "timberCost": 40,
-      "buildTimeSeconds": 20
+      "buildTimeSeconds": 20,
+      "reserve": 900
     },
     {
       "key": "lumber",
@@ -404,7 +409,20 @@
       "bufferCapacity": 120,
       "startingBuffer": 60,
       "timberCost": 40,
-      "buildTimeSeconds": 20
+      "buildTimeSeconds": 20,
+      "reserve": 750
+    },
+    {
+      "key": "iron",
+      "letter": "I",
+      "name": "Iron Mine",
+      "resource": "iron",
+      "productionPerMinute": 90,
+      "bufferCapacity": 120,
+      "startingBuffer": 0,
+      "timberCost": 60,
+      "buildTimeSeconds": 30,
+      "reserve": 1500
     }
   ]
 }

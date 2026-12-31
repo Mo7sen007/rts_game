@@ -10,6 +10,7 @@ public enum BuildTool
     SiegeWorkshop,
     Farm,
     LumberCamp,
+    IronMine,
 }
 
 /// <summary>Whether a toolbar tool can be chosen right now, with a short reason if not.</summary>
@@ -57,6 +58,19 @@ public static class BuildToolRules
                 return CheckExtractor(sim, timber, "farm");
             case BuildTool.LumberCamp:
                 return CheckExtractor(sim, timber, "lumber");
+            case BuildTool.IronMine:
+            {
+                bool freeVein = false;
+                foreach (MapSite site in sim.Map.Sites)
+                {
+                    if (site.Kind != MapSiteKind.IronDeposit) continue;
+                    if (sim.ExtractorAt(site.Position) is not null) continue;
+                    freeVein = true;
+                    break;
+                }
+                if (!freeVein) return new ToolAvailability(false, "No free iron vein");
+                return CheckExtractor(sim, timber, "iron");
+            }
             default:
                 return new ToolAvailability(false, string.Empty);
         }

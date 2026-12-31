@@ -2,9 +2,9 @@
 
 A logistics-first RTS prototype in Godot 4.8 (.NET) and C#.
 
-**Current stage: Milestone 6, Stage 3 Step 1 — enemy AI economy and roads.**
-Combat tactics/raids (Step 2) and the headless runner/report (Step 3) are not
-started.
+**Current stage: Milestone 6, Stage 3 Step 2 — AI tactics, raids and capture.**
+The headless runner/report/overlay (Step 3) is not started. The three logistics
+and combat-clarity fixes from the current feedback pass are in.
 
 Milestone 6 Stage 1 added three unit types, seeded combat, counters, terrain
 defence, supply/hunger modifiers, routs, retreats, supply healing, auto-attacks,
@@ -12,8 +12,9 @@ focus orders and battle presentation. **Stage 2** added town recruiting queues,
 army limits, rally points, building hit points and destruction, the Siege
 Workshop and catapults. **Stage 3 Step 1** adds a fair, deterministic AI
 opponent (Builder by default) that runs its economy: shipments, roads/repairs,
-warehouses/workshop placement, upgraded depots, basic recruiting, rally points
-and road guards — always through the same commands and costs a player has.
+warehouses/workshop placement, upgraded depots, iron mines, recruiting, rally
+points, road guards, tactics, raids and siege — always through the same commands
+and costs a player has.
 
 The map now renders as a 3D Kenney hex-tile world under a fixed, slightly tilted
 orthographic camera. Rules and controls are unchanged; overlays project onto the
@@ -40,7 +41,8 @@ stable ordering.
 ```
 
 `run.sh` rebuilds the C# assembly and starts Godot. Set `BP_NO_BUILD=1` to skip
-the build when nothing changed.
+the build when nothing changed. The default map is **Iron Marches** (60×40);
+`BP_MAP=two_fords ./run.sh` loads the smaller legacy map.
 
 Godot imports the Kenney GLB models into `Game/.godot/imported` (that cache is
 not tracked). On a fresh clone, run the import pass once:
@@ -73,9 +75,10 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | Town card | Recruit units, cancel the last order, or set a rally point |
 | `R` | Retreat selected squads to the nearest friendly building |
 | Hover a battle banner | Explanation of why one side is winning |
-| `1` – `8` | Toolbar: Warehouse, Depot, Drop point, Road, Route, Siege Workshop, Farm, Logging post |
+| `1` – `9` | Toolbar: Warehouse, Depot, Drop point, Road, Route, Siege Workshop, Farm, Logging post, Iron Mine |
 | Farm (`7`) | Place on a grass hex (40 timber, 20 s) to grow food production |
 | Logging post (`8`) | Place on a forest hex (40 timber, 20 s) to grow timber production |
+| Iron Mine (`9`) | Place on a neutral iron vein in a contested region (60 timber, 30 s) |
 | Drop point (`3`) | Click a town/warehouse/depot source (gold ring), then a target hex |
 | Road tool (`4`) | Drag along hex edges to build or repair a road; release to order it |
 | Shift + drag / left-click | Build several roads / buildings in a row |
@@ -97,7 +100,7 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | `F3` | Show / hide the debug overlay |
 | `WASD` / arrows, middle-drag, wheel, `Home` | Pan, zoom, fit the whole map |
 | Hover a hex | Tooltip: terrain, buildings, extractors, roads, wagons, loot, squads |
-The top bar holds timber, total stored food, wagon pool usage (`wagons used/cap`),
+The top bar holds timber, total stored food, iron, wagon pool usage (`wagons used/cap`),
 a **+ Wagon · 40** button, Pause/Resume and 1×/2×/3× speed. The alert banner sits
 top-right; `[G]` jumps to the latest alert.
 
@@ -301,7 +304,7 @@ wagons any more.
   route** badge; extractors show it until they have an outgoing shipment.
 - Drop points always run on local stock and never show the badge.
 
-## Enemy logistics on Two Fords
+## Legacy map: Two Fords
 
 The map JSON defines enemy starting roads, a front depot and four enemy
 shipments (5 of the enemy's 6 wagons):
@@ -319,7 +322,7 @@ blocks (and shows it on the map), while the long eastern loop keeps the depot
 linked. The two old ford crossings remain neutral pre-built roads that cannot
 be sabotaged.
 
-## Enemy AI (Stage 3 Step 1: economy and roads)
+## Enemy AI (Stage 3 Step 2: tactics, raids and capture)
 
 The enemy is controlled by a deterministic plain-C# `AiController` that only
 issues the same commands a player can, at the same costs. Strategy runs every
@@ -332,7 +335,9 @@ caps spread the work; decisions never depend on wall-clock time).
 
 In Step 1 the AI links extractors and supply buildings with shipments, builds
 roads when the time saved over a 20-trip horizon beats the timber cost, repairs
-destroyed segments on its own routes, places warehouses and a Siege Workshop,
+destroyed segments on its own routes, places warehouses and a Siege Workshop, builds an Iron Mine on a nearby free
+vein when iron is below its reserve, and recruits iron-gated units when the pool
+allows it,
 upgrades depots, keeps the town queue recruiting, sets a rally point and guards
 critical (especially bridge) segments. Combat tactics, raids, siege and capture
 are Step 2; the headless AI-vs-AI runner and F4 overlay are Step 3. Three
@@ -364,15 +369,29 @@ edge-triggered per situation:
   coverage (at full stock) is always shown crossed where it is currently lost.
   Reach is a budget spent on terrain supply cost or road supply cost (0.6);
   bridges can be crossed and also extend both fields.
-- **Economy:** town starts with **300** food (capacity 800) and you start with
-  **200** timber. New buildings start empty. Farms make 120 food/min, lumber
-  camps 90 timber/min into 120-cap buffers that start at 60.
+- **Economy:** town starts with **300** food (capacity 800), **200** timber and
+  **0 iron**. New buildings start empty. Farms make 120 food/min, lumber camps
+  90 timber/min and iron mines 90 iron/min into 120-cap buffers.
+- **Finite deposits:** every extractor has a limited reserve. The home map
+  farms/lumber camps have small reserves (600/500 in Iron Marches), while
+  player-built farms/logging posts last 900/750 units. An exhausted site stops
+  producing, raises an alert and keeps the spent hex occupied; pick a new site
+  or move to the contested regions.
 - **New production:** farms and logging posts can be built mid-game. A **farm**
   (`7`) goes only on **grass**; a **logging post** (`8`) goes only on **forest**.
   Each costs **40 timber** and takes **20 s**, starts with an empty buffer (map
   sites still start at 60), and then works exactly like a map farm/lumber camp —
   create a shipment from it to a town/warehouse to haul the output. The ghost
   and tooltip name the required terrain.
+- **Iron:** an **Iron Mine** (`9`, 60 timber, 30 s) can only be placed on a
+  neutral **iron vein** in a contested region. It produces 90 iron/min into a
+  120 buffer; haul it to a town/warehouse by shipment and it joins the faction
+  iron pool in the top bar. Iron is spent on stronger units: **cavalry 15**,
+  **catapults 25**. Iron is refunded with the rest of a cancelled recruit.
+- **Iron Marches:** the default 60×40 map has home basins west and east, a
+  north-south river with three fords, and three contested regions (north pass,
+  central crossroads, southern fen). Two neutral iron veins sit in each region.
+  Home is enough to start, but its deposits are small and it has no iron.
 - **Drop points:** `3` opens drop mode. Click one of your completed **towns,
   warehouses or depots** with at least 40 food (gold rings) to choose the
   origin, then click a target hex (click another gold ring to change origin).
@@ -423,7 +442,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-181 xUnit tests cover balance loading and validation, hex rules and A* (squad
+190 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, hysteresis, full vs effective coverage, per-faction
 lost/linked precedence, edge-squad support across band changes, drop-point
@@ -438,7 +457,9 @@ and over newly built roads, blocked-no-route with bridge loss and recovery, paus
 mid-route, the enemy
 map logistics and cutting its short route, alerts, drop points (including
 explicit town/warehouse/depot sources), camps, upgrades,
-raiding, starvation and deterministic logistics, plus Stage 1 combat (type stats,
+raiding, starvation, iron mine placement/reserves/delivery/refunds, AI vein
+expansion, the two maps and their contested-iron layout, and deterministic
+logistics, plus Stage 1 combat (type stats,
 counters, ranges and archer melee penalty, seeded damage, supply/hunger/terrain
 modifiers, retreat penalty, rout destinations and uncontrollability, out-of-combat
 regen, focus orders and chasing, battle clusters and one-shot battle alerts,
@@ -478,6 +499,8 @@ override, operation budgets and determinism).
     `autoSlowOnBattle` false, `autoSlowSeconds` 4 (optional battle slow-down).
   - `squads.eatFoodEveryTicks` 30; `economy.startingTimber` 200;
     `economy.townStartingFood` 300; plus clock rules from Stage 1.
+  - `extractors`: farm 120 food/min, lumber 90 timber/min, iron 90 iron/min;
+    all have 120 buffers; `reserve` is the finite site yield (-1 = unlimited).
   - `combat`: `damagePerSecond` 4; `damageVariancePermille` 100 (±10% seeded);
     `counterDamagePermille` 1600 / `counteredDamagePermille` 700;
     `suppliedDamagePermille` 1200 / `suppliedDefensePermille` 900;
@@ -488,20 +511,25 @@ override, operation budgets and determinism).
     `townWallDefensePermille` 750; `townWallRadius` 1.
   - `recruit`: `secondsPerSquad` 10; `baseSquadLimit` 8;
     `warehouseSquadLimitBonus` 2.
+  - `ai`: `ironReserve` 40 and `ironMineMaxDistance` 18 (the AI builds mines on
+    free veins within that reach of its own buildings).
   - `ai`: strategy every 5 s, stance lock 20 s, first raid at 180 s (Step 2),
     threat radius 4, operation budget 400/tick, at most 3 road candidates per
     strategy tick, road horizon 20 trips, path cache 128, timber/food reserves
     40, jitter 250 permille, and Builder/Raider/Rusher weight tables (task
     weights, unit weights, warehouse targets 2/1/1).
   - `squadTypes`: pikeman 60 food / 20 timber, speed 900, meal 1, range 1,
-    counters cavalry; cavalry 90/30, speed 1600, meal 2, range 1, counters
-    archers; archer 50/40, speed 1000, meal 1, range 3, melee damage 500,
-    counters pikemen; catapult 40/120, speed 500, range 4, 1 HP/s to squads,
-    20 HP/s to buildings, 25 HP.
+    counters cavalry; cavalry 90/30 + **15 iron**, speed 1600, meal 2, range 1,
+    counters archers; archer 50/40, speed 1000, meal 1, range 3, melee damage
+    500, counters pikemen; catapult 40/120 + **25 iron**, speed 500, range 4,
+    1 HP/s to squads, 20 HP/s to buildings, 25 HP.
   - `buildings.*.maxHealth`: town 600, warehouse 300, depot 200, camp 80,
     drop point 40, siege workshop 200. The workshop costs 200 timber, takes 45 s
     and has `requiresWarehouse` true.
   - `terrain.*.defensePermille`: G 0, F 150, H 200, M 300, S −100, water 0.
+- `Game/data/maps/iron_marches.json`: default 60×40 map — home basins, a river
+  with three fords, three contested regions, six neutral iron veins, home
+  deposits with small reserves.
 - `Game/data/maps/two_fords.json`: 30×20 terrain, sites, a starting enemy depot
   (`buildings`), neutral ford roads plus two enemy-owned roads (`roads` with
   `owner`/`path`), four enemy `shipments`, six starting squads (three per side,
@@ -561,7 +589,9 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
   that building as the drop source. `BP_DEBUG_TOWN=1` selects your town at
   startup so the recruit/rally card is visible for screenshots.
   `BP_AI_PROFILE=builder|raider|rusher` selects the enemy profile
-  (default Builder); `BP_NO_AI=1` disables the enemy AI. `BP_PERF=1` enables
+  (default Builder); `BP_NO_AI=1` disables the enemy AI. `BP_MAP=two_fords`
+  loads the legacy map (default Iron Marches). `BP_AUTOSLOW=1`/`0` overrides the
+  battle auto-slow default. `BP_PERF=1` enables
   simulation timing (AI/combat/battles/supply averages and AI max per tick);
   figures print every 2 s and appear in the F3 debug text. Timing never feeds
   decisions, so replays stay deterministic.
@@ -688,11 +718,12 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
     points and guards. Combat tactics, raids, siege/capture are Step 2; the
     headless runner, report and F4 overlay are Step 3. Spawning falls back to a
     friendly building hex when every adjacent hex is built on.
-36. **New extractors:** farms go only on **grass**, logging posts only on
-    **forest** (40 timber, 20 s each, empty buffer at completion). Map sites
-    keep their starting buffer of 60. A hex with an extractor cannot also hold
-    a building, and vice versa. The AI does not place extractors yet; Step 2
-    tactics/economy can adopt them.
+36. **Extractors:** farms go only on **grass**, logging posts only on
+    **forest**, and iron mines only on a neutral **iron vein** in the contested
+    regions (60 timber, 30 s). Map farms/lumber camps keep their starting
+    buffer of 60. A hex with an extractor cannot also hold a building, and vice
+    versa. Every extractor has a finite reserve; exhausted sites stay spent.
+    The AI builds iron mines but does not expand its farm/logging network yet.
 37. **Performance:** overlays redraw on tick/camera/selection changes instead
     of every frame (moving squads still interpolate); combat, battle clustering
     and shipment ordering reuse buffers/caches; unreachable focus/wagon targets

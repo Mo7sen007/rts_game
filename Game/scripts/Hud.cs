@@ -109,6 +109,7 @@ public sealed partial class Hud : CanvasLayer
     private PanelContainer _topBar = null!;
     private Label _timberValue = null!;
     private Label _foodValue = null!;
+    private Label _ironValue = null!;
     private Label _wagonValue = null!;
     private Label _squadValue = null!;
     private Button _buyWagonButton = null!;
@@ -364,6 +365,13 @@ public sealed partial class Hud : CanvasLayer
 
         row.AddChild(MakeSeparator());
 
+        row.AddChild(new HudIcon { Resource = ResourceType.Iron });
+        _ironValue = MakeLabel("0", 15, Parchment);
+        _ironValue.CustomMinimumSize = new Vector2(36, 0);
+        row.AddChild(_ironValue);
+
+        row.AddChild(MakeSeparator());
+
         _wagonValue = MakeLabel("wagons 0/0", 13, Body);
         row.AddChild(_wagonValue);
 
@@ -525,7 +533,7 @@ public sealed partial class Hud : CanvasLayer
         }
     }
 
-    public void SetResources(int timber, int food)
+    public void SetResources(int timber, int food, int iron)
     {
         string timberText = timber.ToString();
         if (_timberValue.Text != timberText)
@@ -534,6 +542,10 @@ public sealed partial class Hud : CanvasLayer
         string foodText = food.ToString();
         if (_foodValue.Text != foodText)
             _foodValue.Text = foodText;
+
+        string ironText = iron.ToString();
+        if (_ironValue.Text != ironText)
+            _ironValue.Text = ironText;
     }
 
     // ---------------------------------------------------------------- toolbar
@@ -1426,9 +1438,10 @@ public sealed partial class Hud : CanvasLayer
             ("Set rally point", "Town card button, then click a passable hex"),
             ("R", "Retreat selected squads to the nearest friendly building"),
             ("Battle banner", "Hover it to see why one side is winning"),
-            ("1 \u2013 8", "Toolbar: Warehouse, Depot, Drop point, Road, Route, Siege Workshop, Farm, Logging post"),
+            ("1 \u2013 9", "Toolbar: Warehouse, Depot, Drop point, Road, Route, Siege Workshop, Farm, Logging post, Iron Mine"),
             ("Farm (7)", "Place on grass; produces food and needs a shipment route"),
             ("Logging post (8)", "Place on forest; produces timber and needs a shipment route"),
+            ("Iron Mine (9)", "Build on a neutral iron vein in a contested region; iron is hauled by wagons"),
             ("Road tool (4)", "Drag along hex edges to build or repair roads"),
             ("Route tool (5)", "Click a source, then a destination; drag on the map for waypoints"),
             ("Siege Workshop (6)", "Unlocks catapult recruiting; requires a completed Warehouse"),

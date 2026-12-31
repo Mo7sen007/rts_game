@@ -7,6 +7,8 @@ public enum MapSiteKind
     Town,
     Farm,
     LumberCamp,
+    /// <summary>A neutral iron vein; an Iron Mine can be placed on this hex.</summary>
+    IronDeposit,
 }
 
 public enum Faction
@@ -20,7 +22,8 @@ public sealed record MapSite(
     MapSiteKind Kind,
     Faction Owner,
     string Name,
-    Hex Position)
+    Hex Position,
+    int Reserve = -1)
 {
     public int Col => Position.ToOddROffset().Col;
     public int Row => Position.ToOddROffset().Row;
@@ -172,7 +175,7 @@ public sealed class HexMap
             if (kind == MapSiteKind.Town)
                 Require(towns.Add(owner), $"more than one {owner} town is not supported.");
 
-            sites.Add(new MapSite(kind, owner, s.Name.Trim(), position));
+            sites.Add(new MapSite(kind, owner, s.Name.Trim(), position, s.Reserve));
             taken.Add(position);
         }
 
@@ -347,6 +350,7 @@ public sealed class HexMap
         "town" => MapSiteKind.Town,
         "farm" => MapSiteKind.Farm,
         "lumber" or "lumbercamp" or "lumber_camp" => MapSiteKind.LumberCamp,
+        "iron" or "irondeposit" or "iron_deposit" => MapSiteKind.IronDeposit,
         _ => throw new InvalidDataException($"map: unknown site kind '{value}'."),
     };
 
@@ -404,6 +408,7 @@ public sealed class HexMap
         public string Name { get; set; } = string.Empty;
         public int Col { get; set; }
         public int Row { get; set; }
+        public int Reserve { get; set; } = -1;
     }
 
     private sealed class StartingBuildingDto

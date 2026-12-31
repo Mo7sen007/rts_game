@@ -223,10 +223,9 @@ public sealed partial class LogisticsView : Node2D
         closed[6] = closed[0];
         DrawPolyline(closed, color, 2.6f, true);
 
-        if (preview.Def.Resource == ResourceType.Food)
-            TokenArt.DrawFoodIcon(this, center, 9f, TokenArt.FoodIconColor);
-        else
-            TokenArt.DrawTimberIcon(this, center, 8f, TokenArt.TimberIconColor);
+        TokenArt.DrawResourceIcon(
+            this, preview.Def.Resource, center,
+            preview.Def.Resource == ResourceType.Food ? 9f : 8f);
 
         if (!preview.Legal)
         {

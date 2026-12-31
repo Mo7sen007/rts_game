@@ -215,7 +215,9 @@ public sealed class Simulation
                 throw new InvalidDataException(
                     $"map: no extractor definition '{key}' for site '{site.Name}'.");
 
-            var extractor = new Extractor(_nextExtractorId++, extractorDef, site.Owner, site.Position);
+            var extractor = new Extractor(
+                _nextExtractorId++, extractorDef, site.Owner, site.Position,
+                complete: true, reserve: site.Reserve);
             _extractors.Add(extractor);
             _extractorsById.Add(extractor.Id, extractor);
             _extractorsByHex.Add(extractor.Position, extractor);
@@ -425,7 +427,17 @@ public sealed class Simulation
         {
             if (extractor.TickConstruction())
                 Emit(SimEventKind.ExtractorCompleted, extractor.Owner, extractor.Def.Name, extractor.Position);
-            extractor.Produce(Balance);
+            if (extractor.Produce(Balance))
+            {
+                Emit(SimEventKind.ExtractorDepleted, extractor.Owner,
+                    extractor.Def.Name, extractor.Position);
+                if (extractor.Owner == Faction.Player)
+                {
+                    AddAlert(AlertKind.StockLow,
+                        $"{extractor.Def.Name} depleted — no more production",
+                        extractor.Position);
+                }
+            }
         }
 
         foreach (Building building in _buildings)
@@ -1483,6 +1495,7 @@ public sealed class Simulation
         RecruitRules rules = Balance.Recruit;
         int food = def.FoodCost;
         int timber = def.TimberCost;
+        int iron = def.IronCost;
         int ticks = rules.TicksPerSquad;
 
         RecruitRejection rejection = RecruitRejection.None;
@@ -1500,12 +1513,15 @@ public sealed class Simulation
             rejection = RecruitRejection.NotEnoughFood;
         else if (!GetEconomy(owner).CanAfford(timber))
             rejection = RecruitRejection.NotEnoughTimber;
+        else if (iron > 0 && !GetEconomy(owner).CanAffordIron(iron))
+            rejection = RecruitRejection.NotEnoughIron;
 
         return new RecruitPreview(
             town,
             type,
             food,
             timber,
+            iron,
             ticks,
             rejection == RecruitRejection.None,
             rejection);
@@ -1544,6 +1560,14 @@ public sealed class Simulation
             return false;
         }
 
+        if (preview.IronCost > 0 && !GetEconomy(owner).TrySpendIron(preview.IronCost))
+        {
+            preview.Town.AddFood(preview.FoodCost);
+            GetEconomy(owner).AddTimber(preview.TimberCost);
+            rejection = RecruitRejection.NotEnoughIron;
+            return false;
+        }
+
         int serial = _recruitSerial.TryGetValue((owner, type), out int next) ? next + 1 : 1;
         _recruitSerial[(owner, type)] = serial;
         var order = new RecruitOrder(
@@ -1572,6 +1596,7 @@ public sealed class Simulation
         SquadTypeDef def = Balance.SquadTypes[order.Type];
         town.AddFood(def.FoodCost);
         GetEconomy(owner).AddTimber(def.TimberCost);
+        GetEconomy(owner).AddIron(def.IronCost);
         Emit(SimEventKind.RecruitCancelled, owner, order.Name, town.Position);
         RefreshLogistics(networkChanged: false, emitAlerts: false);
         return true;
@@ -2411,7 +2436,7 @@ public sealed class Simulation
             return;
         }
 
-        if (shipment.CargoType == ResourceType.Food || shipment.CargoType == ResourceType.Timber)
+        if (shipment.CargoType is ResourceType.Food or ResourceType.Timber or ResourceType.Iron)
         {
             if (shipment.Source.IsExtractor)
             {
@@ -3032,6 +3057,13 @@ public sealed class Simulation
         if (shipment.CargoType == ResourceType.Timber)
         {
             GetEconomy(shipment.Owner).AddTimber(wagon.Cargo);
+            wagon.Cargo = 0;
+            return;
+        }
+
+        if (shipment.CargoType == ResourceType.Iron)
+        {
+            GetEconomy(shipment.Owner).AddIron(wagon.Cargo);
             wagon.Cargo = 0;
             return;
         }
@@ -3932,7 +3964,11 @@ public sealed class Simulation
             return false;
         }
 
-        extractor = new Extractor(_nextExtractorId++, preview.Def, owner, target, complete: false);
+        MapSite? deposit = Map.SiteAt(target);
+        int reserve = deposit is { Kind: MapSiteKind.IronDeposit } ? deposit.Reserve : -1;
+        extractor = new Extractor(
+            _nextExtractorId++, preview.Def, owner, target,
+            complete: false, reserve: reserve);
         _extractors.Add(extractor);
         _extractorsById.Add(extractor.Id, extractor);
         _extractorsByHex.Add(extractor.Position, extractor);
@@ -3948,6 +3984,7 @@ public sealed class Simulation
         {
             "farm" => "farm",
             "lumber" or "lumber_camp" or "lumber_camp" or "logging_post" or "logging" => "lumber",
+            "iron" or "iron_mine" or "mine" => "iron",
             _ => normalized,
         };
         return Balance.Extractors.TryGetValue(resolved, out ExtractorDef? def) ? def : null;
@@ -3962,13 +3999,25 @@ public sealed class Simulation
         TerrainDef? terrain = Map.TerrainAt(target);
         if (terrain is null || !terrain.Passable) return BuildRejection.Impassable;
 
-        bool terrainOk = def.Resource == ResourceType.Food
-            ? terrain.Code == 'G'   // farms only on grass
-            : terrain.Code == 'F';  // logging posts only in forest
-        if (!terrainOk) return BuildRejection.TerrainMismatch;
+        MapSite? site = Map.SiteAt(target);
+        if (def.Resource == ResourceType.Iron)
+        {
+            // Iron mines can only be built on a neutral iron vein, and the
+            // vein hex itself is the valid building site.
+            if (site is null || site.Kind != MapSiteKind.IronDeposit)
+                return BuildRejection.TerrainMismatch;
+        }
+        else
+        {
+            bool terrainOk = def.Resource == ResourceType.Food
+                ? terrain.Code == 'G'   // farms only on grass
+                : terrain.Code == 'F';  // logging posts only in forest
+            if (!terrainOk) return BuildRejection.TerrainMismatch;
+        }
 
         if (BuildingAt(target) is not null) return BuildRejection.OccupiedByBuilding;
-        if (Map.SiteAt(target) is not null) return BuildRejection.OccupiedBySite;
+        if (def.Resource != ResourceType.Iron && site is not null)
+            return BuildRejection.OccupiedBySite;
         if (ExtractorAt(target) is not null) return BuildRejection.OccupiedBySite;
         if (_dropWagons.Any(d => d.Target == target)) return BuildRejection.PendingDrop;
         if (_squads.Any(s => s.IsAlive && s.Position == target)) return BuildRejection.OccupiedBySquad;

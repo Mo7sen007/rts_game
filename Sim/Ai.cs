@@ -23,6 +23,7 @@ public enum AiTaskKind
     RepairRoad,
     BuildBuilding,
     UpgradeBuilding,
+    BuildExtractor,
     Recruit,
     Guard,
     Rally,
@@ -119,6 +120,10 @@ public sealed class AiRules
     public int PathCacheSize { get; }
     public int TimberReserve { get; }
     public int FoodReserve { get; }
+    /// <summary>Iron the AI tries to keep available for iron-gated units.</summary>
+    public int IronReserve { get; }
+    /// <summary>How far from its own buildings the AI will travel to mine a vein.</summary>
+    public int IronMineMaxDistance { get; }
     public int JitterPermille { get; }
     public IReadOnlyDictionary<AiProfile, AiProfileWeights> Profiles { get; }
 
@@ -143,6 +148,8 @@ public sealed class AiRules
         int pathCacheSize,
         int timberReserve,
         int foodReserve,
+        int ironReserve,
+        int ironMineMaxDistance,
         int jitterPermille,
         IReadOnlyDictionary<AiProfile, AiProfileWeights> profiles)
     {
@@ -166,6 +173,8 @@ public sealed class AiRules
         PathCacheSize = pathCacheSize;
         TimberReserve = timberReserve;
         FoodReserve = foodReserve;
+        IronReserve = ironReserve;
+        IronMineMaxDistance = ironMineMaxDistance;
         JitterPermille = jitterPermille;
         Profiles = profiles;
     }

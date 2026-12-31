@@ -32,7 +32,9 @@
     { "kind": "farm", "owner": "player", "name": "South Field", "col": 7, "row": 13 },
     { "kind": "lumber", "owner": "player", "name": "West Pines", "col": 5, "row": 5 },
     { "kind": "farm", "owner": "enemy", "name": "Cinder Field", "col": 25, "row": 12 },
-    { "kind": "lumber", "owner": "enemy", "name": "Hollow Pines", "col": 27, "row": 5 }
+    { "kind": "lumber", "owner": "enemy", "name": "Hollow Pines", "col": 27, "row": 5 },
+    { "kind": "iron", "owner": "neutral", "name": "Ford Vein", "col": 14, "row": 9, "reserve": 800 },
+    { "kind": "iron", "owner": "neutral", "name": "Ash Vein", "col": 22, "row": 12, "reserve": 800 }
   ],
   "buildings": [
     { "kind": "depot", "owner": "enemy", "name": "Hollow Ford", "col": 24, "row": 14 }

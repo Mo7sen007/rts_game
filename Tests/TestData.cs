@@ -12,7 +12,8 @@ internal readonly record struct TestSite(
     string Owner,
     string Name,
     int Col,
-    int Row);
+    int Row,
+    int Reserve = -1);
 
 /// <summary>
 /// Shared JSON fixtures. Small generated maps keep pathfinding tests explicit
@@ -63,6 +64,7 @@ internal static class TestData
                 name = site.Name,
                 col = site.Col,
                 row = site.Row,
+                reserve = site.Reserve,
             });
 
         var squadDtos = new List<object>();

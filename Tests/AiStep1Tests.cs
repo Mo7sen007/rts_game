@@ -55,6 +55,8 @@ public sealed class AiStep1Tests
         Assert.Equal(128, ai.PathCacheSize);
         Assert.Equal(40, ai.TimberReserve);
         Assert.Equal(40, ai.FoodReserve);
+        Assert.Equal(40, ai.IronReserve);
+        Assert.Equal(18, ai.IronMineMaxDistance);
 
         Assert.Equal(3, ai.Profiles.Count);
         Assert.Equal(1400, ai.Profile(AiProfile.Builder).BuildRoad);
@@ -74,6 +76,10 @@ public sealed class AiStep1Tests
         JsonObject badProfile = JsonNode.Parse(TestData.ReadFile("balance.json"))!.AsObject();
         badProfile["ai"]!["profiles"]!.AsObject().Remove("rusher");
         Assert.Throws<InvalidDataException>(() => Balance.LoadFromJson(badProfile.ToJsonString()));
+
+        JsonObject badIron = JsonNode.Parse(TestData.ReadFile("balance.json"))!.AsObject();
+        badIron["ai"]!["ironMineMaxDistance"] = 0;
+        Assert.Throws<InvalidDataException>(() => Balance.LoadFromJson(badIron.ToJsonString()));
     }
 
     // ------------------------------------------------------------ economy

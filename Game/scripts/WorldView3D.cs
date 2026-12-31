@@ -63,6 +63,7 @@ public sealed partial class WorldView3D : Node3D
         public Node3D Root = null!;
         public Node3D? CargoFood;
         public Node3D? CargoTimber;
+        public Node3D? CargoIron;
         public float Heading;
     }
 
@@ -597,7 +598,12 @@ public sealed partial class WorldView3D : Node3D
             AddMesh(root,
                 new CylinderMesh { TopRadius = 0.54f, BottomRadius = 0.56f, Height = 0.02f, RadialSegments = 24 },
                 HaloMat(extractor.Owner), new Vector3(0f, 0.012f, 0f));
-            string modelName = extractor.Def.Key == "farm" ? "building-farm" : "dirt-lumber";
+            string modelName = extractor.Def.Key switch
+            {
+                "farm" => "building-farm",
+                "iron" => "building-mine",
+                _ => "dirt-lumber",
+            };
             Node instance = Scene(modelName).Instantiate();
             root.AddChild(instance);
             _extractors[extractor.Id] = (root, (Node3D)instance);
@@ -742,10 +748,15 @@ public sealed partial class WorldView3D : Node3D
             visual.CargoFood = AddMesh(root, new BoxMesh { Size = new Vector3(0.30f, 0.15f, 0.24f) },
                 ColorMat(TokenArt.FoodColor), new Vector3(0f, 0.41f, 0f));
         }
-        else
+        else if (cargoType == ResourceType.Timber)
         {
             visual.CargoTimber = AddMesh(root, new BoxMesh { Size = new Vector3(0.30f, 0.15f, 0.24f) },
                 ColorMat(TokenArt.TimberColor), new Vector3(0f, 0.41f, 0f));
+        }
+        else
+        {
+            visual.CargoIron = AddMesh(root, new BoxMesh { Size = new Vector3(0.30f, 0.15f, 0.24f) },
+                ColorMat(TokenArt.IronColor), new Vector3(0f, 0.41f, 0f));
         }
         return visual;
     }
@@ -757,6 +768,8 @@ public sealed partial class WorldView3D : Node3D
             ScaleCargo(visual.CargoFood, cargoType == ResourceType.Food ? fraction : 0f);
         if (visual.CargoTimber is not null)
             ScaleCargo(visual.CargoTimber, cargoType == ResourceType.Timber ? fraction : 0f);
+        if (visual.CargoIron is not null)
+            ScaleCargo(visual.CargoIron, cargoType == ResourceType.Iron ? fraction : 0f);
     }
 
     private static void UpdateDropWagonCargo(WagonVisual visual, float foodFraction, float timberFraction)

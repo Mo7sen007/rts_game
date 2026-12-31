@@ -53,6 +53,7 @@ public sealed partial class GameRoot : Node2D
     private MapProjection? _projection;
     private RoadView? _roadView;
     private SupplyView? _supplyView;
+    private DepositView? _depositView;
     private BuildingView? _buildingView;
     private RallyView? _rallyView;
     private LogisticsView? _logisticsView;
@@ -157,9 +158,14 @@ public sealed partial class GameRoot : Node2D
         if (string.IsNullOrWhiteSpace(balanceJson))
             throw new InvalidOperationException("Could not read res://data/balance.json.");
 
-        string mapJson = FileAccess.GetFileAsString("res://data/maps/two_fords.json");
+        string mapKey = (OS.GetEnvironment("BP_MAP") ?? string.Empty).Trim().ToLowerInvariant();
+        if (mapKey.Length == 0) mapKey = "iron_marches";
+        if (mapKey.Any(ch => !char.IsLetterOrDigit(ch) && ch != '_' && ch != '-'))
+            throw new InvalidOperationException($"Invalid BP_MAP name '{mapKey}'.");
+        string mapPath = $"res://data/maps/{mapKey}.json";
+        string mapJson = FileAccess.GetFileAsString(mapPath);
         if (string.IsNullOrWhiteSpace(mapJson))
-            throw new InvalidOperationException("Could not read res://data/maps/two_fords.json.");
+            throw new InvalidOperationException($"Could not read {mapPath}.");
 
         Balance balance = Balance.LoadFromJson(balanceJson);
         HexMap map = HexMap.LoadFromJson(mapJson, balance);
@@ -197,6 +203,10 @@ public sealed partial class GameRoot : Node2D
         _supplyView = new SupplyView { Name = "SupplyView" };
         _supplyView.Initialize(_sim, _projection, _world3D);
         AddChild(_supplyView);
+
+        _depositView = new DepositView { Name = "DepositView" };
+        _depositView.Initialize(_sim, _projection);
+        AddChild(_depositView);
 
         _roadView = new RoadView { Name = "RoadView" };
         _roadView.Initialize(_sim, _projection);
@@ -274,7 +284,7 @@ public sealed partial class GameRoot : Node2D
         if (!string.IsNullOrWhiteSpace(debugBuild))
         {
             string normalized = debugBuild.Trim().ToLowerInvariant();
-            if (normalized is "farm" or "lumber" or "lumber_camp" or "logging_post")
+            if (normalized is "farm" or "lumber" or "lumber_camp" or "logging_post" or "iron" or "iron_mine")
                 EnterExtractorMode(normalized);
             else
                 EnterBuildMode(debugBuild);
@@ -671,7 +681,8 @@ public sealed partial class GameRoot : Node2D
         if (_hud is null || _sim is null) return;
         _hud.SetResources(
             _sim.GetEconomy(Faction.Player).Timber,
-            _sim.GetTotalFood(Faction.Player));
+            _sim.GetTotalFood(Faction.Player),
+            _sim.GetEconomy(Faction.Player).Iron);
         _hud.SetWagonPool(
             _sim.WagonsInUse(Faction.Player),
             _sim.WagonPoolCapacity(Faction.Player),
@@ -1040,9 +1051,12 @@ public sealed partial class GameRoot : Node2D
             details.Append($"\n{OwnerLabel(extractor.Owner)} {extractor.Def.Name}");
             if (!extractor.IsComplete)
             {
-                string displayName = extractor.Def.Resource == ResourceType.Food
-                    ? extractor.Def.Name
-                    : "Logging post";
+                string displayName = extractor.Def.Resource switch
+                {
+                    ResourceType.Food => extractor.Def.Name,
+                    ResourceType.Timber => "Logging post",
+                    _ => extractor.Def.Name,
+                };
                 details.Append($"\nUnder construction  ·  {displayName} starts empty");
                 double seconds = extractor.ConstructionRemainingTicks /
                                  (double)_sim.Balance.TicksPerSecond;
@@ -1053,6 +1067,10 @@ public sealed partial class GameRoot : Node2D
                 details.Append($"  ·  {ResourceLabel(extractor.Def.Resource)} ");
                 details.Append($"{extractor.Buffer}/{extractor.Def.BufferCapacity}");
                 details.Append($"  ·  {extractor.Def.ProductionPerMinute}/min");
+                if (extractor.HasFiniteReserve)
+                    details.Append($"  ·  {extractor.RemainingReserve} left in the vein");
+                if (extractor.IsDepleted)
+                    details.Append("  ·  DEPLETED");
                 bool hasRoute = _sim.Shipments.Any(s => s.Source.IsExtractor && s.Source.ExtractorId == extractor.Id);
                 if (!hasRoute)
                     details.Append("  ·  needs route");
@@ -1060,7 +1078,15 @@ public sealed partial class GameRoot : Node2D
         }
 
         if (site is not null && building is null && extractor is null)
+        {
             details.Append($"\n{OwnerLabel(site.Owner)} {KindLabel(site.Kind)} — {site.Name}");
+            if (site.Kind == MapSiteKind.IronDeposit)
+            {
+                if (site.Reserve >= 0)
+                    details.Append($"  ·  {site.Reserve} iron");
+                details.Append("  ·  build an Iron Mine (9) here");
+            }
+        }
 
         // Road segments touching this hex.
         foreach (RoadSegment segment in _sim.Roads.Segments.Values
@@ -1253,8 +1279,26 @@ public sealed partial class GameRoot : Node2D
             s.Position.DistanceTo(building.Position) <= radius);
     }
 
-    private static string ResourceLabel(ResourceType resource) =>
-        resource == ResourceType.Food ? "food" : "timber";
+    private static string ExtractorTerrainLabel(ResourceType resource) => resource switch
+    {
+        ResourceType.Food => "grass",
+        ResourceType.Timber => "forest",
+        _ => "iron vein",
+    };
+
+    private static string ExtractorDisplayName(ExtractorDef def) => def.Resource switch
+    {
+        ResourceType.Food => def.Name,
+        ResourceType.Timber => "Logging post",
+        _ => def.Name,
+    };
+
+    private static string ResourceLabel(ResourceType resource) => resource switch
+    {
+        ResourceType.Food => "food",
+        ResourceType.Timber => "timber",
+        _ => "iron",
+    };
 
     private string FormatCost(int cost)
     {
@@ -1282,6 +1326,7 @@ public sealed partial class GameRoot : Node2D
         MapSiteKind.Town => "town",
         MapSiteKind.Farm => "farm",
         MapSiteKind.LumberCamp => "lumber camp",
+        MapSiteKind.IronDeposit => "iron vein",
         _ => "site",
     };
 
@@ -1391,6 +1436,11 @@ public sealed partial class GameRoot : Node2D
 
                 case Key.Key8:
                     OnToolbarSelected(7);
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.Key9:
+                    OnToolbarSelected(8);
                     GetViewport().SetInputAsHandled();
                     return;
 
@@ -2290,7 +2340,9 @@ public sealed partial class GameRoot : Node2D
                 : RecruitRejectionText(preview.Rejection, def, town);
             buttons.Add(new RecruitButtonModel(
                 type,
-                $"{def.Name}  ·  {def.FoodCost}f + {def.TimberCost}t  ·  {secondsPerSquad}s",
+                $"{def.Name}  ·  {def.FoodCost}f + {def.TimberCost}t" +
+                (def.IronCost > 0 ? $" + {def.IronCost}i" : string.Empty) +
+                $"  ·  {secondsPerSquad}s",
                 enabled,
                 reason));
         }
@@ -2360,6 +2412,8 @@ public sealed partial class GameRoot : Node2D
                 $"The town needs {def.FoodCost} food (has {town.FoodStock}).",
             RecruitRejection.NotEnoughTimber =>
                 $"Need {def.TimberCost} timber (have {_sim?.GetEconomy(Faction.Player).Timber}).",
+            RecruitRejection.NotEnoughIron =>
+                $"Need {def.IronCost} iron (have {_sim?.GetEconomy(Faction.Player).Iron}).",
             RecruitRejection.RequiresWorkshop => "Build a completed Siege Workshop first.",
             _ => "Cannot recruit that unit.",
         };
@@ -2693,12 +2747,22 @@ public sealed partial class GameRoot : Node2D
                 $"{workshop.TimberCost} timber · {FormatBuildTime(workshop)} · needs Warehouse"));
         }
 
-        foreach (string key in new[] { "farm", "lumber" })
+        foreach (string key in new[] { "farm", "lumber", "iron" })
         {
             if (!balance.Extractors.TryGetValue(key, out ExtractorDef? extractorDef))
                 continue;
-            string terrain = extractorDef.Resource == ResourceType.Food ? "Grass only" : "Forest only";
-            string name = extractorDef.Resource == ResourceType.Food ? extractorDef.Name : "Logging post";
+            string terrain = extractorDef.Resource switch
+            {
+                ResourceType.Food => "Grass only",
+                ResourceType.Timber => "Forest only",
+                _ => "Iron vein only",
+            };
+            string name = extractorDef.Resource switch
+            {
+                ResourceType.Food => extractorDef.Name,
+                ResourceType.Timber => "Logging post",
+                _ => extractorDef.Name,
+            };
             specs.Add(new ToolbarItemSpec(
                 key, (hotkey++).ToString(), name,
                 $"{extractorDef.TimberCost} timber · {FormatTicks(extractorDef.BuildTicks)} · {terrain}"));
@@ -2719,6 +2783,7 @@ public sealed partial class GameRoot : Node2D
             "siege_workshop" => BuildTool.SiegeWorkshop,
             "farm" => BuildTool.Farm,
             "lumber" => BuildTool.LumberCamp,
+            "iron" => BuildTool.IronMine,
             "drop_point" => BuildTool.DropPoint,
             "road" => BuildTool.Road,
             "route" => BuildTool.Route,
@@ -2764,6 +2829,7 @@ public sealed partial class GameRoot : Node2D
         {
             case "farm":
             case "lumber":
+            case "iron":
             {
                 if (!CanUseTool(key, out string reason))
                 {
@@ -2904,6 +2970,7 @@ public sealed partial class GameRoot : Node2D
         string normalized = key.Trim().ToLowerInvariant() switch
         {
             "logging_post" or "lumber_camp" => "lumber",
+            "iron_mine" or "mine" => "iron",
             var k => k,
         };
         if (!_sim.Balance.Extractors.TryGetValue(normalized, out ExtractorDef? def))
@@ -2920,8 +2987,8 @@ public sealed partial class GameRoot : Node2D
         UpdateExtractorPreview();
         UpdateExtractorInfo();
         RefreshToolbar();
-        string terrain = def.Resource == ResourceType.Food ? "Grass" : "Forest";
-        ShowNotice($"{def.Name} mode · {terrain} hexes only", ConfirmColor, 1.4);
+        string terrain = ExtractorTerrainLabel(def.Resource);
+        ShowNotice($"{def.Name} mode · {terrain} only", ConfirmColor, 1.4);
     }
 
     private void UpdateExtractorPreview()
@@ -3028,10 +3095,8 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        string terrain = _extractorDef.Resource == ResourceType.Food ? "grass" : "forest";
-        string titleOnly = _extractorDef.Resource == ResourceType.Food
-            ? _extractorDef.Name
-            : "Logging post";
+        string terrain = ExtractorTerrainLabel(_extractorDef.Resource);
+        string titleOnly = ExtractorDisplayName(_extractorDef);
         string title = $"{titleOnly}  ·  {_extractorDef.TimberCost} timber  ·  {FormatTicks(_extractorDef.BuildTicks)}";
 
         if (_extractorPreview is null)
@@ -3058,14 +3123,16 @@ public sealed partial class GameRoot : Node2D
     private string ExtractorRejectionText(BuildRejection rejection, ExtractorDef def)
     {
         int timber = _sim?.GetEconomy(Faction.Player).Timber ?? 0;
-        string terrain = def.Resource == ResourceType.Food ? "grass" : "forest";
+        string terrain = ExtractorTerrainLabel(def.Resource);
         return rejection switch
         {
             BuildRejection.None => "Ready to place.",
             BuildRejection.UnknownType => "Unknown extractor.",
             BuildRejection.OutOfBounds => "Outside the map.",
             BuildRejection.Impassable => "Cannot build on water.",
-            BuildRejection.TerrainMismatch => $"Needs a {terrain} hex.",
+            BuildRejection.TerrainMismatch => def.Resource == ResourceType.Iron
+                ? "Needs a neutral iron vein."
+                : $"Needs a {terrain} hex.",
             BuildRejection.OccupiedByBuilding => "A building already occupies that hex.",
             BuildRejection.OccupiedBySite => "A site or extractor already occupies that hex.",
             BuildRejection.OccupiedBySquad => "A squad is standing there.",
@@ -3949,7 +4016,7 @@ public sealed partial class GameRoot : Node2D
         int allowedMax = Math.Min(maxWagons, ownedByThis + _sim.FreeWagons(_draft.Owner));
 
         string stats = preview.Path.Count > 0
-            ? $"Path {preview.Path.Count} hexes  ·  one-way {FormatTicks(preview.TravelTicks)}  ·  carries {(preview.CargoType == ResourceType.Food ? "food" : "timber")}"
+            ? $"Path {preview.Path.Count} hexes  ·  one-way {FormatTicks(preview.TravelTicks)}  ·  carries {ResourceLabel(preview.CargoType)}"
             : "No path";
         string? error = preview.Legal ? null : ShipmentRejectionText(preview.Rejection);
 

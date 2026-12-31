@@ -1,8 +1,9 @@
 namespace BreadAndPowder.Sim;
 
 /// <summary>
-/// A static farm or lumber camp. It fills a local buffer; shipments created by
-/// its owner haul the buffer away. Production pauses while the buffer is full.
+/// A static farm, lumber camp or iron mine. It fills a local buffer; shipments
+/// created by its owner haul the buffer away. Production pauses while the buffer
+/// is full or the map deposit is exhausted.
 /// </summary>
 public sealed class Extractor
 {
@@ -13,10 +14,22 @@ public sealed class Extractor
     public int Buffer { get; private set; }
     public int ConstructionRemainingTicks { get; private set; }
     public bool IsComplete => ConstructionRemainingTicks == 0;
+    /// <summary>Total yield of this site, or -1 for an unlimited extractor.</summary>
+    public int Reserve { get; }
+    /// <summary>Units still in the ground, or -1 when unlimited.</summary>
+    public int RemainingReserve { get; private set; }
+    public bool IsDepleted => RemainingReserve == 0;
+    public bool HasFiniteReserve => Reserve >= 0;
 
     private int _productionAccumulator;
 
-    internal Extractor(int id, ExtractorDef def, Faction owner, Hex position, bool complete = true)
+    internal Extractor(
+        int id,
+        ExtractorDef def,
+        Faction owner,
+        Hex position,
+        bool complete = true,
+        int reserve = -1)
     {
         Id = id;
         Def = def;
@@ -24,6 +37,8 @@ public sealed class Extractor
         Position = position;
         Buffer = complete ? Math.Clamp(def.StartingBuffer, 0, def.BufferCapacity) : 0;
         ConstructionRemainingTicks = complete ? 0 : def.BuildTicks;
+        Reserve = reserve >= 0 ? reserve : def.Reserve;
+        RemainingReserve = Reserve;
     }
 
     /// <returns>True on the tick construction finishes.</returns>
@@ -38,13 +53,17 @@ public sealed class Extractor
         ? 1f
         : 1f - (float)ConstructionRemainingTicks / Def.BuildTicks;
 
-    internal void Produce(Balance balance)
+    /// <summary>
+    /// Produces into the local buffer. Returns true on the tick the finite
+    /// reserve reaches zero, so the simulation can raise a depletion event.
+    /// </summary>
+    internal bool Produce(Balance balance)
     {
-        if (!IsComplete) return;
+        if (!IsComplete || IsDepleted) return false;
         if (Buffer >= Def.BufferCapacity)
         {
             _productionAccumulator = 0;
-            return;
+            return false;
         }
 
         _productionAccumulator += Def.ProductionPerMinute;
@@ -54,10 +73,20 @@ public sealed class Extractor
         {
             _productionAccumulator -= threshold;
             Buffer++;
+            if (RemainingReserve > 0)
+            {
+                RemainingReserve--;
+                if (RemainingReserve == 0)
+                {
+                    _productionAccumulator = 0;
+                    return true;
+                }
+            }
         }
 
         if (Buffer >= Def.BufferCapacity)
             _productionAccumulator = 0;
+        return false;
     }
 
     internal int TakeBuffer(int requested)
@@ -76,5 +105,6 @@ public sealed class Extractor
     }
 
     public override string ToString() =>
-        $"{Def.Name} #{Id} ({Owner}) at {Position}, buffer {Buffer}/{Def.BufferCapacity}";
+        $"{Def.Name} #{Id} ({Owner}) at {Position}, buffer {Buffer}/{Def.BufferCapacity}" +
+        (HasFiniteReserve ? $", reserve {RemainingReserve}" : string.Empty);
 }

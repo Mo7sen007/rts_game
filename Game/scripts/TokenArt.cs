@@ -18,8 +18,10 @@ public static class TokenArt
 
     public static readonly Color FoodColor = Color.FromHtml("9fd37c");
     public static readonly Color TimberColor = Color.FromHtml("c9a66b");
+    public static readonly Color IronColor = Color.FromHtml("9aa7b5");
     public static readonly Color FoodIconColor = Color.FromHtml("b6e58f");
     public static readonly Color TimberIconColor = Color.FromHtml("f0cf9a");
+    public static readonly Color IronIconColor = Color.FromHtml("cbd6e2");
 
     public static readonly Color Ink = new(0.045f, 0.055f, 0.062f, 0.97f);
     public static readonly Color InkShadow = new(0f, 0f, 0f, 0.38f);
@@ -77,11 +79,19 @@ public static class TokenArt
         _ => NeutralTeam,
     };
 
-    public static Color ResourceColor(ResourceType resource) =>
-        resource == ResourceType.Food ? FoodColor : TimberColor;
+    public static Color ResourceColor(ResourceType resource) => resource switch
+    {
+        ResourceType.Food => FoodColor,
+        ResourceType.Timber => TimberColor,
+        _ => IronColor,
+    };
 
-    public static Color ResourceIconColor(ResourceType resource) =>
-        resource == ResourceType.Food ? FoodIconColor : TimberIconColor;
+    public static Color ResourceIconColor(ResourceType resource) => resource switch
+    {
+        ResourceType.Food => FoodIconColor,
+        ResourceType.Timber => TimberIconColor,
+        _ => IronIconColor,
+    };
 
     public static void DrawCenteredText(
         CanvasItem canvas,
@@ -168,10 +178,44 @@ public static class TokenArt
         Color? color = null)
     {
         Color tint = color ?? ResourceIconColor(resource);
-        if (resource == ResourceType.Food)
-            DrawFoodIcon(canvas, center, radius, tint);
-        else
-            DrawTimberIcon(canvas, center, radius, tint);
+        switch (resource)
+        {
+            case ResourceType.Food:
+                DrawFoodIcon(canvas, center, radius, tint);
+                break;
+            case ResourceType.Timber:
+                DrawTimberIcon(canvas, center, radius, tint);
+                break;
+            default:
+                DrawIronIcon(canvas, center, radius, tint);
+                break;
+        }
+    }
+
+    /// <summary>A faceted ore chunk: always means iron.</summary>
+    public static void DrawIronIcon(CanvasItem canvas, Vector2 center, float radius, Color color)
+    {
+        Vector2[] chunk =
+        {
+            center + new Vector2(-radius * 0.92f, -radius * 0.10f),
+            center + new Vector2(-radius * 0.42f, -radius * 0.78f),
+            center + new Vector2(radius * 0.38f, -radius * 0.76f),
+            center + new Vector2(radius * 0.94f, -radius * 0.04f),
+            center + new Vector2(radius * 0.52f, radius * 0.72f),
+            center + new Vector2(-radius * 0.38f, radius * 0.74f),
+        };
+        canvas.DrawColoredPolygon(chunk, color);
+        canvas.DrawPolyline(new[]
+        {
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[0],
+        }, Ink, MathF.Max(1f, radius * 0.16f), true);
+        canvas.DrawLine(
+            center + new Vector2(-radius * 0.30f, -radius * 0.44f),
+            center + new Vector2(radius * 0.24f, radius * 0.30f),
+            new Color(1f, 1f, 1f, 0.38f), MathF.Max(1f, radius * 0.16f), true);
+        canvas.DrawCircle(
+            center + new Vector2(radius * 0.36f, radius * 0.22f),
+            MathF.Max(0.9f, radius * 0.10f), new Color(0.1f, 0.12f, 0.14f, 0.5f));
     }
 
     /// <summary>

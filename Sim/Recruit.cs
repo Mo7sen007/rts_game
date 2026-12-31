@@ -10,6 +10,7 @@ public enum RecruitRejection
     LimitReached,
     NotEnoughFood,
     NotEnoughTimber,
+    NotEnoughIron,
     RequiresWorkshop,
     UnknownType,
 }
@@ -40,6 +41,7 @@ public sealed class RecruitPreview
     public SquadType Type { get; }
     public int FoodCost { get; }
     public int TimberCost { get; }
+    public int IronCost { get; }
     public int Ticks { get; }
     public bool Legal { get; }
     public RecruitRejection Rejection { get; }
@@ -49,6 +51,7 @@ public sealed class RecruitPreview
         SquadType type,
         int foodCost,
         int timberCost,
+        int ironCost,
         int ticks,
         bool legal,
         RecruitRejection rejection)
@@ -57,6 +60,7 @@ public sealed class RecruitPreview
         Type = type;
         FoodCost = foodCost;
         TimberCost = timberCost;
+        IronCost = ironCost;
         Ticks = ticks;
         Legal = legal;
         Rejection = rejection;

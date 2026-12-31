@@ -93,6 +93,8 @@ public sealed class ExtractorDef
     public int TimberCost { get; }
     /// <summary>Construction time for a player/AI-placed extractor, in ticks.</summary>
     public int BuildTicks { get; }
+    /// <summary>Total units this deposit can yield, or -1 for an unlimited site.</summary>
+    public int Reserve { get; }
 
     internal ExtractorDef(
         string key,
@@ -103,7 +105,8 @@ public sealed class ExtractorDef
         int bufferCapacity,
         int startingBuffer,
         int timberCost,
-        int buildTicks)
+        int buildTicks,
+        int reserve = -1)
     {
         Key = key;
         Letter = letter;
@@ -114,6 +117,7 @@ public sealed class ExtractorDef
         StartingBuffer = startingBuffer;
         TimberCost = timberCost;
         BuildTicks = buildTicks;
+        Reserve = reserve;
     }
 }
 
@@ -645,11 +649,13 @@ public sealed class Balance
             Require(e.TimberCost >= 0, $"extractor '{key}' timberCost must not be negative.");
             Require(e.BuildTimeSeconds >= 0,
                 $"extractor '{key}' buildTimeSeconds must not be negative.");
+            Require(e.Reserve >= -1, $"extractor '{key}' reserve must be -1 or positive.");
 
             ResourceType resource = e.Resource.Trim().ToLowerInvariant() switch
             {
                 "food" => ResourceType.Food,
                 "timber" => ResourceType.Timber,
+                "iron" => ResourceType.Iron,
                 _ => throw new InvalidDataException(
                     $"balance.json: extractor '{key}' has unknown resource '{e.Resource}'."),
             };
@@ -663,7 +669,8 @@ public sealed class Balance
                 e.BufferCapacity,
                 e.StartingBuffer,
                 e.TimberCost,
-                (int)((long)e.BuildTimeSeconds * ticksPerSecond)));
+                (int)((long)e.BuildTimeSeconds * ticksPerSecond),
+                e.Reserve));
         }
 
         Require(extractors.ContainsKey("farm"), "extractor 'farm' is required.");
@@ -848,7 +855,7 @@ public sealed class Balance
             Require(!squadTypes.ContainsKey(type),
                 $"balance.json: duplicate squad type '{st.Key}'.");
             Require(!string.IsNullOrWhiteSpace(st.Name), $"squadTypes[{st.Key}] needs a name.");
-            Require(st.FoodCost >= 0 && st.TimberCost >= 0,
+            Require(st.FoodCost >= 0 && st.TimberCost >= 0 && st.IronCost >= 0,
                 $"squadTypes[{st.Key}] costs must not be negative.");
             Require(st.SpeedPermille > 0,
                 $"squadTypes[{st.Key}].speedPermille must be positive.");
@@ -877,6 +884,7 @@ public sealed class Balance
                 st.Name.Trim(),
                 st.FoodCost,
                 st.TimberCost,
+                st.IronCost,
                 st.SpeedPermille,
                 st.MealSize,
                 st.Range,
@@ -928,8 +936,11 @@ public sealed class Balance
             "ai.maxRoadCandidatesPerStrategy must be positive.");
         Require(aiDto.RoadHorizonTrips > 0, "ai.roadHorizonTrips must be positive.");
         Require(aiDto.PathCacheSize > 0, "ai.pathCacheSize must be positive.");
-        Require(aiDto.TimberReserve >= 0 && aiDto.FoodReserve >= 0,
+        Require(aiDto.TimberReserve >= 0 && aiDto.FoodReserve >= 0 &&
+                aiDto.IronReserve >= 0,
             "ai reserves must not be negative.");
+        Require(aiDto.IronMineMaxDistance is >= 1 and <= 60,
+            "ai.ironMineMaxDistance must be between 1 and 60.");
         Require(aiDto.JitterPermille is >= 0 and <= 1000,
             "ai.jitterPermille must be between 0 and 1000.");
 
@@ -984,6 +995,8 @@ public sealed class Balance
             aiDto.PathCacheSize,
             aiDto.TimberReserve,
             aiDto.FoodReserve,
+            aiDto.IronReserve,
+            aiDto.IronMineMaxDistance,
             aiDto.JitterPermille,
             aiProfiles);
 
@@ -1173,6 +1186,8 @@ public sealed class Balance
         public int PathCacheSize { get; set; } = 128;
         public int TimberReserve { get; set; } = 40;
         public int FoodReserve { get; set; } = 40;
+        public int IronReserve { get; set; } = 40;
+        public int IronMineMaxDistance { get; set; } = 18;
         public int JitterPermille { get; set; } = 250;
         public Dictionary<string, AiProfileDto>? Profiles { get; set; }
     }
@@ -1203,6 +1218,7 @@ public sealed class Balance
         public string Name { get; set; } = string.Empty;
         public int FoodCost { get; set; }
         public int TimberCost { get; set; }
+        public int IronCost { get; set; }
         public int SpeedPermille { get; set; } = 1000;
         public int MealSize { get; set; } = 1;
         public int Range { get; set; } = 1;
@@ -1241,6 +1257,7 @@ public sealed class Balance
         public int StartingBuffer { get; set; }
         public int TimberCost { get; set; } = 40;
         public int BuildTimeSeconds { get; set; } = 20;
+        public int Reserve { get; set; } = -1;
     }
 
     private sealed class SquadDto

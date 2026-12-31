@@ -23,6 +23,7 @@ public enum SimEventKind
     RecruitCompleted,
     RecruitCancelled,
     ExtractorCompleted,
+    ExtractorDepleted,
     MatchWon,
 }
 

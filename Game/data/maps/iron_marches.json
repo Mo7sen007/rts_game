@@ -1,0 +1,599 @@
+{
+  "schemaVersion": 1,
+  "name": "Iron Marches",
+  "width": 60,
+  "height": 40,
+  "offset": "odd-r",
+  "terrainRows": [
+    "MMMMMMMMMMMMMMMMMMMMMMMMMMMMM~~MMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFF~~FFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGHHHHHHFFFFHF~~FFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGHHHHHHFHFFFF~~FFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFG~~GFFHFFHHHHHHGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGHHHHHHFFFFGGGGGGFFFFHHHHHHGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFG~~GFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGHHHHHHFFHFFF~~FFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFF~~FFFFHFHHHHHHGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFF~~FHFFFFHHHHHHGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGFGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGFGGGGGGGM",
+    "MGGFGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGFGGM",
+    "MGGGGFGGGFGGGGGGGFFFFGGGGGGGG~~GGGGGGGGGGFFFFGGGGGFGGGFGGGGM",
+    "MGGGGGGGGGGHGGGGGFFFFGGGGGGGG~~GGGGGGGGGGFFFFGGGHGGGGGGGGGGM",
+    "MGHGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGHGM",
+    "MGGGGGGGGGGGGGGGGGGGGGGHHGGGG~~GGGGHHGGGGGGGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGGGGGGGHHGGGGGGGGGGHHGGGGGGGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGGGGGGGHHGGGG~~GGGGHHGGGGGGGGGGGGGGGGGGGGGGM",
+    "MGHGFGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGFGHGM",
+    "MGGGGGGGGFGHGGGGGFFFFGGGGGGGG~~GGGGGGGGGGFFFFGGGHGFGGGGGGGGM",
+    "MGGGGGGGGGFGGGGGGFFFFGGGGGGGG~~GGGGGGGGGGFFFFGGGGFGGGGGGGGGM",
+    "MGGFGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGFGGM",
+    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSSSSSSSSGSFFF~~FFFSGSSSSSSSSSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSSSSGSSSSSFFF~~GFFSSSSSSSSGSSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGSSSSSSSSSFGF~~FFFSSSSGSSSSSSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSSSSSSSGSSFFF~~FFFGSSSSSSSSSSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSSSGSSSSSSFFF~~FFFSSSSSSSGSSSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSSSSSSSSSSGFG~~GFFSSSGSSSSSSSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSSSSHSGSSSFGGGGGGGSSSSSSHSSSGGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSSGSSSSSSSFFG~~GFFSSSSSSGSSSSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSSSSSSSSSGFFF~~FFFSSGSSSSSSSSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSSSSSGSSSSFFF~~FGFSSSSSSSSSGSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGSGSSSSSSSSFFG~~FFFSSSSSGSSSSSGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
+    "MMMMMMMMMMMMMMMMMMMMMMMMMMMMM~~MMMMMMMMMMMMMMMMMMMMMMMMMMMMM"
+  ],
+  "sites": [
+    {
+      "kind": "town",
+      "owner": "player",
+      "name": "Bram Hollow",
+      "col": 6,
+      "row": 20
+    },
+    {
+      "kind": "town",
+      "owner": "enemy",
+      "name": "Cinder Keep",
+      "col": 53,
+      "row": 20
+    },
+    {
+      "kind": "farm",
+      "owner": "player",
+      "name": "Home Acres",
+      "col": 5,
+      "row": 17,
+      "reserve": 600
+    },
+    {
+      "kind": "farm",
+      "owner": "player",
+      "name": "South Acres",
+      "col": 8,
+      "row": 24,
+      "reserve": 600
+    },
+    {
+      "kind": "lumber",
+      "owner": "player",
+      "name": "West Pines",
+      "col": 4,
+      "row": 22,
+      "reserve": 500
+    },
+    {
+      "kind": "lumber",
+      "owner": "player",
+      "name": "North Pines",
+      "col": 9,
+      "row": 16,
+      "reserve": 500
+    },
+    {
+      "kind": "farm",
+      "owner": "enemy",
+      "name": "Ash Fields",
+      "col": 54,
+      "row": 17,
+      "reserve": 600
+    },
+    {
+      "kind": "farm",
+      "owner": "enemy",
+      "name": "Low Fields",
+      "col": 51,
+      "row": 24,
+      "reserve": 600
+    },
+    {
+      "kind": "lumber",
+      "owner": "enemy",
+      "name": "Black Pines",
+      "col": 55,
+      "row": 22,
+      "reserve": 500
+    },
+    {
+      "kind": "lumber",
+      "owner": "enemy",
+      "name": "Ridge Pines",
+      "col": 50,
+      "row": 16,
+      "reserve": 500
+    },
+    {
+      "kind": "iron",
+      "owner": "neutral",
+      "name": "Grey Pass Vein",
+      "col": 20,
+      "row": 7,
+      "reserve": 1500
+    },
+    {
+      "kind": "iron",
+      "owner": "neutral",
+      "name": "East Pass Vein",
+      "col": 40,
+      "row": 7,
+      "reserve": 1500
+    },
+    {
+      "kind": "iron",
+      "owner": "neutral",
+      "name": "Crossroads Vein",
+      "col": 24,
+      "row": 20,
+      "reserve": 1500
+    },
+    {
+      "kind": "iron",
+      "owner": "neutral",
+      "name": "Bridge Vein",
+      "col": 36,
+      "row": 20,
+      "reserve": 1500
+    },
+    {
+      "kind": "iron",
+      "owner": "neutral",
+      "name": "Fen Vein",
+      "col": 20,
+      "row": 33,
+      "reserve": 1500
+    },
+    {
+      "kind": "iron",
+      "owner": "neutral",
+      "name": "Sunken Vein",
+      "col": 40,
+      "row": 33,
+      "reserve": 1500
+    }
+  ],
+  "buildings": [
+    {
+      "kind": "depot",
+      "owner": "player",
+      "name": "West Depot",
+      "col": 11,
+      "row": 20
+    },
+    {
+      "kind": "depot",
+      "owner": "enemy",
+      "name": "East Depot",
+      "col": 48,
+      "row": 20
+    }
+  ],
+  "roads": [
+    {
+      "owner": "player",
+      "path": [
+        [
+          6,
+          20
+        ],
+        [
+          7,
+          20
+        ],
+        [
+          7,
+          19
+        ],
+        [
+          8,
+          19
+        ],
+        [
+          9,
+          20
+        ],
+        [
+          10,
+          20
+        ],
+        [
+          11,
+          20
+        ]
+      ]
+    },
+    {
+      "owner": "player",
+      "path": [
+        [
+          6,
+          20
+        ],
+        [
+          6,
+          19
+        ],
+        [
+          6,
+          18
+        ],
+        [
+          5,
+          17
+        ]
+      ]
+    },
+    {
+      "owner": "player",
+      "path": [
+        [
+          6,
+          20
+        ],
+        [
+          5,
+          20
+        ],
+        [
+          4,
+          21
+        ],
+        [
+          4,
+          22
+        ]
+      ]
+    },
+    {
+      "owner": "player",
+      "path": [
+        [
+          6,
+          20
+        ],
+        [
+          7,
+          20
+        ],
+        [
+          7,
+          19
+        ],
+        [
+          8,
+          18
+        ],
+        [
+          8,
+          17
+        ],
+        [
+          9,
+          16
+        ]
+      ]
+    },
+    {
+      "owner": "player",
+      "path": [
+        [
+          6,
+          20
+        ],
+        [
+          6,
+          21
+        ],
+        [
+          7,
+          22
+        ],
+        [
+          7,
+          23
+        ],
+        [
+          8,
+          24
+        ]
+      ]
+    },
+    {
+      "owner": "enemy",
+      "path": [
+        [
+          53,
+          20
+        ],
+        [
+          52,
+          20
+        ],
+        [
+          51,
+          21
+        ],
+        [
+          50,
+          21
+        ],
+        [
+          49,
+          21
+        ],
+        [
+          48,
+          21
+        ],
+        [
+          48,
+          20
+        ]
+      ]
+    },
+    {
+      "owner": "enemy",
+      "path": [
+        [
+          53,
+          20
+        ],
+        [
+          53,
+          19
+        ],
+        [
+          54,
+          18
+        ],
+        [
+          54,
+          17
+        ]
+      ]
+    },
+    {
+      "owner": "enemy",
+      "path": [
+        [
+          53,
+          20
+        ],
+        [
+          54,
+          20
+        ],
+        [
+          54,
+          21
+        ],
+        [
+          55,
+          22
+        ]
+      ]
+    },
+    {
+      "owner": "enemy",
+      "path": [
+        [
+          53,
+          20
+        ],
+        [
+          52,
+          20
+        ],
+        [
+          51,
+          19
+        ],
+        [
+          51,
+          18
+        ],
+        [
+          50,
+          17
+        ],
+        [
+          50,
+          16
+        ]
+      ]
+    },
+    {
+      "owner": "enemy",
+      "path": [
+        [
+          53,
+          20
+        ],
+        [
+          52,
+          20
+        ],
+        [
+          51,
+          21
+        ],
+        [
+          51,
+          22
+        ],
+        [
+          51,
+          23
+        ],
+        [
+          51,
+          24
+        ]
+      ]
+    }
+  ],
+  "shipments": [
+    {
+      "name": "Player Home Field Run",
+      "owner": "player",
+      "source": [
+        5,
+        17
+      ],
+      "destination": [
+        6,
+        20
+      ],
+      "wagons": 1,
+      "priority": "normal",
+      "cutPolicy": "detour",
+      "waypoints": []
+    },
+    {
+      "name": "Player Home Pines Haul",
+      "owner": "player",
+      "source": [
+        4,
+        22
+      ],
+      "destination": [
+        6,
+        20
+      ],
+      "wagons": 1,
+      "priority": "normal",
+      "cutPolicy": "detour",
+      "waypoints": []
+    },
+    {
+      "name": "Player Depot Supply",
+      "owner": "player",
+      "source": [
+        6,
+        20
+      ],
+      "destination": [
+        11,
+        20
+      ],
+      "wagons": 1,
+      "priority": "normal",
+      "cutPolicy": "detour",
+      "waypoints": []
+    },
+    {
+      "name": "Enemy Home Field Run",
+      "owner": "enemy",
+      "source": [
+        54,
+        17
+      ],
+      "destination": [
+        53,
+        20
+      ],
+      "wagons": 1,
+      "priority": "normal",
+      "cutPolicy": "detour",
+      "waypoints": []
+    },
+    {
+      "name": "Enemy Home Pines Haul",
+      "owner": "enemy",
+      "source": [
+        55,
+        22
+      ],
+      "destination": [
+        53,
+        20
+      ],
+      "wagons": 1,
+      "priority": "normal",
+      "cutPolicy": "detour",
+      "waypoints": []
+    },
+    {
+      "name": "Enemy Depot Supply",
+      "owner": "enemy",
+      "source": [
+        53,
+        20
+      ],
+      "destination": [
+        48,
+        20
+      ],
+      "wagons": 1,
+      "priority": "normal",
+      "cutPolicy": "detour",
+      "waypoints": []
+    }
+  ],
+  "squads": [
+    {
+      "name": "Bram Guard",
+      "owner": "player",
+      "col": 8,
+      "row": 20,
+      "type": "pikeman"
+    },
+    {
+      "name": "Bram Bows",
+      "owner": "player",
+      "col": 7,
+      "row": 21,
+      "type": "archer"
+    },
+    {
+      "name": "Bram Riders",
+      "owner": "player",
+      "col": 9,
+      "row": 19,
+      "type": "cavalry"
+    },
+    {
+      "name": "Cinder Guard",
+      "owner": "enemy",
+      "col": 51,
+      "row": 20,
+      "type": "pikeman"
+    },
+    {
+      "name": "Cinder Bows",
+      "owner": "enemy",
+      "col": 52,
+      "row": 21,
+      "type": "archer"
+    },
+    {
+      "name": "Cinder Riders",
+      "owner": "enemy",
+      "col": 50,
+      "row": 19,
+      "type": "cavalry"
+    }
+  ]
+}

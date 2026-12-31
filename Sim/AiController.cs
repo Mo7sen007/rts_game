@@ -79,6 +79,8 @@ public sealed class AiController
     {
         public Building? Town;
         public int Timber;
+        public int Iron;
+        public int IronMines;
         public int Warehouses;
         public bool HasWorkshop;
         public int OwnHealth;
@@ -165,6 +167,7 @@ public sealed class AiController
                 break;
             case 2:
                 GenerateBuildingTasks(sim, metrics, weights);
+                GenerateIronMineTask(sim, metrics, weights);
                 _strategyPhase = 3;
                 break;
             case 3:
@@ -187,6 +190,7 @@ public sealed class AiController
         var metrics = new Metrics
         {
             Timber = sim.GetEconomy(Owner).Timber,
+            Iron = sim.GetEconomy(Owner).Iron,
             NearestEnemyToTown = int.MaxValue,
         };
 
@@ -238,6 +242,8 @@ public sealed class AiController
             if (extractor.Def.BufferCapacity > 0 &&
                 extractor.Buffer * 4 > extractor.Def.BufferCapacity * 3)
                 metrics.HighBufferExtractors++;
+            if (extractor.Def.Resource == ResourceType.Iron)
+                metrics.IronMines++;
             if (!HasOutgoingShipment(sim, extractor.Id))
                 metrics.MissingLinks++;
         }
@@ -575,6 +581,60 @@ public sealed class AiController
 
     // ------------------------------------------------------------ building tasks
 
+    /// <summary>
+    /// Build an Iron Mine on the nearest free vein when iron is below reserve.
+    /// The normal extractor shipment task then links it to a town/warehouse.
+    /// </summary>
+    private void GenerateIronMineTask(Simulation sim, Metrics metrics, AiProfileWeights weights)
+    {
+        AiRules rules = sim.Balance.Ai;
+        if (metrics.Town is null || metrics.Iron >= rules.IronReserve) return;
+        if (metrics.IronMines >= 2) return;
+        if (!sim.Balance.Extractors.TryGetValue("iron", out ExtractorDef? def)) return;
+        int timber = sim.GetEconomy(Owner).Timber;
+        if (timber - def.TimberCost < rules.TimberReserve && weights.Expand < 1200) return;
+
+        MapSite? best = null;
+        int bestDistance = int.MaxValue;
+        foreach (MapSite site in sim.Map.Sites)
+        {
+            if (site.Kind != MapSiteKind.IronDeposit) continue;
+            if (sim.ExtractorAt(site.Position) is not null) continue;
+            if (sim.BuildingAt(site.Position) is not null) continue;
+
+            int distance = int.MaxValue;
+            foreach (Building building in sim.Buildings)
+            {
+                if (building.Owner != Owner || !building.IsComplete) continue;
+                distance = System.Math.Min(distance, building.Position.DistanceTo(site.Position));
+            }
+            if (distance > rules.IronMineMaxDistance) continue;
+            if (distance < bestDistance ||
+                (distance == bestDistance && best is not null && site.Position.CompareTo(best.Position) < 0))
+            {
+                best = site;
+                bestDistance = distance;
+            }
+        }
+
+        if (best is null) return;
+        if (!TrySpend(10)) return;
+        ExtractorPreview? preview = sim.PreviewExtractor("iron", best.Position, Owner);
+        if (preview is null || !preview.Legal) return;
+
+        int score = weights.Expand * 1200 / 1000 - bestDistance * 15 - def.TimberCost * 5 +
+                    Jitter(sim);
+        _plans.Add(new AiTaskPlan
+        {
+            Kind = AiTaskKind.BuildExtractor,
+            Score = score,
+            Description = $"Build Iron Mine at {best.Position}",
+            BuildingKey = "iron",
+            TargetHex = best.Position,
+            HasTargetHex = true,
+        });
+    }
+
     private void GenerateBuildingTasks(Simulation sim, Metrics metrics, AiProfileWeights weights)
     {
         if (metrics.Town is null) return;
@@ -911,6 +971,7 @@ public sealed class AiController
                 AiTaskKind.BuildRoad => ExecuteRoad(sim, plan, critical: false),
                 AiTaskKind.RepairRoad => ExecuteRoad(sim, plan, critical: true),
                 AiTaskKind.BuildBuilding => ExecuteBuilding(sim, plan, rules),
+                AiTaskKind.BuildExtractor => ExecuteExtractor(sim, plan, rules),
                 AiTaskKind.UpgradeBuilding => sim.TryStartUpgrade(plan.BuildingId, Owner, out _),
                 AiTaskKind.Recruit => ExecuteRecruit(sim, plan, metrics, rules),
                 AiTaskKind.Guard => sim.IssueGuardOrder(new[] { plan.SquadId }, plan.Edge, Owner),
@@ -934,6 +995,16 @@ public sealed class AiController
         if (timber - preview.TotalCost < reserve && plan.Score < 8000) return false;
 
         return sim.TryBuildRoad(Owner, plan.Path, out _, out _);
+    }
+
+    private bool ExecuteExtractor(Simulation sim, AiTaskPlan plan, AiRules rules)
+    {
+        if (!sim.Balance.Extractors.TryGetValue(plan.BuildingKey, out ExtractorDef? def))
+            return false;
+        int timber = sim.GetEconomy(Owner).Timber;
+        if (timber - def.TimberCost < rules.TimberReserve && plan.Score < 8000)
+            return false;
+        return sim.TryPlaceExtractor(plan.BuildingKey, plan.TargetHex, Owner, out _, out _);
     }
 
     private bool ExecuteBuilding(Simulation sim, AiTaskPlan plan, AiRules rules)

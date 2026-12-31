@@ -157,6 +157,7 @@ public sealed class Milestone6Stage2Tests
         Building town = sim.Buildings.Single();
         town.AddFood(400);
         sim.GetEconomy(Faction.Player).AddTimber(1000);
+        sim.GetEconomy(Faction.Player).AddIron(100);
 
         Assert.Equal(
             RecruitRejection.RequiresWorkshop,
