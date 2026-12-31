@@ -24,6 +24,13 @@ public sealed partial class SquadView : Node2D
     private MapProjection? _projection;
     private readonly HashSet<int> _selected = new();
     private float _spread = 15f;
+    private long _lastTick = -1;
+    private int _lastViewRev = -1;
+    private bool _inDraw;
+    private readonly Dictionary<int, Vector2> _frameOffsets = new();
+    private readonly Dictionary<int, float> _frameScales = new();
+    private readonly Dictionary<int, Vector2> _framePositions = new();
+    private readonly List<(char Kind, Color Color)> _iconScratch = new();
 
     public void Initialize(Simulation sim, MapProjection projection)
     {
@@ -42,14 +49,30 @@ public sealed partial class SquadView : Node2D
 
     public override void _Process(double delta)
     {
-        // Interpolated movement and path lines need a redraw every frame.
-        if (_sim is not null) QueueRedraw();
+        if (_sim is null || _projection is null) return;
+
+        bool dirty = _sim.TickCount != _lastTick ||
+                     _projection.ViewRevision != _lastViewRev;
+        if (!dirty)
+        {
+            // Moving squads interpolate every frame; stationary ones only
+            // need a redraw when the tick or camera changes.
+            foreach (Squad squad in _sim.Squads)
+                if (squad.IsAlive && squad.IsMoving) { dirty = true; break; }
+        }
+        if (!dirty) return;
+
+        _lastTick = _sim.TickCount;
+        _lastViewRev = _projection.ViewRevision;
+        QueueRedraw();
     }
 
     /// <summary>Screen-space position of the squad token (interpolated while moving).</summary>
     public Vector2 VisualWorldPosition(Squad squad)
     {
         if (_projection is null) return Vector2.Zero;
+        if (_inDraw && _framePositions.TryGetValue(squad.Id, out Vector2 cached))
+            return cached;
 
         Vector2 from = _projection.HexToScreen(squad.Position, TokenLift) + SharedOffset(squad);
         if (!squad.IsMoving || squad.CurrentStepCost <= 0)
@@ -63,6 +86,9 @@ public sealed partial class SquadView : Node2D
     public override void _Draw()
     {
         if (_sim is null || _projection is null) return;
+
+        _inDraw = true;
+        BuildFrameCache();
 
         Font font = ThemeDB.FallbackFont;
 
@@ -82,6 +108,45 @@ public sealed partial class SquadView : Node2D
             if (!squad.IsAlive) continue;
             DrawSquadToken(squad, font);
         }
+
+        _inDraw = false;
+    }
+
+    /// <summary>One pass per draw: shared-hex offsets, scales and token positions.</summary>
+    private void BuildFrameCache()
+    {
+        _frameOffsets.Clear();
+        _frameScales.Clear();
+        _framePositions.Clear();
+        if (_sim is null || _projection is null) return;
+
+        foreach (Squad squad in _sim.Squads)
+        {
+            if (!squad.IsAlive) continue;
+
+            int index = 0;
+            int count = 0;
+            foreach (Squad other in _sim.Squads)
+            {
+                if (!other.IsAlive || other.Position != squad.Position) continue;
+                if (other.Id < squad.Id) index++;
+                count++;
+            }
+
+            Vector2 offset = TokenArt.SharedHexOffset(index, count, _spread);
+            _frameOffsets[squad.Id] = offset;
+            _frameScales[squad.Id] = TokenArt.SharedHexScale(count);
+
+            Vector2 from = _projection.HexToScreen(squad.Position, TokenLift) + offset;
+            Vector2 position = from;
+            if (squad.IsMoving && squad.CurrentStepCost > 0 && squad.Path.Count > 0)
+            {
+                float t = Mathf.Clamp((float)squad.StepProgress / squad.CurrentStepCost, 0f, 1f);
+                Vector2 to = _projection.HexToScreen(squad.Path[0], TokenLift) + offset;
+                position = from.Lerp(to, t);
+            }
+            _framePositions[squad.Id] = position;
+        }
     }
 
     private void SharedGroup(Squad squad, out int index, out int count)
@@ -100,12 +165,16 @@ public sealed partial class SquadView : Node2D
 
     private Vector2 SharedOffset(Squad squad)
     {
+        if (_inDraw && _frameOffsets.TryGetValue(squad.Id, out Vector2 cached))
+            return cached;
         SharedGroup(squad, out int index, out int count);
         return TokenArt.SharedHexOffset(index, count, _spread);
     }
 
     private float SharedScale(Squad squad)
     {
+        if (_inDraw && _frameScales.TryGetValue(squad.Id, out float cached))
+            return cached;
         SharedGroup(squad, out _, out int count);
         return TokenArt.SharedHexScale(count);
     }
@@ -280,10 +349,9 @@ public sealed partial class SquadView : Node2D
     {
         if (_sim is null) return;
 
-        var icons = new List<(char Kind, Color Color)>
-        {
-            ('T', TokenArt.Paper),
-        };
+        _iconScratch.Clear();
+        _iconScratch.Add(('T', TokenArt.Paper));
+        List<(char Kind, Color Color)> icons = _iconScratch;
 
         if (squad.HungerState == SquadHungerState.Normal)
             icons.Add(('S', TokenArt.Good));

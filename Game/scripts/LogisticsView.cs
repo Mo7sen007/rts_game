@@ -13,6 +13,8 @@ namespace BreadAndPowder.Game;
 public sealed partial class LogisticsView : Node2D
 {
     private Simulation? _sim;
+    private long _lastTick = -1;
+    private int _lastViewRev = -1;
     private MapProjection? _projection;
     private DropPreview? _dropGhost;
     private ExtractorPreview? _extractorGhost;
@@ -48,7 +50,16 @@ public sealed partial class LogisticsView : Node2D
 
     public override void _Process(double delta)
     {
-        if (_sim is not null) QueueRedraw();
+        if (PollNeedsRedraw()) QueueRedraw();
+    }
+
+    private bool PollNeedsRedraw()
+    {
+        if (_sim is null || _projection is null) return false;
+        if (_sim.TickCount == _lastTick && _projection.ViewRevision == _lastViewRev) return false;
+        _lastTick = _sim.TickCount;
+        _lastViewRev = _projection.ViewRevision;
+        return true;
     }
 
     public override void _Draw()

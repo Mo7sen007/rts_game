@@ -30,6 +30,8 @@ public sealed class AiController
     private readonly SimRandom _random;
     private long _nextStrategyTick;
     private int _roadCursor;
+    private int _strategyPhase = -1;
+    private Metrics _pendingMetrics;
 
     private Simulation? _pathSim;
     private HexPathfinder? _pathfinder;
@@ -96,6 +98,12 @@ public sealed class AiController
         OpsThisTick = 0;
         AiRules rules = sim.Balance.Ai;
 
+        if (_strategyPhase >= 0)
+        {
+            AdvanceStrategy(sim);
+            return;
+        }
+
         if (sim.TickCount < _nextStrategyTick)
         {
             CheckTownAttackOverride(sim);
@@ -103,31 +111,62 @@ public sealed class AiController
         }
 
         _nextStrategyTick = sim.TickCount + rules.StrategyTicks;
-        RunStrategy(sim);
+        BeginStrategy(sim);
+        AdvanceStrategy(sim);
     }
 
     // ------------------------------------------------------------ strategy
 
-    private void RunStrategy(Simulation sim)
+    private void BeginStrategy(Simulation sim)
+    {
+        AiRules rules = sim.Balance.Ai;
+        simMaxOps = rules.MaxOpsPerTick;
+        _pendingMetrics = ComputeMetrics(sim);
+        UpdateStance(sim, _pendingMetrics);
+        _plans.Clear();
+        _strategyPhase = 0;
+    }
+
+    /// <summary>
+    /// Runs one strategy phase per tick (shipments, roads, buildings,
+    /// recruit/guard/rally, execute) so a strategy burst never lands in a
+    /// single tick. Phases advance by tick count only, keeping decisions
+    /// deterministic and seed-replayable.
+    /// </summary>
+    private void AdvanceStrategy(Simulation sim)
     {
         AiRules rules = sim.Balance.Ai;
         simMaxOps = rules.MaxOpsPerTick;
         AiProfileWeights weights = rules.Profile(Profile);
-        Metrics metrics = ComputeMetrics(sim);
-        UpdateStance(sim, metrics);
+        Metrics metrics = _pendingMetrics;
 
-        _plans.Clear();
-        GenerateShipmentTasks(sim, metrics, weights);
-        GenerateRoadTasks(sim, metrics, weights);
-        GenerateBuildingTasks(sim, metrics, weights);
-        GenerateRecruitTask(sim, metrics, weights);
-        GenerateGuardTask(sim, metrics, weights);
-        GenerateRallyTask(sim, metrics, weights);
-
-        _plans.Sort(ComparePlans);
-        ExecutePlans(sim, metrics, rules);
-        PublishSnapshot();
-        MaxOpsObserved = Math.Max(MaxOpsObserved, OpsThisTick);
+        switch (_strategyPhase)
+        {
+            case 0:
+                GenerateShipmentTasks(sim, metrics, weights);
+                _strategyPhase = 1;
+                break;
+            case 1:
+                GenerateRoadTasks(sim, metrics, weights);
+                _strategyPhase = 2;
+                break;
+            case 2:
+                GenerateBuildingTasks(sim, metrics, weights);
+                _strategyPhase = 3;
+                break;
+            case 3:
+                GenerateRecruitTask(sim, metrics, weights);
+                GenerateGuardTask(sim, metrics, weights);
+                GenerateRallyTask(sim, metrics, weights);
+                _strategyPhase = 4;
+                break;
+            default:
+                _plans.Sort(ComparePlans);
+                ExecutePlans(sim, metrics, rules);
+                PublishSnapshot();
+                _strategyPhase = -1;
+                break;
+        }
     }
 
     private Metrics ComputeMetrics(Simulation sim)

@@ -79,6 +79,8 @@ public sealed class ShipmentWagon
     public ShipmentWagonState State { get; internal set; } = ShipmentWagonState.AtSource;
     public int TimerTicks { get; internal set; }
     public int TimerTotalTicks { get; internal set; }
+    /// <summary>Earliest tick a failed wagon leg may be re-routed.</summary>
+    internal long NextLegRetryTick;
 
     public IReadOnlyList<Hex> TargetQueue => Targets;
     public Hex CurrentTarget => Targets.Count > 0 ? Targets[0] : Position;

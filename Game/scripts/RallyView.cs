@@ -13,6 +13,8 @@ public sealed partial class RallyView : Node2D
     private const float Lift = 0.18f;
 
     private Simulation? _sim;
+    private long _lastTick = -1;
+    private int _lastViewRev = -1;
     private MapProjection? _projection;
     private int _focusTownId;
     private Hex? _hover;
@@ -40,7 +42,10 @@ public sealed partial class RallyView : Node2D
 
     public override void _Process(double delta)
     {
-        // Rally points and flags are cheap; keep them in sync with the camera.
+        if (_sim is null || _projection is null) return;
+        if (_sim.TickCount == _lastTick && _projection.ViewRevision == _lastViewRev) return;
+        _lastTick = _sim.TickCount;
+        _lastViewRev = _projection.ViewRevision;
         QueueRedraw();
     }
 

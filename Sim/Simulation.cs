@@ -1,5 +1,8 @@
 namespace BreadAndPowder.Sim;
 
+using System;
+using System.Diagnostics;
+
 /// <summary>
 /// Root of the deterministic simulation. Rendering code may read state and
 /// submit commands, but it must never mutate this object directly.
@@ -41,6 +44,27 @@ public sealed class Simulation
     private readonly List<CombatStrike> _strikes = new();
     private readonly List<BuildingStrike> _buildingStrikes = new();
     private readonly Dictionary<Faction, AiController> _aiControllers = new();
+
+    // Reused hot-path buffers (cleared per use; the sim is single-threaded).
+    private readonly List<Squad> _aliveScratch = new();
+    private readonly List<CombatStrike> _pendingUnits = new();
+    private readonly List<BuildingStrike> _pendingBuildings = new();
+    private HashSet<int> _engagedScratch = new();
+    private readonly List<Squad> _engagedSquadsScratch = new();
+    private readonly HashSet<int> _visitedScratch = new();
+    private readonly List<Squad> _clusterScratch = new();
+    private readonly Queue<Squad> _clusterQueue = new();
+    private readonly List<Shipment> _shipmentOrderCache = new();
+    private bool _shipmentOrderDirty = true;
+
+    /// <summary>Optional wall-clock profiling (debug only; never affects decisions).</summary>
+    public bool PerfEnabled { get; set; }
+    public double PerfAiMs { get; private set; }
+    public double PerfAiMaxMs { get; private set; }
+    public double PerfCombatMs { get; private set; }
+    public double PerfBattlesMs { get; private set; }
+    public double PerfSupplyMs { get; private set; }
+    public long PerfSamples { get; private set; }
     private readonly Dictionary<(Faction Owner, SquadType Type), int> _recruitSerial = new();
     private readonly List<Battle> _battles = new();
     private HashSet<int> _engagedLastTick = new();
@@ -374,10 +398,18 @@ public sealed class Simulation
         _strikes.Clear();
         _buildingStrikes.Clear();
 
+        long perfStart = PerfEnabled ? Stopwatch.GetTimestamp() : 0;
+
         foreach (Faction faction in new[] { Faction.Player, Faction.Enemy })
         {
             if (_aiControllers.TryGetValue(faction, out AiController? controller))
                 controller.Tick(this);
+        }
+        if (PerfEnabled)
+        {
+            double aiMs = MsSince(perfStart);
+            PerfAiMs += aiMs;
+            if (aiMs > PerfAiMaxMs) PerfAiMaxMs = aiMs;
         }
 
         foreach (Extractor extractor in _extractors)
@@ -409,9 +441,17 @@ public sealed class Simulation
                 ContinueGuardPatrol(squad);
         }
 
+        perfStart = PerfEnabled ? Stopwatch.GetTimestamp() : 0;
         TickCombat();
+        if (PerfEnabled) PerfCombatMs += MsSince(perfStart);
         RemoveDeadSquads();
+        perfStart = PerfEnabled ? Stopwatch.GetTimestamp() : 0;
         UpdateBattles();
+        if (PerfEnabled)
+        {
+            PerfBattlesMs += MsSince(perfStart);
+            PerfSamples++;
+        }
         TickRecruiting();
 
         if (TickRoadProjects())
@@ -428,8 +468,8 @@ public sealed class Simulation
 
         TickWagonRespawns();
 
-        foreach (DropWagon dropWagon in _dropWagons.ToArray())
-            UpdateDropWagon(dropWagon, ref supplyDirty);
+        for (int i = _dropWagons.Count - 1; i >= 0; i--)
+            UpdateDropWagon(_dropWagons[i], ref supplyDirty);
 
         TickUpgradesAndConversions(ref supplyDirty);
 
@@ -441,9 +481,16 @@ public sealed class Simulation
         UpdateAllShipmentWarnings(emitAlerts: true);
         UpdateBuildingLinks();
         if (supplyDirty || networkChanged)
+        {
+            perfStart = PerfEnabled ? Stopwatch.GetTimestamp() : 0;
             Supply.Recompute(_buildings);
+            if (PerfEnabled) PerfSupplyMs += MsSince(perfStart);
+        }
         UpdateStockLowAlerts();
     }
+
+    private static double MsSince(long startTimestamp) =>
+        (Stopwatch.GetTimestamp() - startTimestamp) * 1000.0 / Stopwatch.Frequency;
 
     private void UpdateSquadSustenance(Squad squad, ref bool supplyDirty)
     {
@@ -583,11 +630,18 @@ public sealed class Simulation
     {
         UpdateRoutArrivals();
 
-        var alive = _squads.Where(s => s.IsAlive).OrderBy(s => s.Id).ToList();
-        if (alive.Count == 0) return;
+        // Squads are stored in spawn (id) order and removals preserve it.
+        _aliveScratch.Clear();
+        foreach (Squad squad in _squads)
+            if (squad.IsAlive)
+                _aliveScratch.Add(squad);
+        if (_aliveScratch.Count == 0) return;
 
-        var pendingUnits = new List<CombatStrike>();
-        var pendingBuildings = new List<BuildingStrike>();
+        List<Squad> alive = _aliveScratch;
+        _pendingUnits.Clear();
+        _pendingBuildings.Clear();
+        List<CombatStrike> pendingUnits = _pendingUnits;
+        List<BuildingStrike> pendingBuildings = _pendingBuildings;
 
         foreach (Squad squad in alive)
         {
@@ -617,8 +671,11 @@ public sealed class Simulation
                 {
                     buildingTarget = focusedBuilding;
                 }
-                else if (!squad.IsMoving && !squad.IsGuarding)
+                else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
                 {
+                    // Chase a focused building; retry at most once a second so an
+                    // unreachable target cannot trigger A* every tick.
+                    squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
                     PathResult? chase = _pathfinder.FindPath(squad.Position, focusedBuilding.Position);
                     if (chase is not null)
                         squad.SetPath(chase.Path, SquadProgressCost);
@@ -641,9 +698,10 @@ public sealed class Simulation
                     {
                         target = focused;
                     }
-                    else if (!squad.IsMoving && !squad.IsGuarding)
+                    else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
                     {
                         // Chase a focused target that has moved out of range.
+                        squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
                         PathResult? chase = _pathfinder.FindPath(squad.Position, focused.Position);
                         if (chase is not null)
                             squad.SetPath(chase.Path, SquadProgressCost);
@@ -1052,65 +1110,86 @@ public sealed class Simulation
     private void UpdateBattles()
     {
         _battles.Clear();
+        _engagedScratch.Clear();
 
-        var engaged = new HashSet<int>();
         foreach (CombatStrike strike in _strikes)
         {
             Squad? attacker = GetSquad(strike.AttackerId);
             Squad? target = GetSquad(strike.TargetId);
-            if (attacker is { IsAlive: true }) engaged.Add(attacker.Id);
-            if (target is { IsAlive: true }) engaged.Add(target.Id);
+            if (attacker is { IsAlive: true }) _engagedScratch.Add(attacker.Id);
+            if (target is { IsAlive: true }) _engagedScratch.Add(target.Id);
         }
 
-        var engagedSquads = _squads
-            .Where(s => s.IsAlive && engaged.Contains(s.Id))
-            .OrderBy(s => s.Id)
-            .ToList();
-        var visited = new HashSet<int>();
+        _engagedSquadsScratch.Clear();
+        foreach (Squad squad in _squads)
+            if (squad.IsAlive && _engagedScratch.Contains(squad.Id))
+                _engagedSquadsScratch.Add(squad);
+
+        _visitedScratch.Clear();
+        List<Squad> engagedSquads = _engagedSquadsScratch;
 
         foreach (Squad seed in engagedSquads)
         {
-            if (visited.Contains(seed.Id)) continue;
+            if (_visitedScratch.Contains(seed.Id)) continue;
 
-            var cluster = new List<Squad>();
-            var queue = new Queue<Squad>();
-            visited.Add(seed.Id);
-            cluster.Add(seed);
-            queue.Enqueue(seed);
+            _clusterScratch.Clear();
+            _clusterQueue.Clear();
+            _visitedScratch.Add(seed.Id);
+            _clusterScratch.Add(seed);
+            _clusterQueue.Enqueue(seed);
 
-            while (queue.Count > 0)
+            while (_clusterQueue.Count > 0)
             {
-                Squad current = queue.Dequeue();
+                Squad current = _clusterQueue.Dequeue();
                 foreach (Squad other in engagedSquads)
                 {
-                    if (visited.Contains(other.Id)) continue;
+                    if (_visitedScratch.Contains(other.Id)) continue;
                     if (current.Position.DistanceTo(other.Position) > Balance.Combat.BattleRadius)
                         continue;
-                    visited.Add(other.Id);
-                    cluster.Add(other);
-                    queue.Enqueue(other);
+                    _visitedScratch.Add(other.Id);
+                    _clusterScratch.Add(other);
+                    _clusterQueue.Enqueue(other);
                 }
             }
 
-            int playerCount = cluster.Count(s => s.Owner == Faction.Player);
-            int enemyCount = cluster.Count(s => s.Owner == Faction.Enemy);
+            int playerCount = 0;
+            int enemyCount = 0;
+            int playerHealth = 0;
+            int enemyHealth = 0;
+            bool anyNew = false;
+            foreach (Squad member in _clusterScratch)
+            {
+                if (member.Owner == Faction.Player)
+                {
+                    playerCount++;
+                    playerHealth += member.HealthPermille;
+                }
+                else if (member.Owner == Faction.Enemy)
+                {
+                    enemyCount++;
+                    enemyHealth += member.HealthPermille;
+                }
+                if (!_engagedLastTick.Contains(member.Id))
+                    anyNew = true;
+            }
             if (playerCount == 0 || enemyCount == 0) continue;
 
-            cluster.Sort((a, b) => a.Id.CompareTo(b.Id));
-            int playerHealth = cluster.Where(s => s.Owner == Faction.Player).Sum(s => s.HealthPermille);
-            int enemyHealth = cluster.Where(s => s.Owner == Faction.Enemy).Sum(s => s.HealthPermille);
-            Hex center = cluster[0].Position;
+            // Participant ids are already in ascending order: squads are stored
+            // in spawn order and the cluster was filled in that order.
+            var participantIds = new int[_clusterScratch.Count];
+            for (int i = 0; i < _clusterScratch.Count; i++)
+                participantIds[i] = _clusterScratch[i].Id;
+            Hex center = _clusterScratch[0].Position;
 
             _battles.Add(new Battle(
-                cluster.Select(s => s.Id).ToArray(),
+                participantIds,
                 center,
                 playerHealth,
                 enemyHealth,
                 playerCount,
                 enemyCount));
 
-            bool newBattle = cluster.All(s => !_engagedLastTick.Contains(s.Id));
-            if (newBattle)
+            if (anyNew)
             {
                 Emit(SimEventKind.BattleStarted, Faction.Player, "Battle", center);
                 AddAlert(
@@ -1120,7 +1199,12 @@ public sealed class Simulation
             }
         }
 
-        _engagedLastTick = engaged;
+        // Swap scratch <-> last tick so neither set is reallocated; the old
+        // last-tick set becomes next tick's scratch and is cleared on entry.
+        HashSet<int> previous = _engagedLastTick;
+        _engagedLastTick = _engagedScratch;
+        _engagedScratch = previous;
+        _engagedScratch.Clear();
     }
 
     // ------------------------------------------------------------ combat orders
@@ -1882,8 +1966,21 @@ public sealed class Simulation
 
     // ------------------------------------------------------------ shipments
 
-    private IEnumerable<Shipment> ShipmentsInUpdateOrder() =>
-        _shipments.OrderByDescending(s => (int)s.Priority).ThenBy(s => s.Id);
+    private IReadOnlyList<Shipment> ShipmentsInUpdateOrder()
+    {
+        if (_shipmentOrderDirty)
+        {
+            _shipmentOrderCache.Clear();
+            _shipmentOrderCache.AddRange(_shipments);
+            _shipmentOrderCache.Sort(static (a, b) =>
+            {
+                int byPriority = ((int)b.Priority).CompareTo((int)a.Priority);
+                return byPriority != 0 ? byPriority : a.Id.CompareTo(b.Id);
+            });
+            _shipmentOrderDirty = false;
+        }
+        return _shipmentOrderCache;
+    }
 
     private ShipmentRejection ValidateEndpoints(
         Faction owner,
@@ -2149,6 +2246,7 @@ public sealed class Simulation
             waypoints.ToArray());
         _shipments.Add(shipment);
         _shipmentsById.Add(shipment.Id, shipment);
+        _shipmentOrderDirty = true;
 
         for (int i = 0; i < wagons; i++)
             AddWagon(shipment);
@@ -2285,6 +2383,7 @@ public sealed class Simulation
 
         shipment.WagonCount = wagons;
         shipment.Priority = priority;
+        _shipmentOrderDirty = true;
         shipment.CutPolicy = cutPolicy;
         shipment.Waypoints = waypoints.ToArray();
 
@@ -2376,6 +2475,7 @@ public sealed class Simulation
 
         _shipments.Remove(shipment);
         _shipmentsById.Remove(shipment.Id);
+        _shipmentOrderDirty = true;
         RefreshLogistics(networkChanged: false, emitAlerts: true);
         rejection = ShipmentRejection.None;
         return true;
@@ -2436,7 +2536,7 @@ public sealed class Simulation
 
     private void UpdateAllShipmentRoutes()
     {
-        foreach (Shipment shipment in _shipments.OrderBy(s => s.Id))
+        foreach (Shipment shipment in _shipments)
             UpdateShipmentRoute(shipment, recomputeWagonLegs: true);
     }
 
@@ -2565,7 +2665,7 @@ public sealed class Simulation
 
     private void UpdateAllShipmentWarnings(bool emitAlerts)
     {
-        foreach (Shipment shipment in _shipments.OrderBy(s => s.Id))
+        foreach (Shipment shipment in _shipments)
         {
             shipment.Warning = ComputeShipmentWarning(shipment);
 
@@ -2797,6 +2897,9 @@ public sealed class Simulation
 
         if (!wagon.IsMoving && wagon.Targets.Count > 0)
         {
+            if (TickCount < wagon.NextLegRetryTick)
+                return false;
+            wagon.NextLegRetryTick = TickCount + Balance.TicksPerSecond;
             PathResult? leg = _pathfinder.FindWagonPath(wagon.Position, wagon.Targets[0]);
             if (leg is not null)
                 wagon.SetLegPath(leg.Path, WagonProgressCost);
@@ -2832,7 +2935,7 @@ public sealed class Simulation
 
     private void TickWagonRespawns()
     {
-        foreach (Shipment shipment in _shipments.OrderBy(s => s.Id))
+        foreach (Shipment shipment in _shipments)
         {
             if (shipment._respawnTicks.Count == 0) continue;
 
@@ -3320,7 +3423,7 @@ public sealed class Simulation
 
         bool destroyedAny = false;
 
-        foreach (Shipment shipment in _shipments.OrderBy(s => s.Id))
+        foreach (Shipment shipment in _shipments)
         {
             List<ShipmentWagon>? destroyed = null;
             foreach (ShipmentWagon wagon in shipment._wagons)

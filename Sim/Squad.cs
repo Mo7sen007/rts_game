@@ -50,6 +50,8 @@ public sealed class Squad
     public int FocusBuildingId { get; private set; }
     /// <summary>Simulation tick of the last attack dealt or taken.</summary>
     public long LastCombatTick { get; private set; }
+    /// <summary>Earliest tick a failed/out-of-range focus chase may repath.</summary>
+    internal long NextFocusPathTick;
     public bool IsRouting { get; private set; }
     public int RoutBuildingId { get; private set; }
     /// <summary>True until the squad routs once; re-armed by healing above the rout threshold.</summary>

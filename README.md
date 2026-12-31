@@ -479,6 +479,18 @@ override, operation budgets and determinism).
   `owner`/`path`), four enemy `shipments`, six starting squads (three per side,
   one of each type).
 
+## Performance
+
+Measured with `BP_PERF=1` during a debug fight (Mesa/llvmpipe test box):
+combat ≈0.05 ms/tick, battles ≈0.02 ms/tick, supply recompute ≈0.2 ms/tick
+averaged, AI ≈0.5 ms/tick averaged with strategy work chunked over five ticks
+instead of one burst. The main costs were per-frame 2D redraws (all overlays
+now redraw only on tick/camera/selection changes, except moving-squad
+interpolation), per-tick allocations in combat/battle/shipment ordering, and
+repeated pathfinding for unreachable focus targets (now retried at most once a
+second). Supply tint writes are diffed per hex so unchanged tiles don’t
+re-upload their MultiMesh buffer.
+
 ## Rendering
 
 The map is a 3D world viewed through a fixed-angle orthographic camera
@@ -521,7 +533,10 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
   that building as the drop source. `BP_DEBUG_TOWN=1` selects your town at
   startup so the recruit/rally card is visible for screenshots.
   `BP_AI_PROFILE=builder|raider|rusher` selects the enemy profile
-  (default Builder); `BP_NO_AI=1` disables the enemy AI.
+  (default Builder); `BP_NO_AI=1` disables the enemy AI. `BP_PERF=1` enables
+  simulation timing (AI/combat/battles/supply averages and AI max per tick);
+  figures print every 2 s and appear in the F3 debug text. Timing never feeds
+  decisions, so replays stay deterministic.
 
 ## Assumptions and decisions
 
@@ -645,3 +660,10 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
     keep their starting buffer of 60. A hex with an extractor cannot also hold
     a building, and vice versa. The AI does not place extractors yet; Step 2
     tactics/economy can adopt them.
+37. **Performance:** overlays redraw on tick/camera/selection changes instead
+    of every frame (moving squads still interpolate); combat, battle clustering
+    and shipment ordering reuse buffers/caches; unreachable focus/wagon targets
+    repath at most once a second; supply tints diff per hex. AI strategy work
+    is chunked over consecutive ticks (shipments → roads → buildings →
+    recruit/guard/rally → execute). `BP_PERF=1` timing is measurement-only and
+    never influences decisions.

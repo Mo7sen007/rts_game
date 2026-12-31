@@ -34,6 +34,7 @@ public sealed partial class WorldView3D : Node3D
     private readonly Dictionary<string, ShaderMaterial> _terrainMaterials = new();
     private readonly Dictionary<Hex, (MultiMeshInstance3D Layer, int Index)> _terrainInstances = new();
     private readonly Dictionary<Hex, Color> _supplyTints = new();
+    private readonly Dictionary<Hex, Color> _appliedSupplyTints = new();
     private readonly Dictionary<Color, StandardMaterial3D> _colorMaterials = new();
     private string _occupancySignature = string.Empty;
 
@@ -316,6 +317,8 @@ public sealed partial class WorldView3D : Node3D
             }
         }
 
+        // Fresh instances start with zero custom data.
+        _appliedSupplyTints.Clear();
         ApplySupplyTints();
     }
 
@@ -379,12 +382,17 @@ public sealed partial class WorldView3D : Node3D
 
     private void ApplySupplyTints()
     {
+        // Only write instances whose tint actually changed: every write can
+        // re-upload that layer's whole MultiMesh buffer in Godot.
         foreach ((Hex hex, (MultiMeshInstance3D layer, int index)) in _terrainInstances)
         {
             Color tint = _supplyTints.TryGetValue(hex, out Color value)
                 ? value
                 : new Color(0f, 0f, 0f, 0f);
+            if (_appliedSupplyTints.TryGetValue(hex, out Color applied) && applied.Equals(tint))
+                continue;
             layer.Multimesh.SetInstanceCustomData(index, tint);
+            _appliedSupplyTints[hex] = tint;
         }
     }
 

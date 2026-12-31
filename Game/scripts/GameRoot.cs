@@ -122,6 +122,11 @@ public sealed partial class GameRoot : Node2D
     private string _screenshotPath = string.Empty;
     private int _screenshotFrames;
     private Hex? _debugHoverLock;
+    private long _lastHudTick = -1;
+    private int _lastHudViewRev = -1;
+    private bool _perfEnabled;
+    private double _perfTimer;
+    private long _perfAllocBytes;
 
     public override void _Ready()
     {
@@ -165,6 +170,13 @@ public sealed partial class GameRoot : Node2D
             };
             _sim.RegisterAiController(new AiController(
                 Faction.Enemy, profile, unchecked(balance.Seed * 2UL + 7919UL)));
+        }
+        if (OS.GetEnvironment("BP_PERF") == "1")
+        {
+            _sim.PerfEnabled = true;
+            _perfEnabled = true;
+            _perfAllocBytes = System.GC.GetAllocatedBytesForCurrentThread();
+            GD.Print("Perf: enabled (BP_PERF=1); averages print every 2 s and appear in F3 debug text.");
         }
         _clock = new SimClock(balance.TicksPerSecond, balance.Clock.SpeedMultipliers, balance.Clock.MaxCatchUpSteps);
 
@@ -423,13 +435,25 @@ public sealed partial class GameRoot : Node2D
         UpdateNotice(delta);
         UpdateViewFocus();
         _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
-        RefreshTopBar();
-        RefreshToolbar();
-        RefreshAlert();
-        RefreshDebugText();
+
+        // HUD text only changes on sim ticks or camera moves; refreshing it at
+        // render rate was measurable during fights.
+        bool hudDirty = steps > 0 ||
+                        _sim.TickCount != _lastHudTick ||
+                        _projection.ViewRevision != _lastHudViewRev;
+        if (hudDirty)
+        {
+            _lastHudTick = _sim.TickCount;
+            _lastHudViewRev = _projection.ViewRevision;
+            RefreshTopBar();
+            RefreshToolbar();
+            RefreshAlert();
+            RefreshDebugText();
+        }
         UpdateBattleHover();
         _hud.MoveTooltip(GetViewport().GetMousePosition());
         MaybeTakeScreenshot();
+        UpdatePerfReport(delta);
     }
 
     /// <summary>Detects the route or road segment under the cursor so it can be brightened.</summary>
@@ -591,6 +615,31 @@ public sealed partial class GameRoot : Node2D
         _hud.SetAlert(_sim.LatestAlert);
     }
 
+    private void UpdatePerfReport(double delta)
+    {
+        if (!_perfEnabled || _sim is null) return;
+
+        _perfTimer += delta;
+        if (_perfTimer < 2.0) return;
+        _perfTimer = 0;
+
+        long now = System.GC.GetAllocatedBytesForCurrentThread();
+        long samples = Math.Max(1, _sim.PerfSamples);
+        GD.Print(
+            $"Perf: ai {_sim.PerfAiMs / samples:0.000}ms avg (max {_sim.PerfAiMaxMs:0.0}ms) combat {_sim.PerfCombatMs / samples:0.000}ms " +
+            $"battles {_sim.PerfBattlesMs / samples:0.000}ms supply {_sim.PerfSupplyMs / samples:0.000}ms per tick " +
+            $"(samples {samples}) · alloc {(now - _perfAllocBytes) / 1024} KiB/2s");
+        _perfAllocBytes = now;
+    }
+
+    private string AiPerfLine()
+    {
+        if (_sim is null || !_sim.PerfEnabled) return string.Empty;
+        long samples = Math.Max(1, _sim.PerfSamples);
+        return $"perf/tick ai {_sim.PerfAiMs / samples:0.000}ms (max {_sim.PerfAiMaxMs:0.0}ms) combat {_sim.PerfCombatMs / samples:0.000}ms " +
+               $"battles {_sim.PerfBattlesMs / samples:0.000}ms supply {_sim.PerfSupplyMs / samples:0.000}ms\n";
+    }
+
     private void RefreshDebugText()
     {
         if (_hud is null || _sim is null || _projection is null || _clock is null) return;
@@ -609,6 +658,7 @@ public sealed partial class GameRoot : Node2D
             $"tick {_sim.TickCount}  ·  {_sim.TickCount / (double)_sim.Balance.TicksPerSecond:0.0}s\n" +
             $"seed {_sim.Balance.Seed}\n" +
             aiLine +
+            AiPerfLine() +
             $"zoom {_projection.Zoom:0.00}\u00d7  ·  fit {_projection.FitZoom:0.00}\u00d7\n" +
             $"speed {_clock.Speed}\u00d7  ·  {(_clock.IsPaused ? "paused" : "running")}  ·  {_clock.PendingTicks:0.00} ticks queued\n" +
             $"wagons {_sim.WagonsInUse(Faction.Player)}/{_sim.WagonPoolCapacity(Faction.Player)}  ·  " +
