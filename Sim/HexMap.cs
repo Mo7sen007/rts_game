@@ -26,7 +26,11 @@ public sealed record MapSite(
     public int Row => Position.ToOddROffset().Row;
 }
 
-public sealed record SquadSpawn(string Name, Faction Owner, Hex Position);
+public sealed record SquadSpawn(
+    string Name,
+    Faction Owner,
+    Hex Position,
+    SquadType Type = SquadType.Pikeman);
 
 /// <summary>An owned road from the map JSON (neutral roads stay in HexMap.Roads).</summary>
 public sealed record MapRoad(Faction Owner, IReadOnlyList<Hex> Path);
@@ -277,7 +281,17 @@ public sealed class HexMap
             Require(!taken.Contains(position), $"squad '{s.Name}' starts on a site or building.");
             Require(squadPositions.Add(position), $"two starting squads share hex {position}.");
 
-            squads.Add(new SquadSpawn(s.Name.Trim(), ParseFaction(s.Owner), position));
+            SquadType squadType = (s.Type ?? "pikeman").Trim().ToLowerInvariant() switch
+            {
+                "pikeman" or "pikemen" => SquadType.Pikeman,
+                "cavalry" => SquadType.Cavalry,
+                "archer" or "archers" => SquadType.Archer,
+                _ => throw new InvalidDataException(
+                    $"squad '{s.Name}' has unknown type '{s.Type}'."),
+            };
+
+            squads.Add(new SquadSpawn(
+                s.Name.Trim(), ParseFaction(s.Owner), position, squadType));
         }
 
         // ----------------------------------------------------------- shipments
@@ -424,5 +438,6 @@ public sealed class HexMap
         public string Owner { get; set; } = string.Empty;
         public int Col { get; set; }
         public int Row { get; set; }
+        public string? Type { get; set; }
     }
 }

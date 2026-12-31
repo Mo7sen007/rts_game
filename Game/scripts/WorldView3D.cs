@@ -228,7 +228,7 @@ public sealed partial class WorldView3D : Node3D
             'F' => "grass-forest",
             'H' => "grass-hill",
             'M' => "stone-mountain",
-            'S' => hash % 5 == 0 ? "sand-rocks" : "sand",
+            'S' => "dirt",
             '~' => hash % 8 == 0 ? "water-rocks" : "water",
             _ => "grass",
         };
@@ -359,7 +359,8 @@ public sealed partial class WorldView3D : Node3D
         "stone-mountain" => new Color(0.62f, 0.66f, 0.72f),
         "stone-hill" => new Color(0.70f, 0.73f, 0.78f),
         "stone" or "stone-rocks" => new Color(0.75f, 0.78f, 0.84f),
-        "dirt" or "dirt-lumber" => new Color(0.92f, 0.92f, 0.84f),
+        "dirt" => new Color(0.55f, 0.62f, 0.40f),
+        "dirt-lumber" => new Color(0.92f, 0.92f, 0.84f),
         _ => Colors.White,
     };
 

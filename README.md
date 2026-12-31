@@ -2,9 +2,12 @@
 
 A logistics-first RTS prototype in Godot 4.8 (.NET) and C#.
 
-**Current stage: Stage 3 — roads, shipments and fighting over roads.** The
-pre-milestone-6 rework (Stages 1–3) is complete. Milestone 6 (enemy raiding AI
-and melee combat) is not started.
+**Current stage: Milestone 6, Stage 1 — units and battles.** Recruiting, siege,
+enemy AI and victory are Stage 2/3 and not started.
+
+Milestone 6 Stage 1 adds three unit types (pikemen, cavalry, archers), seeded
+combat, counters, terrain defence, supply/hunger modifiers, routs, retreats,
+supply healing, auto-attacks, focus orders and battle presentation.
 
 The map now renders as a 3D Kenney hex-tile world under a fixed, slightly tilted
 orthographic camera. Rules and controls are unchanged; overlays project onto the
@@ -58,6 +61,9 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | Left-click a building | Select it: stock, construction progress and upgrade button |
 | Left-click a route arrow | Select that shipment: edit, pause, delete, waypoints |
 | Right-click a hex | Move selected squads there (replaces a Guard road order) |
+| Right-click an enemy squad | Focus that enemy; squads close in and prioritise it |
+| `R` | Retreat selected squads to the nearest friendly building |
+| Hover a battle banner | Explanation of why one side is winning |
 | `1` – `5` | Toolbar: Warehouse, Depot, Drop point, Road, Route |
 | Road tool (`4`) | Drag along hex edges to build or repair a road; release to order it |
 | Shift + drag / left-click | Build several roads / buildings in a row |
@@ -76,10 +82,46 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | `F3` | Show / hide the debug overlay |
 | `WASD` / arrows, middle-drag, wheel, `Home` | Pan, zoom, fit the whole map |
 | Hover a hex | Tooltip: terrain, buildings, extractors, roads, wagons, loot, squads |
-
 The top bar holds timber, total stored food, wagon pool usage (`wagons used/cap`),
 a **+ Wagon · 40** button, Pause/Resume and 1×/2×/3× speed. The alert banner sits
 top-right; `[G]` jumps to the latest alert.
+
+## Combat (Milestone 6, Stage 1)
+
+- **Units.** Every squad has **100 HP**. All three types deal **4 HP/s ±10%**
+  (seeded) to squads. Base speed is 1 hex/s.
+
+  | Unit | Cost | Speed | Range | Notes |
+  | --- | --- | --- | --- | --- |
+  | Pikemen | 60 food + 20 timber | 0.9× | 1 | counters cavalry |
+  | Cavalry | 90 food + 30 timber | 1.6× | 1 | counters archers, eats 2 rations per meal |
+  | Archers | 50 food + 40 timber | 1.0× | 3 | counters pikemen, half damage in melee |
+
+  Costs are already in `balance.json` for Stage 2 recruiting; there is no
+  recruiting yet. Countering deals **1.6×**; the countered side deals **0.7×**.
+- **Ranges.** Melee starts when enemies are adjacent. Archers shoot at 3 hexes.
+  Every squad auto-attacks the nearest enemy in range without orders; nearby
+  squads join a fight whenever they come into range.
+- **Orders.** Right-click an enemy to focus it (the squad closes in if needed).
+  Right-click a hex still moves. Selected squads draw a red line to their focus.
+- **Supply.** Fed squads (the normal hunger state, from a linked field or
+  carried rations) deal **+20%** damage and take **10%** less. Hungry **−25%**
+  damage; starving **−40%**.
+- **Defence.** The defender's tile gives forest **15%**, hills **20%**, mountain
+  **30%** less damage; swamp is **−10%** (takes more).
+- **Rout.** A squad that takes combat damage down to **25 HP** routs: it runs to
+  the nearest friendly building and cannot be ordered until it arrives. It does
+  not attack while routing.
+- **Retreat.** `R` (or the card button) sends selected squads to the nearest
+  friendly building; they stop attacking and take **25%** more damage for **3 s**
+  while disengaging. They stay controllable after ordering it.
+- **Healing.** Fed squads out of combat (no attack dealt or taken for 2 s) heal
+  **2 HP/s**.
+- **Presentation.** Every squad shows a health bar and icons for unit type,
+  supply, terrain defence and counter advantage/disadvantage. Battles get a
+  floating two-colour strength banner; hovering it explains the current
+  modifiers. Melee clashes, arrow volleys, cavalry charges, routs and deaths have
+  short code-drawn effects, and a battle start raises an alert (`G` jumps).
 
 ## Roads
 
@@ -286,7 +328,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-119 xUnit tests cover balance loading and validation, hex rules and A* (squad
+137 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, full vs effective coverage, per-faction lost/linked
 precedence, edge-squad support across band changes, drop-point micro-fields,
@@ -300,7 +342,11 @@ wait-policy cut blocking + unlink + repair resume, detour re-routing over cut ro
 and over newly built roads, blocked-no-route with bridge loss and recovery, pause/resume
 mid-route, the enemy
 map logistics and cutting its short route, alerts, drop points, camps, upgrades,
-raiding, starvation and deterministic logistics.
+raiding, starvation and deterministic logistics, plus Stage 1 combat (type stats,
+counters, ranges and archer melee penalty, seeded damage, supply/hunger/terrain
+modifiers, retreat penalty, rout destinations and uncontrollability, out-of-combat
+regen, focus orders and chasing, battle clusters and one-shot battle alerts,
+cavalry rations and unit speeds).
 
 ## Data
 
@@ -327,9 +373,22 @@ raiding, starvation and deterministic logistics.
     `focusedRoadWidthPermille` 1000, `lostHexMarkAlphaPermille` 500.
   - `squads.eatFoodEveryTicks` 30; `economy.startingTimber` 200;
     `economy.townStartingFood` 300; plus clock rules from Stage 1.
+  - `combat`: `damagePerSecond` 4; `damageVariancePermille` 100 (±10% seeded);
+    `counterDamagePermille` 1600 / `counteredDamagePermille` 700;
+    `suppliedDamagePermille` 1200 / `suppliedDefensePermille` 900;
+    `hungryDamagePermille` 750; `starvingDamagePermille` 600;
+    `routHealthPermille` 250; `retreatSeconds` 3;
+    `retreatDamageTakenPermille` 1250; `regenPerSecond` 2;
+    `outOfCombatSeconds` 2; `battleRadius` 3.
+  - `squadTypes`: pikeman 60 food / 20 timber, speed 900, meal 1, range 1,
+    counters cavalry; cavalry 90/30, speed 1600, meal 2, range 1, counters
+    archers; archer 50/40, speed 1000, meal 1, range 3, melee damage 500,
+    counters pikemen.
+  - `terrain.*.defensePermille`: G 0, F 150, H 200, M 300, S −100, water 0.
 - `Game/data/maps/two_fords.json`: 30×20 terrain, sites, a starting enemy depot
   (`buildings`), neutral ford roads plus two enemy-owned roads (`roads` with
-  `owner`/`path`), four enemy `shipments`, starting squads.
+  `owner`/`path`), four enemy `shipments`, six starting squads (three per side,
+  one of each type).
 
 ## Rendering
 
@@ -367,7 +426,8 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
   `BP_DEBUG_BUILD=depot` as before. `BP_DEBUG_LAYOUT` also reports the
   screen↔hex projection round-trip for the whole map and sample terrain/supply
   colours. `BP_DEBUG_HOVER=q,r` locks the hover highlight to an axial hex
-  (useful for screenshots).
+  (useful for screenshots). `BP_DEBUG_COMBAT=1` focuses your starting squads on
+  the nearest enemy so they march into a fight for quick combat testing.
 
 ## Assumptions and decisions
 
@@ -420,3 +480,28 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 17. **Routes/roads fade unless focused** (selected, hovered, edited, or attached
     to the selected building; roads also focus on hover/guard target/selected
     route commits). Unfocused warnings show as `!` icons; full text needs focus.
+18. **“Supplied” means fed** (the normal hunger state), whether the food came
+    from a linked building's field or from carried rations. Hungry/starving
+    squads get their penalties instead.
+19. **Rout is a combat-morale rule**: it triggers only when combat damage takes a
+    squad to 25 HP, not from starvation. The destination is the nearest friendly
+    completed building with a path; if there is none the squad cannot rout and
+    keeps fighting. It becomes controllable when its path ends.
+20. **Retreat uses the same fallback destination** as a rout (nearest friendly
+    building) but stays controllable, stops attacking and keeps the +25%
+    damage-taken penalty for 3 s even if re-ordered.
+21. **Swamp already existed** as terrain `S` in the simulation; it just rendered
+    as sand. It now renders as murky dirt and is the −10% defence ground. No new
+    terrain code or map tiles were added.
+22. **“Half damage in melee” for archers** means any enemy is adjacent to the
+    archer, including when it shoots a farther target. An arrow at range 2–3
+    deals full damage.
+23. **Battle clusters** are connected groups of engaged squads within 3 hexes
+    (`combat.battleRadius`); the banner bar compares current HP on each side.
+    Battle-start alerts fire once per new cluster, not per reinforcement.
+24. **Health is stored as permille** (1000 = 100 HP). Damage is accumulated in
+    thousandths of a permille so the seeded ±10% variance survives integer math
+    and stays deterministic.
+25. **No recruiting in Stage 1**; the six starting squads (one of each type per
+    side) are the whole army. Enemy squads fight back automatically but still
+    have no strategic AI until Stage 3.

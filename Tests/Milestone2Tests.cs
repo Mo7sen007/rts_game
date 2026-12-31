@@ -27,14 +27,20 @@ public sealed class Milestone2Tests
         Assert.Equal(2, map.StartingRoads.Count);
         Assert.All(map.StartingRoads, road => Assert.Equal(Faction.Enemy, road.Owner));
 
-        Assert.Equal(3, map.StartingSquads.Count);
-        Assert.Equal(2, map.StartingSquads.Count(s => s.Owner == Faction.Player));
-        Assert.Equal(1, map.StartingSquads.Count(s => s.Owner == Faction.Enemy));
+        Assert.Equal(6, map.StartingSquads.Count);
+        Assert.Equal(3, map.StartingSquads.Count(s => s.Owner == Faction.Player));
+        Assert.Equal(3, map.StartingSquads.Count(s => s.Owner == Faction.Enemy));
         Assert.All(map.StartingSquads, s => Assert.True(map.IsPassable(s.Position)));
 
         Assert.Equal("1st Foot", map.StartingSquads[0].Name);
+        Assert.Equal(SquadType.Pikeman, map.StartingSquads[0].Type);
         Assert.Equal("2nd Foot", map.StartingSquads[1].Name);
-        Assert.Equal("Ashford Guard", map.StartingSquads[2].Name);
+        Assert.Equal(SquadType.Archer, map.StartingSquads[1].Type);
+        Assert.Equal("Ashford Riders", map.StartingSquads[2].Name);
+        Assert.Equal(SquadType.Cavalry, map.StartingSquads[2].Type);
+        Assert.Equal("Ashford Guard", map.StartingSquads[3].Name);
+        Assert.Equal("Hollow Riders", map.StartingSquads[4].Name);
+        Assert.Equal("Hollow Bows", map.StartingSquads[5].Name);
     }
 
     [Fact]
@@ -42,8 +48,8 @@ public sealed class Milestone2Tests
     {
         var sim = new Simulation(Balance, TestData.MainMap);
 
-        Assert.Equal(3, sim.Squads.Count);
-        Assert.Equal(new[] { 1, 2, 3 }, sim.Squads.Select(s => s.Id));
+        Assert.Equal(6, sim.Squads.Count);
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6 }, sim.Squads.Select(s => s.Id));
 
         Squad first = sim.GetSquad(1)!;
         Assert.Equal("1st Foot", first.Name);
@@ -52,7 +58,7 @@ public sealed class Milestone2Tests
         Assert.Equal('1', first.Badge);
         Assert.False(first.IsMoving);
 
-        Assert.Equal(Faction.Enemy, sim.GetSquad(3)!.Owner);
+        Assert.Equal(Faction.Enemy, sim.GetSquad(4)!.Owner);
         Assert.Null(sim.GetSquad(99));
     }
 
@@ -162,7 +168,7 @@ public sealed class Milestone2Tests
     {
         var sim = TestData.MakeSimulation(
             new[] { new string('G', 40) },
-            squads: new[] { ("Testers", 0, 0) });
+            typedSquads: new[] { ("Testers", 0, 0, "archer") });
         Squad squad = sim.Squads.Single();
 
         Assert.True(sim.IssueMoveOrder(squad.Id, H(2, 0)));
@@ -190,7 +196,7 @@ public sealed class Milestone2Tests
     {
         var forestSim = TestData.MakeSimulation(
             new[] { "GF" + new string('G', 38) },
-            squads: new[] { ("Woodsmen", 0, 0) });
+            typedSquads: new[] { ("Woodsmen", 0, 0, "archer") });
         Squad forestSquad = forestSim.Squads.Single();
         Assert.True(forestSim.IssueMoveOrder(forestSquad.Id, H(1, 0)));
 
@@ -205,7 +211,7 @@ public sealed class Milestone2Tests
         var roads = new List<List<int[]>> { new() { new[] { 0, 0 }, new[] { 1, 0 } } };
         var roadSim = TestData.MakeSimulation(
             new[] { new string('G', 40) },
-            squads: new[] { ("Roadies", 0, 0) },
+            typedSquads: new[] { ("Roadies", 0, 0, "archer") },
             roads: roads);
         Squad roadSquad = roadSim.Squads.Single();
         Assert.True(roadSim.IssueMoveOrder(roadSquad.Id, H(2, 0)));
@@ -253,7 +259,7 @@ public sealed class Milestone2Tests
     public void Simulation_DoesNotMoveEnemySquadsOnPlayerOrders()
     {
         var sim = new Simulation(Balance, TestData.MainMap);
-        Squad enemy = sim.GetSquad(3)!;
+        Squad enemy = sim.Squads.First(s => s.Owner == Faction.Enemy);
 
         Assert.False(sim.IssueMoveOrder(enemy.Id, H(20, 10)));
         Assert.False(enemy.IsMoving);

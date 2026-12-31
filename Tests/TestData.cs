@@ -37,7 +37,9 @@ internal static class TestData
         (string Name, int Col, int Row)[]? squads = null,
         List<List<int[]>>? roads = null,
         (string Name, int Col, int Row)[]? enemySquads = null,
-        TestSite[]? sites = null)
+        TestSite[]? sites = null,
+        (string Name, int Col, int Row, string Type)[]? typedSquads = null,
+        (string Name, int Col, int Row, string Type)[]? typedEnemySquads = null)
     {
         int width = rows[0].Length;
         int height = rows.Length;
@@ -68,6 +70,12 @@ internal static class TestData
             squadDtos.Add(new { name, owner = "player", col, row });
         foreach ((string name, int col, int row) in enemySquads ?? Array.Empty<(string, int, int)>())
             squadDtos.Add(new { name, owner = "enemy", col, row });
+        foreach ((string name, int col, int row, string type) in
+                 typedSquads ?? Array.Empty<(string, int, int, string)>())
+            squadDtos.Add(new { name, owner = "player", col, row, type });
+        foreach ((string name, int col, int row, string type) in
+                 typedEnemySquads ?? Array.Empty<(string, int, int, string)>())
+            squadDtos.Add(new { name, owner = "enemy", col, row, type });
 
         var payload = new
         {
@@ -91,9 +99,11 @@ internal static class TestData
         (string Name, int Col, int Row)[]? squads = null,
         List<List<int[]>>? roads = null,
         (string Name, int Col, int Row)[]? enemySquads = null,
-        TestSite[]? sites = null)
+        TestSite[]? sites = null,
+        (string Name, int Col, int Row, string Type)[]? typedSquads = null,
+        (string Name, int Col, int Row, string Type)[]? typedEnemySquads = null)
     {
-        HexMap map = MakeMap(rows, squads, roads, enemySquads, sites);
+        HexMap map = MakeMap(rows, squads, roads, enemySquads, sites, typedSquads, typedEnemySquads);
         return new Simulation(Balance, map, seed: 7);
     }
 }

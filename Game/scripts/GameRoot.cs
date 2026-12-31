@@ -57,6 +57,8 @@ public sealed partial class GameRoot : Node2D
     private LogisticsView? _logisticsView;
     private ShipmentView? _shipmentView;
     private SquadView? _squadView;
+    private CombatFxView? _combatFx;
+    private CombatView? _combatView;
     private Hud? _hud;
     private SelectionBox? _selectionBox;
 
@@ -65,6 +67,7 @@ public sealed partial class GameRoot : Node2D
     private bool _middlePanning;
     private int _hoveredShipmentId;
     private HexEdge? _hoveredRoadEdge;
+    private bool _battleHoverShown;
 
     private BuildingDef? _buildDef;
     private string? _lastToolKey;
@@ -165,9 +168,17 @@ public sealed partial class GameRoot : Node2D
         _shipmentView.Initialize(_sim, _projection);
         AddChild(_shipmentView);
 
+        _combatFx = new CombatFxView { Name = "CombatFx" };
+        _combatFx.Initialize(_projection);
+        AddChild(_combatFx);
+
         _squadView = new SquadView { Name = "SquadView" };
         _squadView.Initialize(_sim, _projection);
         AddChild(_squadView);
+
+        _combatView = new CombatView { Name = "CombatView" };
+        _combatView.Initialize(_sim, _projection);
+        AddChild(_combatView);
 
         var selectionLayer = new CanvasLayer { Name = "SelectionLayer", Layer = 5 };
         AddChild(selectionLayer);
@@ -186,6 +197,7 @@ public sealed partial class GameRoot : Node2D
         _hud.BuyWagonPressed += OnBuyWagon;
         _hud.DraftAction += OnDraftAction;
         _hud.ShipmentAction += OnShipmentAction;
+        _hud.RetreatPressed += OrderRetreat;
         _hud.SetSelection(string.Empty, string.Empty);
         _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
 
@@ -218,6 +230,20 @@ public sealed partial class GameRoot : Node2D
             {
                 _debugHoverLock = new Hex(hoverQ, hoverR);
                 _world3D.SetHover(_debugHoverLock);
+            }
+        }
+
+        if (OS.GetEnvironment("BP_DEBUG_COMBAT") == "1")
+        {
+            Squad? nearest = _sim.Squads
+                .Where(s => s.Owner == Faction.Enemy && s.IsAlive)
+                .OrderBy(s => s.Id)
+                .FirstOrDefault();
+            if (nearest is not null)
+            {
+                _sim.IssueFocusOrder(
+                    _sim.Squads.Where(s => s.Owner == Faction.Player).Select(s => s.Id),
+                    nearest.Id);
             }
         }
 
@@ -270,7 +296,10 @@ public sealed partial class GameRoot : Node2D
 
         int steps = _clock.Advance(delta);
         for (int i = 0; i < steps; i++)
+        {
             _sim.Step();
+            _combatFx?.AddStrikes(_sim.StrikesThisTick);
+        }
 
         if (_middlePanning && !Input.IsMouseButtonPressed(MouseButton.Middle))
             _middlePanning = false;
@@ -319,6 +348,7 @@ public sealed partial class GameRoot : Node2D
         RefreshToolbar();
         RefreshAlert();
         RefreshDebugText();
+        UpdateBattleHover();
         _hud.MoveTooltip(GetViewport().GetMousePosition());
         MaybeTakeScreenshot();
     }
@@ -560,9 +590,116 @@ public sealed partial class GameRoot : Node2D
         }
     }
 
-    private void RefreshHoverPanel()
+    /// <summary>
+    /// Shows the battle explanation while the cursor is over a banner, taking
+    /// priority over the terrain tooltip. Restored when the cursor leaves.
+    /// </summary>
+    private void UpdateBattleHover()
     {
-        if (_sim is null || _hud is null) return;
+        if (_sim is null || _hud is null || _combatView is null ||
+            IsAnyModal || IsPointerOverHud())
+        {
+            ClearBattleHover();
+            return;
+        }
+
+        Battle? battle = _combatView.PickBattle(GetViewport().GetMousePosition());
+        if (battle is null)
+        {
+            ClearBattleHover();
+            return;
+        }
+
+        _hud.SetTooltip("Battle", ExplainBattle(battle), TokenArt.Gold);
+        _battleHoverShown = true;
+    }
+
+    private void ClearBattleHover()
+    {
+        if (!_battleHoverShown) return;
+        _battleHoverShown = false;
+        RefreshHoverPanel();
+    }
+
+    private string ExplainBattle(Battle battle)
+    {
+        if (_sim is null) return string.Empty;
+
+        var lines = new List<string>
+        {
+            $"You {battle.PlayerCount} squads · {battle.PlayerHealth / 10} HP   vs   " +
+            $"Enemy {battle.EnemyCount} squads · {battle.EnemyHealth / 10} HP",
+        };
+
+        int total = battle.PlayerHealth + battle.EnemyHealth;
+        if (total > 0)
+        {
+            float fraction = (float)battle.PlayerHealth / total;
+            lines.Add(fraction > 0.55f
+                ? "You are ahead on strength."
+                : fraction < 0.45f
+                    ? "The enemy is ahead on strength."
+                    : "Evenly matched on strength.");
+        }
+
+        var modifiers = new List<string>();
+        foreach (int id in battle.ParticipantIds)
+        {
+            Squad? squad = _sim.GetSquad(id);
+            if (squad is null) continue;
+
+            string side = squad.Owner == Faction.Player ? "Your" : "Enemy";
+            string unit = squad.Def.Name.ToLowerInvariant();
+
+            Squad? target = squad.CombatTargetId > 0 ? _sim.GetSquad(squad.CombatTargetId) : null;
+            if (target is not null)
+            {
+                if (squad.Def.Counters == target.Type)
+                    AddUnique(modifiers,
+                        $"{side} {unit} counter {target.Def.Name.ToLowerInvariant()} (+60% damage)");
+                else if (target.Def.Counters == squad.Type)
+                    AddUnique(modifiers,
+                        $"{side} {unit} are countered by {target.Def.Name.ToLowerInvariant()} (-30% damage)");
+            }
+
+            TerrainDef? terrain = _sim.Map.TerrainAt(squad.Position);
+            if (terrain is not null && terrain.DefensePermille != 0)
+            {
+                int percent = Math.Abs(terrain.DefensePermille) / 10;
+                AddUnique(modifiers, terrain.DefensePermille > 0
+                    ? $"{side} {unit} on {terrain.Name.ToLowerInvariant()} (+{percent}% defence)"
+                    : $"{side} {unit} in {terrain.Name.ToLowerInvariant()} (-{percent}% defence)");
+            }
+
+            if (squad.IsStarving)
+                AddUnique(modifiers, $"{side} {unit} are starving (-40% damage)");
+            else if (squad.IsHungry)
+                AddUnique(modifiers, $"{side} {unit} are hungry (-25% damage)");
+            else if (squad.IsSupported)
+                AddUnique(modifiers, $"{side} {unit} are supplied (+20% damage, -10% taken)");
+
+            if (squad.IsRetreating)
+                AddUnique(modifiers, $"{side} {unit} are retreating (+25% damage taken)");
+            if (squad.IsRouting)
+                AddUnique(modifiers, $"{side} {unit} are routing");
+        }
+
+        foreach (string modifier in modifiers)
+        {
+            if (lines.Count >= 6) break;
+            lines.Add(modifier);
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    private static void AddUnique(List<string> list, string value)
+    {
+        if (!list.Contains(value)) list.Add(value);
+    }
+
+    private void RefreshHoverPanel()
+    {        if (_sim is null || _hud is null) return;
         if (IsAnyModal) return;
 
         if (IsPointerOverHud())
@@ -774,10 +911,12 @@ public sealed partial class GameRoot : Node2D
     {
         int tps = _sim?.Balance.TicksPerSecond ?? 10;
         string state;
-        if (squad.IsSupported)
-            state = "supplied";
+        if (squad.IsRouting)
+            state = "routing to the rear";
+        else if (squad.IsRetreating)
+            state = "retreating";
         else if (squad.IsStarving)
-            state = $"starving, {squad.HealthPermille / 10}% hp";
+            state = "starving";
         else if (squad.IsHungry)
         {
             int remainingTicks = Math.Max(0, squad.HungryTicks - squad.TicksWithoutFood);
@@ -785,20 +924,14 @@ public sealed partial class GameRoot : Node2D
             state = $"hungry {seconds}s";
         }
         else
-        {
-            state = "carrying";
-        }
+            state = squad.IsSupported ? "supplied from field" : "supplied";
 
         if (squad.IsGuarding) state += ", guarding";
 
-        string health = squad.HealthPermille < squad.MaxHealthPermille &&
-                        !squad.IsStarving
-            ? $", {squad.HealthPermille / 10}% hp"
-            : string.Empty;
-
-        return $"{squad.Name} ({SquadOwnerLabel(squad.Owner)}, {state}, " +
+        return $"{squad.Name} ({SquadOwnerLabel(squad.Owner)}, {squad.Def.Name}, {state}, " +
                $"food {squad.CarriedFood}/{squad.MaxCarriedFood}" +
-               $" ({squad.CarriedFood * 10}s){health})";
+               $" ({squad.CarriedFood * 10}s), " +
+               $"{squad.HealthPermille / 10}/{squad.MaxHealthPermille / 10} HP)";
     }
 
     private string ShipmentWagonSummary(ShipmentWagon wagon)
@@ -968,6 +1101,11 @@ public sealed partial class GameRoot : Node2D
 
                 case Key.U:
                     TryUpgradeHoveredBuilding();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.R:
+                    OrderRetreat();
                     GetViewport().SetInputAsHandled();
                     return;
 
@@ -1338,9 +1476,54 @@ public sealed partial class GameRoot : Node2D
         return point.DistanceTo(a + ab * t);
     }
 
-    private void SelectBuilding(int buildingId)
+    /// <summary>Enemy squad token under the cursor, for right-click focus orders.</summary>
+    private Squad? PickEnemySquadAt(Vector2 screen)
     {
-        _selectedBuildingId = buildingId;
+        if (_sim is null || _squadView is null) return null;
+
+        Squad? best = null;
+        float bestDistance = 24f;
+        foreach (Squad squad in _sim.Squads)
+        {
+            if (squad.Owner != Faction.Enemy || !squad.IsAlive) continue;
+            float distance = _squadView.VisualWorldPosition(squad).DistanceTo(screen);
+            if (distance < bestDistance ||
+                (Mathf.IsEqualApprox(distance, bestDistance) &&
+                 (best is null || squad.Id < best.Id)))
+            {
+                bestDistance = distance;
+                best = squad;
+            }
+        }
+        return best;
+    }
+
+    private void OrderRetreat()
+    {
+        if (_sim is null) return;
+
+        if (_selectedIds.Count == 0)
+        {
+            ShowNotice("Select a squad first.", NoticeColor, 1.6);
+            return;
+        }
+
+        int issued = _sim.IssueRetreat(_selectedIds, Faction.Player);
+        if (issued <= 0)
+        {
+            ShowNotice("No friendly building to fall back to.", NoticeColor, 2.0);
+            return;
+        }
+
+        ShowNotice(
+            issued == 1 ? "Squad retreating." : $"{issued} squads retreating.",
+            ConfirmColor,
+            1.6);
+        RefreshSelectionPanel();
+    }
+
+    private void SelectBuilding(int buildingId)
+    {        _selectedBuildingId = buildingId;
         _selectedShipmentId = 0;
         _shipmentView?.SetSelectedShipment(0);
         _selectedIds.Clear();
@@ -1369,6 +1552,20 @@ public sealed partial class GameRoot : Node2D
         if (_selectedIds.Count == 0)
         {
             ShowNotice("Select a squad first.", NoticeColor, 1.8);
+            return;
+        }
+
+        if (_selectedIds.All(id => _sim.GetSquad(id)?.IsRouting == true))
+        {
+            ShowNotice("Routing squads cannot be controlled until they arrive.", NoticeColor, 2.0);
+            return;
+        }
+
+        Squad? focus = PickEnemySquadAt(GetViewport().GetMousePosition());
+        if (focus is not null && _sim.IssueFocusOrder(_selectedIds, focus.Id))
+        {
+            ShowNotice($"Focusing {focus.Name}.", ConfirmColor, 1.5);
+            RefreshSelectionPanel();
             return;
         }
 
@@ -1453,7 +1650,8 @@ public sealed partial class GameRoot : Node2D
                 squad.Name.ToUpperInvariant(),
                 SquadCardLine(squad, includeName: false),
                 "Guard road",
-                "Patrols the road stretch and blocks enemy sabotage next to the guard.");
+                "Patrols this road stretch. R orders a retreat.");
+            _hud.SetRetreatAvailable(!squad.IsRouting);
             return;
         }
 
@@ -1462,7 +1660,8 @@ public sealed partial class GameRoot : Node2D
             $"{selected.Count} SQUADS",
             string.Join("\n", lines),
             "Guard road",
-            "Selected squads patrol the chosen road stretch together.");
+            "Selected squads patrol the chosen stretch together. R retreats.");
+        _hud.SetRetreatAvailable(selected.Any(squad => !squad.IsRouting));
     }
 
     private ShipmentCardModel BuildShipmentCard(Shipment shipment)
@@ -1748,25 +1947,25 @@ public sealed partial class GameRoot : Node2D
     {
         string state = SquadStateText(squad);
         string food = $"food {squad.CarriedFood}/{squad.MaxCarriedFood}";
-        string health = squad.HealthPermille < squad.MaxHealthPermille
-            ? $"  ·  {squad.HealthPermille / 10}% hp"
-            : string.Empty;
+        int hp = squad.HealthPermille / 10;
+        int maxHp = squad.MaxHealthPermille / 10;
         string prefix = includeName ? $"{squad.Name} — " : string.Empty;
-        return $"{prefix}{state}  ·  {food}{health}";
+        return $"{prefix}{squad.Def.Name}  ·  {state}  ·  {food}  ·  {hp}/{maxHp} HP";
     }
 
     private string SquadStateText(Squad squad)
     {
         int tps = _sim?.Balance.TicksPerSecond ?? 10;
+        if (squad.IsRouting) return "Routing to the rear";
+        if (squad.IsRetreating) return "Retreating";
         if (squad.IsGuarding) return "Guarding road";
-        if (squad.IsSupported) return "Supplied";
         if (squad.IsStarving) return "Starving";
         if (squad.IsHungry)
         {
             int remainingTicks = Math.Max(0, squad.HungryTicks - squad.TicksWithoutFood);
             return $"Hungry, starves in {(remainingTicks + tps - 1) / tps}s";
         }
-        return "Carrying rations";
+        return squad.IsSupported ? "Supplied from field" : "Supplied";
     }
 
     private void PruneSelection()
@@ -3255,8 +3454,16 @@ public sealed partial class GameRoot : Node2D
                     ($"{simEvent.Subject} is hungry.", BuildWarnColor),
                 SimEventKind.SquadStarving =>
                     ($"{simEvent.Subject} is starving!", NoticeColor),
-                SimEventKind.SquadDied =>
+                SimEventKind.SquadDied when simEvent.Faction == Faction.Player =>
                     ($"{simEvent.Subject} was lost.", NoticeColor),
+                SimEventKind.SquadDied =>
+                    ($"Enemy {simEvent.Subject} was destroyed.", ConfirmColor),
+                SimEventKind.SquadRouted when simEvent.Faction == Faction.Player =>
+                    ($"{simEvent.Subject} is routing to the rear!", NoticeColor),
+                SimEventKind.SquadRouted =>
+                    ($"Enemy {simEvent.Subject} routed.", ConfirmColor),
+                SimEventKind.BattleStarted =>
+                    (BattleStartText(simEvent), BuildWarnColor),
                 SimEventKind.DropArrived =>
                     ("Drop point delivered — waiting for a friendly squad.", BuildWarnColor),
                 SimEventKind.DropAccepted =>
@@ -3286,7 +3493,30 @@ public sealed partial class GameRoot : Node2D
 
             if (text.Length > 0)
                 ShowNotice(text, color, 3.0);
+
+            switch (simEvent.Kind)
+            {
+                case SimEventKind.SquadDied:
+                    _combatFx?.AddDeath(simEvent.Position, simEvent.Faction);
+                    break;
+                case SimEventKind.SquadRouted:
+                    _combatFx?.AddRout(simEvent.Position, simEvent.Faction);
+                    break;
+            }
         }
+    }
+
+    private string BattleStartText(SimEvent simEvent)
+    {
+        Battle? battle = _sim?.Battles.FirstOrDefault(b => b.Center == simEvent.Position);
+        if (battle is null) return "A battle has started.";
+
+        Vector2 screen = _projection?.HexToScreen(battle.Center) ?? Vector2.Zero;
+        Vector2 view = GetViewportRect().Size;
+        bool offScreen = screen.X < 0f || screen.Y < 0f ||
+                         screen.X > view.X || screen.Y > view.Y;
+        string text = $"Battle: {battle.PlayerCount} vs {battle.EnemyCount}";
+        return offScreen ? $"{text} (off-screen · G to jump)" : text;
     }
 
     private void ShowNotice(string text, Color color, double seconds = 2.5)

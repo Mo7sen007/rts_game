@@ -6,6 +6,8 @@ public enum AlertKind
     ShipmentBlocked,
     StockLow,
     ArmyHungry,
+    BattleStarted,
+    SquadRouted,
 }
 
 /// <summary>A player-facing alert. The UI shows the latest and can jump to its hex.</summary>

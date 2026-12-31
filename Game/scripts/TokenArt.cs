@@ -340,6 +340,33 @@ public static class TokenArt
         canvas.DrawPolyline(path, outline, outlineWidth, true);
     }
 
+    public static void DrawDashedLine(
+        CanvasItem canvas,
+        Vector2 a,
+        Vector2 b,
+        Color color,
+        float width = 2f,
+        float phaseOffset = 0f)
+    {
+        Vector2 delta = b - a;
+        float length = delta.Length();
+        if (length <= 0.01f) return;
+        Vector2 dir = delta / length;
+        const float dash = 8f;
+        const float gap = 6f;
+        float travelled = phaseOffset;
+
+        while (travelled < length)
+        {
+            float period = Mathf.PosMod(travelled, dash + gap);
+            float remaining = period < dash ? dash - period : dash + gap - period;
+            float step = Mathf.Min(remaining, length - travelled);
+            if (period < dash)
+                canvas.DrawLine(a + dir * travelled, a + dir * (travelled + step), color, width, true);
+            travelled += step;
+        }
+    }
+
     public static void DrawDashedCircle(
         CanvasItem canvas,
         Vector2 center,
@@ -419,6 +446,113 @@ public static class TokenArt
         float radius = count <= 3 ? spread : spread * 1.45f;
         float angle = -Mathf.Pi * 0.5f + Mathf.Tau * index / count;
         return new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius;
+    }
+
+    // ------------------------------------------------------------ combat icons
+
+    /// <summary>Small unit-type glyph: spear, horseshoe or bow.</summary>
+    public static void DrawUnitTypeIcon(
+        CanvasItem canvas,
+        Vector2 center,
+        SquadType type,
+        Color color,
+        float size)
+    {
+        float weight = Mathf.Max(1.3f, size * 0.2f);
+        switch (type)
+        {
+            case SquadType.Pikeman:
+            {
+                Vector2 tip = center + new Vector2(size * 0.52f, -size * 0.85f);
+                Vector2 butt = center + new Vector2(-size * 0.55f, size * 0.8f);
+                canvas.DrawLine(butt, tip, color, weight, true);
+                canvas.DrawColoredPolygon(new[]
+                {
+                    tip,
+                    tip + new Vector2(-size * 0.36f, size * 0.16f),
+                    tip + new Vector2(size * 0.06f, size * 0.42f),
+                }, color);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.26f, size * 0.1f),
+                    center + new Vector2(size * 0.3f, -size * 0.14f),
+                    color, weight, true);
+                break;
+            }
+            case SquadType.Cavalry:
+            {
+                canvas.DrawArc(
+                    center + new Vector2(0f, -size * 0.12f),
+                    size * 0.62f,
+                    Mathf.DegToRad(35f),
+                    Mathf.DegToRad(325f),
+                    14,
+                    color,
+                    weight,
+                    true);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.51f, size * 0.2f),
+                    center + new Vector2(-size * 0.51f, size * 0.62f),
+                    color, weight, true);
+                canvas.DrawLine(
+                    center + new Vector2(size * 0.51f, size * 0.2f),
+                    center + new Vector2(size * 0.51f, size * 0.62f),
+                    color, weight, true);
+                break;
+            }
+            case SquadType.Archer:
+            {
+                canvas.DrawArc(
+                    center + new Vector2(-size * 0.42f, 0f),
+                    size * 0.82f,
+                    Mathf.DegToRad(-72f),
+                    Mathf.DegToRad(72f),
+                    14,
+                    color,
+                    weight,
+                    true);
+                canvas.DrawLine(
+                    center + new Vector2(size * 0.02f, -size * 0.78f),
+                    center + new Vector2(size * 0.02f, size * 0.78f),
+                    color, Mathf.Max(1f, weight * 0.7f), true);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.12f, 0f),
+                    center + new Vector2(size * 0.88f, 0f),
+                    color, Mathf.Max(1f, weight * 0.7f), true);
+                break;
+            }
+        }
+    }
+
+    public static void DrawDefenseShield(CanvasItem canvas, Vector2 center, float size, Color color)
+    {
+        Vector2 top = center + new Vector2(0f, -size * 0.95f);
+        Vector2 right = center + new Vector2(size * 0.8f, -size * 0.5f);
+        Vector2 bottom = center + new Vector2(0f, size * 0.95f);
+        Vector2 left = center + new Vector2(-size * 0.8f, -size * 0.5f);
+        canvas.DrawColoredPolygon(new[] { top, right, bottom, left },
+            new Color(color.R, color.G, color.B, 0.9f));
+        canvas.DrawPolyline(new[] { top, right, bottom, left, top }, Ink, 1.3f, true);
+    }
+
+    public static void DrawCrossedSwords(CanvasItem canvas, Vector2 center, float size, Color color)
+    {
+        float weight = Mathf.Max(1.2f, size * 0.2f);
+        canvas.DrawLine(
+            center + new Vector2(-size * 0.72f, size * 0.72f),
+            center + new Vector2(size * 0.72f, -size * 0.72f),
+            color, weight, true);
+        canvas.DrawLine(
+            center + new Vector2(-size * 0.72f, -size * 0.72f),
+            center + new Vector2(size * 0.72f, size * 0.72f),
+            color, weight, true);
+        canvas.DrawLine(
+            center + new Vector2(-size * 0.9f, size * 0.28f),
+            center + new Vector2(-size * 0.3f, size * 0.9f),
+            color, weight, true);
+        canvas.DrawLine(
+            center + new Vector2(size * 0.9f, size * 0.28f),
+            center + new Vector2(size * 0.3f, size * 0.9f),
+            color, weight, true);
     }
 
     public static float SharedHexScale(int count) =>

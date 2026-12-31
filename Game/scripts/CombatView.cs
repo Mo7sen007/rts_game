@@ -1,0 +1,151 @@
+using BreadAndPowder.Sim;
+using Godot;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace BreadAndPowder.Game;
+
+/// <summary>
+/// Screen-space battle banners. Each engaged cluster gets a floating banner with
+/// a live two-colour strength bar, side counts and a pointer to the fight. The
+/// banner rects are also the hit targets for the "why is this side winning"
+/// tooltip built by GameRoot.
+/// </summary>
+public sealed partial class CombatView : Node2D
+{
+    private const float BannerWidth = 138f;
+    private const float BannerHeight = 34f;
+    private const float BannerLift = 0.72f;
+
+    private Simulation? _sim;
+    private MapProjection? _projection;
+
+    public void Initialize(Simulation sim, MapProjection projection)
+    {
+        _sim = sim;
+        _projection = projection;
+        QueueRedraw();
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_sim is not null) QueueRedraw();
+    }
+
+    public override void _Draw()
+    {
+        if (_sim is null || _projection is null) return;
+
+        Font font = ThemeDB.FallbackFont;
+        foreach ((Battle battle, Rect2 rect) in LayoutBanners())
+        {
+            Vector2 centroid = Centroid(battle);
+            DrawBanner(battle, rect, centroid, font);
+        }
+    }
+
+    /// <summary>Battle whose banner is under the screen position, if any.</summary>
+    public Battle? PickBattle(Vector2 screen)
+    {
+        if (_sim is null || _projection is null) return null;
+
+        foreach ((Battle battle, Rect2 rect) in LayoutBanners())
+        {
+            if (rect.Grow(4f).HasPoint(screen)) return battle;
+        }
+        return null;
+    }
+
+    /// <summary>Banner rects, shifted upward when two fights are close together.</summary>
+    private List<(Battle Battle, Rect2 Rect)> LayoutBanners()
+    {
+        var result = new List<(Battle Battle, Rect2 Rect)>();
+        if (_sim is null) return result;
+
+        foreach (Battle battle in _sim.Battles)
+        {
+            if (battle.ParticipantIds.Count == 0) continue;
+            Rect2 rect = BannerRect(Centroid(battle));
+            int guard = 0;
+            while (guard++ < 8 && result.Exists(other => other.Rect.Intersects(rect)))
+                rect.Position -= new Vector2(0f, BannerHeight + 6f);
+            result.Add((battle, rect));
+        }
+
+        return result;
+    }
+
+    public Vector2 Centroid(Battle battle)
+    {
+        if (_sim is null || _projection is null) return Vector2.Zero;
+
+        Vector2 sum = Vector2.Zero;
+        int count = 0;
+        foreach (int id in battle.ParticipantIds)
+        {
+            Squad? squad = _sim.GetSquad(id);
+            if (squad is null) continue;
+            sum += _projection.HexToScreen(squad.Position, BannerLift);
+            count++;
+        }
+        return count == 0 ? _projection.HexToScreen(battle.Center, BannerLift) : sum / count;
+    }
+
+    private static Rect2 BannerRect(Vector2 centroid) => new(
+        centroid.X - BannerWidth * 0.5f,
+        centroid.Y - 62f,
+        BannerWidth,
+        BannerHeight);
+
+    private void DrawBanner(Battle battle, Rect2 rect, Vector2 centroid, Font font)
+    {
+        Color player = TokenArt.PlayerTeam;
+        Color enemy = TokenArt.EnemyTeam;
+        int total = battle.PlayerHealth + battle.EnemyHealth;
+        float playerFraction = total <= 0 ? 0.5f : (float)battle.PlayerHealth / total;
+
+        // Pointer down to the fight.
+        var pointer = new[]
+        {
+            new Vector2(centroid.X - 7f, rect.End.Y - 1f),
+            new Vector2(centroid.X + 7f, rect.End.Y - 1f),
+            new Vector2(centroid.X, rect.End.Y + 10f),
+        };
+        DrawColoredPolygon(pointer, new Color(0.04f, 0.05f, 0.06f, 0.9f));
+
+        DrawColoredPolygon(TokenArt.RoundedRectPath(rect.Grow(3f), 8f), new Color(0f, 0f, 0f, 0.35f));
+        Vector2[] path = TokenArt.RoundedRectPath(rect, 7f);
+        var fill = new Vector2[path.Length - 1];
+        System.Array.Copy(path, fill, fill.Length);
+        DrawColoredPolygon(fill, new Color(0.045f, 0.055f, 0.065f, 0.93f));
+        DrawPolyline(path, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.55f), 1.6f, true);
+
+        // Strength bar: blue from the left, red from the right.
+        var bar = new Rect2(rect.Position + new Vector2(10f, 7f), new Vector2(rect.Size.X - 20f, 10f));
+        DrawRect(new Rect2(bar.Position - new Vector2(1f, 1f), bar.Size + new Vector2(2f, 2f)), TokenArt.Ink);
+        DrawRect(bar, new Color(0.10f, 0.12f, 0.13f, 0.95f));
+        DrawRect(new Rect2(bar.Position, new Vector2(bar.Size.X * playerFraction, bar.Size.Y)),
+            new Color(player.R, player.G, player.B, 0.95f));
+        DrawRect(new Rect2(bar.Position + new Vector2(bar.Size.X * playerFraction, 0f),
+                new Vector2(bar.Size.X * (1f - playerFraction), bar.Size.Y)),
+            new Color(enemy.R, enemy.G, enemy.B, 0.95f));
+        DrawLine(
+            bar.Position + new Vector2(bar.Size.X * playerFraction, 0f),
+            bar.Position + new Vector2(bar.Size.X * playerFraction, bar.Size.Y),
+            TokenArt.Paper, 1.4f, true);
+
+        string counts = $"{battle.PlayerCount} vs {battle.EnemyCount}";
+        TokenArt.DrawCenteredText(
+            this,
+            font,
+            counts,
+            rect.Position + new Vector2(rect.Size.X * 0.5f, 26f),
+            12,
+            TokenArt.Paper);
+        TokenArt.DrawCrossedSwords(
+            this,
+            rect.Position + new Vector2(16f, 25f),
+            4.5f,
+            new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.8f));
+    }
+}

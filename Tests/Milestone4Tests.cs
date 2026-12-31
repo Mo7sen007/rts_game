@@ -206,7 +206,7 @@ public sealed class Milestone4Tests
         // Town at (39,0) with 300 food covers 3 effective hexes: (36..39,0). The squad stands at the edge.
         var sim = TestData.MakeSimulation(
             new[] { new string('G', 40) },
-            squads: new[] { ("Fed", 36, 0) });
+            typedSquads: new[] { ("Fed", 36, 0, "archer") });
         Squad squad = sim.Squads.Single();
         squad.SetCarriedFood(3);
 
@@ -237,7 +237,7 @@ public sealed class Milestone4Tests
     {
         var penaltySim = TestData.MakeSimulation(
             new[] { new string('G', 40) },
-            squads: new[] { ("Hungry", 0, 0) });
+            typedSquads: new[] { ("Hungry", 0, 0, "archer") });
         Squad penaltySquad = penaltySim.Squads.Single();
         penaltySquad.SetCarriedFood(0);
         Assert.True(penaltySim.IssueMoveOrder(penaltySquad.Id, H(10, 0)));
@@ -253,7 +253,7 @@ public sealed class Milestone4Tests
 
         var supplySim = TestData.MakeSimulation(
             new[] { new string('G', 40) },
-            squads: new[] { ("Retreating", 0, 0) });
+            typedSquads: new[] { ("Retreating", 0, 0, "archer") });
         Squad supplySquad = supplySim.Squads.Single();
         supplySquad.SetCarriedFood(0);
         // H(37,0) is 2 hexes from the town at (39,0): inside its 3-hex effective field at 300 food.

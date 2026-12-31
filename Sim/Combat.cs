@@ -1,0 +1,197 @@
+namespace BreadAndPowder.Sim;
+
+/// <summary>The three Stage 1 unit types. Counters form a cycle: pike → horse → bow → pike.</summary>
+public enum SquadType
+{
+    Pikeman,
+    Cavalry,
+    Archer,
+}
+
+/// <summary>Per-type unit data from balance.json (costs are used by later stages).</summary>
+public sealed class SquadTypeDef
+{
+    public SquadType Type { get; }
+    public string Key { get; }
+    public string Name { get; }
+    public int FoodCost { get; }
+    public int TimberCost { get; }
+    /// <summary>Multiplier on the base squad speed (1000 = normal).</summary>
+    public int SpeedPermille { get; }
+    /// <summary>Rations eaten per meal (cavalry eats double).</summary>
+    public int MealSize { get; }
+    /// <summary>Attack range in hexes (1 = adjacent melee).</summary>
+    public int Range { get; }
+    /// <summary>Damage multiplier while fighting in melee (archers halve it).</summary>
+    public int MeleeDamagePermille { get; }
+    /// <summary>The type this unit counters, or null.</summary>
+    public SquadType? Counters { get; }
+    /// <summary>The type that counters this unit, or null. Derived from the cycle.</summary>
+    public SquadType? CounteredBy { get; internal set; }
+
+    internal SquadTypeDef(
+        SquadType type,
+        string key,
+        string name,
+        int foodCost,
+        int timberCost,
+        int speedPermille,
+        int mealSize,
+        int range,
+        int meleeDamagePermille,
+        SquadType? counters)
+    {
+        Type = type;
+        Key = key;
+        Name = name;
+        FoodCost = foodCost;
+        TimberCost = timberCost;
+        SpeedPermille = speedPermille;
+        MealSize = mealSize;
+        Range = range;
+        MeleeDamagePermille = meleeDamagePermille;
+        Counters = counters;
+    }
+}
+
+/// <summary>Combat tuning from balance.json.</summary>
+public sealed class CombatRules
+{
+    /// <summary>Base damage in health points per second (100 HP per squad).</summary>
+    public int DamagePerSecond { get; }
+    /// <summary>Seeded per-attack damage variance, permille (100 = ±10%).</summary>
+    public int DamageVariancePermille { get; }
+    public int CounterDamagePermille { get; }
+    public int CounteredDamagePermille { get; }
+    public int SuppliedDamagePermille { get; }
+    public int SuppliedDefensePermille { get; }
+    public int HungryDamagePermille { get; }
+    public int StarvingDamagePermille { get; }
+    public int RoutHealthPermille { get; }
+    /// <summary>How long a retreat keeps the extra damage-taken penalty.</summary>
+    public int RetreatTicks { get; }
+    public int RetreatDamageTakenPermille { get; }
+    public int RegenPerSecond { get; }
+    /// <summary>Ticks out of combat before supplied healing starts.</summary>
+    public int OutOfCombatTicks { get; }
+    /// <summary>Hex radius used to group one battle cluster.</summary>
+    public int BattleRadius { get; }
+
+    internal CombatRules(
+        int damagePerSecond,
+        int damageVariancePermille,
+        int counterDamagePermille,
+        int counteredDamagePermille,
+        int suppliedDamagePermille,
+        int suppliedDefensePermille,
+        int hungryDamagePermille,
+        int starvingDamagePermille,
+        int routHealthPermille,
+        int retreatTicks,
+        int retreatDamageTakenPermille,
+        int regenPerSecond,
+        int outOfCombatTicks,
+        int battleRadius)
+    {
+        DamagePerSecond = damagePerSecond;
+        DamageVariancePermille = damageVariancePermille;
+        CounterDamagePermille = counterDamagePermille;
+        CounteredDamagePermille = counteredDamagePermille;
+        SuppliedDamagePermille = suppliedDamagePermille;
+        SuppliedDefensePermille = suppliedDefensePermille;
+        HungryDamagePermille = hungryDamagePermille;
+        StarvingDamagePermille = starvingDamagePermille;
+        RoutHealthPermille = routHealthPermille;
+        RetreatTicks = retreatTicks;
+        RetreatDamageTakenPermille = retreatDamageTakenPermille;
+        RegenPerSecond = regenPerSecond;
+        OutOfCombatTicks = outOfCombatTicks;
+        BattleRadius = battleRadius;
+    }
+}
+
+public enum CombatAttackKind
+{
+    Melee,
+    Arrow,
+    Charge,
+}
+
+/// <summary>
+/// One resolved attack in the current tick, kept for presentation. Damage is in
+/// thousandths of a health-permille (so 4000 = 4 permille = 0.4 HP).
+/// </summary>
+public sealed class CombatStrike
+{
+    public int AttackerId { get; }
+    public int TargetId { get; }
+    public Faction AttackerOwner { get; }
+    public Faction TargetOwner { get; }
+    public SquadType AttackerType { get; }
+    public SquadType TargetType { get; }
+    public CombatAttackKind Kind { get; }
+    public Hex From { get; }
+    public Hex To { get; }
+    public int DamageMilliPermille { get; }
+    public bool TargetDied { get; internal set; }
+
+    internal CombatStrike(
+        int attackerId,
+        int targetId,
+        Faction attackerOwner,
+        Faction targetOwner,
+        SquadType attackerType,
+        SquadType targetType,
+        CombatAttackKind kind,
+        Hex from,
+        Hex to,
+        int damageMilliPermille)
+    {
+        AttackerId = attackerId;
+        TargetId = targetId;
+        AttackerOwner = attackerOwner;
+        TargetOwner = targetOwner;
+        AttackerType = attackerType;
+        TargetType = targetType;
+        Kind = kind;
+        From = from;
+        To = to;
+        DamageMilliPermille = damageMilliPermille;
+    }
+}
+
+/// <summary>
+/// A group of engaged squads shown as one battle. Rebuilt every tick from
+/// proximity and current attacks; the UI reads it but never mutates it.
+/// </summary>
+public sealed class Battle
+{
+    public IReadOnlyList<int> ParticipantIds { get; }
+    public Hex Center { get; }
+    public int PlayerHealth { get; }
+    public int EnemyHealth { get; }
+    public int PlayerCount { get; }
+    public int EnemyCount { get; }
+
+    internal Battle(
+        IReadOnlyList<int> participantIds,
+        Hex center,
+        int playerHealth,
+        int enemyHealth,
+        int playerCount,
+        int enemyCount)
+    {
+        ParticipantIds = participantIds;
+        Center = center;
+        PlayerHealth = playerHealth;
+        EnemyHealth = enemyHealth;
+        PlayerCount = playerCount;
+        EnemyCount = enemyCount;
+    }
+
+    public int HealthFor(Faction faction) =>
+        faction == Faction.Enemy ? EnemyHealth : PlayerHealth;
+
+    public int CountFor(Faction faction) =>
+        faction == Faction.Enemy ? EnemyCount : PlayerCount;
+}

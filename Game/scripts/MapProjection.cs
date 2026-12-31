@@ -115,6 +115,7 @@ public sealed class MapProjection
             'H' => 0.80f,
             'M' => 1.09f,
             '~' => 0.10f,
+            'S' => 0.10f,
             _ => 0.20f,
         };
     }

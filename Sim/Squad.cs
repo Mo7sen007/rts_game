@@ -37,6 +37,26 @@ public sealed class Squad
     public bool IsHeadingToSupply { get; internal set; }
     public bool IsAlive => HealthPermille > 0;
 
+    /// <summary>Unit type data (speed, range, counters, meal size, costs).</summary>
+    public SquadTypeDef Def { get; }
+    public SquadType Type => Def.Type;
+
+    // ---------------------------------------------------------------- combat
+    /// <summary>Current auto-acquired or focused target, for icons and focus lines.</summary>
+    public int CombatTargetId { get; private set; }
+    /// <summary>Player-ordered priority target; cleared when it dies or a move is ordered.</summary>
+    public int FocusTargetId { get; private set; }
+    /// <summary>Simulation tick of the last attack dealt or taken.</summary>
+    public long LastCombatTick { get; private set; }
+    public bool IsRouting { get; private set; }
+    public int RoutBuildingId { get; private set; }
+    /// <summary>True until the squad routs once; re-armed by healing above the rout threshold.</summary>
+    public bool RoutArmed { get; private set; } = true;
+    public int RetreatTicksRemaining { get; private set; }
+    public bool IsRetreating => RetreatTicksRemaining > 0;
+
+    private int _damageMilliCarry;
+
     private readonly List<Hex> _guardTargets = new();
     public IReadOnlyList<Hex> GuardTargets => _guardTargets;
     public int GuardIndex { get; internal set; }
@@ -54,11 +74,18 @@ public sealed class Squad
 
     private int _eatCounter;
 
-    internal Squad(int id, string name, Faction owner, Hex position, SquadRules rules)
+    internal Squad(
+        int id,
+        string name,
+        Faction owner,
+        Hex position,
+        SquadRules rules,
+        SquadTypeDef def)
     {
         Id = id;
         Name = name;
         Owner = owner;
+        Def = def;
         _mover = new PathMover(position);
         CarriedFood = rules.CarriedFood;
         MaxCarriedFood = rules.CarriedFood;
@@ -109,9 +136,10 @@ public sealed class Squad
         TicksWithoutFood = 0;
     }
 
-    internal void EatFromCarry()
+    internal void EatFromCarry(int amount = 1)
     {
-        if (CarriedFood > 0) CarriedFood--;
+        if (amount <= 0) return;
+        CarriedFood = Math.Max(0, CarriedFood - amount);
     }
 
     internal void UpdateHungerTimer()
@@ -125,6 +153,69 @@ public sealed class Squad
         HealthPermille = Math.Max(0, HealthPermille - amount);
     }
 
+    /// <summary>
+    /// Combat damage arrives in thousandths of a health-permille so the ±10%
+    /// seeded variance is preserved without floating point (4000 = 0.4 HP).
+    /// Fractions carry to the next hit.
+    /// </summary>
+    internal void ApplyCombatDamage(int milliPermille)
+    {
+        if (milliPermille <= 0) return;
+        _damageMilliCarry += milliPermille;
+        int whole = _damageMilliCarry / 1000;
+        if (whole <= 0) return;
+        _damageMilliCarry -= whole * 1000;
+        HealthPermille = Math.Max(0, HealthPermille - whole);
+    }
+
+    internal void Heal(int permille)
+    {
+        if (permille <= 0 || !IsAlive) return;
+        HealthPermille = Math.Min(MaxHealthPermille, HealthPermille + permille);
+    }
+
+    internal void MarkCombat(long tick)
+    {
+        LastCombatTick = tick;
+    }
+
+    internal void SetCombatTarget(int squadId) => CombatTargetId = squadId;
+
+    internal void SetFocusTarget(int squadId) => FocusTargetId = squadId;
+
+    internal void ClearFocusTarget() => FocusTargetId = 0;
+
+    internal void BeginRout(int buildingId)
+    {
+        IsRouting = true;
+        RoutBuildingId = buildingId;
+        RoutArmed = false;
+        FocusTargetId = 0;
+        CombatTargetId = 0;
+        ClearGuardOrder();
+    }
+
+    internal void ClearRout()
+    {
+        IsRouting = false;
+        RoutBuildingId = 0;
+    }
+
+    internal void RearmRout() => RoutArmed = true;
+
+    internal void BeginRetreat(int ticks)
+    {
+        if (ticks <= 0) return;
+        RetreatTicksRemaining = ticks;
+        FocusTargetId = 0;
+        IsHeadingToSupply = false;
+    }
+
+    internal void TickRetreat()
+    {
+        if (RetreatTicksRemaining > 0) RetreatTicksRemaining--;
+    }
+
     internal void AddCarriedFood(int amount)
     {
         if (amount <= 0) return;
@@ -135,6 +226,10 @@ public sealed class Squad
     /// <summary>Test/support hook for setting up hunger scenarios.</summary>
     internal void SetCarriedFood(int amount) =>
         CarriedFood = Math.Clamp(amount, 0, MaxCarriedFood);
+
+    /// <summary>Test hook for jumping straight to hungry/starving states.</summary>
+    internal void SetTicksWithoutFoodForTesting(int ticks) =>
+        TicksWithoutFood = Math.Max(0, ticks);
 
     internal void SetHealth(int amount) =>
         HealthPermille = Math.Clamp(amount, 0, MaxHealthPermille);

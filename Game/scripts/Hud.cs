@@ -75,6 +75,7 @@ public sealed partial class Hud : CanvasLayer
     public event Action<int>? SpeedSelected;
     public event Action<int>? ToolbarSelected;
     public event Action? SelectionActionPressed;
+    public event Action? RetreatPressed;
     public event Action? BuyWagonPressed;
     public event Action<string>? DraftAction;
     public event Action<string>? ShipmentAction;
@@ -152,6 +153,7 @@ public sealed partial class Hud : CanvasLayer
     private ProgressBar _cardProgressBar = null!;
     private Label _cardNotes = null!;
     private Button _cardActionButton = null!;
+    private Button? _cardRetreatButton;
     private Label _cardActionNote = null!;
     private Color _stockBarColor;
     private Color _progressBarColor;
@@ -692,6 +694,11 @@ public sealed partial class Hud : CanvasLayer
         _cardActionButton.Pressed += () => SelectionActionPressed?.Invoke();
         vbox.AddChild(_cardActionButton);
 
+        _cardRetreatButton = MakeButton("Retreat (R)", 0f);
+        _cardRetreatButton.Visible = false;
+        _cardRetreatButton.Pressed += () => RetreatPressed?.Invoke();
+        vbox.AddChild(_cardRetreatButton);
+
         _cardActionNote = MakeLabel(string.Empty, 11, WarningText);
         _cardActionNote.Visible = false;
         vbox.AddChild(_cardActionNote);
@@ -716,6 +723,7 @@ public sealed partial class Hud : CanvasLayer
         _cardProgressLabel.Visible = false;
         _cardProgressBar.Visible = false;
         _cardNotes.Visible = false;
+        if (_cardRetreatButton is not null) _cardRetreatButton.Visible = false;
 
         if (actionText is not null)
         {
@@ -742,9 +750,16 @@ public sealed partial class Hud : CanvasLayer
         _selectionCard.Visible = true;
     }
 
+    public void SetRetreatAvailable(bool available)
+    {
+        if (_cardRetreatButton is null) return;
+        _cardRetreatButton.Visible = available;
+    }
+
     /// <summary>Building selection card: stock, construction/upgrade progress and an upgrade button.</summary>
     public void SetBuildingCard(BuildingCardModel model)
     {
+        if (_cardRetreatButton is not null) _cardRetreatButton.Visible = false;
         _selectionTitle.Text = model.Title;
         _selectionBody.Text = model.Subtitle;
         _selectionBody.Visible = true;
@@ -1156,8 +1171,10 @@ public sealed partial class Hud : CanvasLayer
             ("Mouse wheel", "Zoom toward the cursor"),
             ("Home", "Fit the whole map on screen"),
             ("Left-click / drag", "Select squads (Shift adds or toggles)"),
-            ("Right-click", "Move selected squads"),
+            ("Right-click", "Move selected squads; right-click an enemy to focus it"),
             ("Click building / route", "Inspect it; buildings show stock and the upgrade button"),
+            ("R", "Retreat selected squads to the nearest friendly building"),
+            ("Battle banner", "Hover it to see why one side is winning"),
             ("1 \u2013 5", "Toolbar: Warehouse, Depot, Drop point, Road, Route"),
             ("Road tool (4)", "Drag along hex edges to build or repair roads"),
             ("Route tool (5)", "Click a source, then a destination; drag on the map for waypoints"),

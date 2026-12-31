@@ -92,8 +92,11 @@
     }
   ],
   "squads": [
-    { "name": "1st Foot", "owner": "player", "col": 6, "row": 10 },
-    { "name": "2nd Foot", "owner": "player", "col": 5, "row": 11 },
-    { "name": "Ashford Guard", "owner": "enemy", "col": 24, "row": 10 }
+    { "name": "1st Foot", "owner": "player", "col": 6, "row": 10, "type": "pikeman" },
+    { "name": "2nd Foot", "owner": "player", "col": 5, "row": 11, "type": "archer" },
+    { "name": "Ashford Riders", "owner": "player", "col": 8, "row": 10, "type": "cavalry" },
+    { "name": "Ashford Guard", "owner": "enemy", "col": 24, "row": 10, "type": "pikeman" },
+    { "name": "Hollow Riders", "owner": "enemy", "col": 23, "row": 10, "type": "cavalry" },
+    { "name": "Hollow Bows", "owner": "enemy", "col": 24, "row": 11, "type": "archer" }
   ]
 }

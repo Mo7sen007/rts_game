@@ -29,42 +29,48 @@
       "name": "Grass",
       "moveCost": 1000,
       "supplyCost": 1000,
-      "passable": true
+      "passable": true,
+      "defensePermille": 0
     },
     {
       "code": "F",
       "name": "Forest",
       "moveCost": 1700,
       "supplyCost": 1200,
-      "passable": true
+      "passable": true,
+      "defensePermille": 150
     },
     {
       "code": "H",
       "name": "Hills",
       "moveCost": 1400,
       "supplyCost": 1200,
-      "passable": true
+      "passable": true,
+      "defensePermille": 200
     },
     {
       "code": "M",
       "name": "Mountain",
       "moveCost": 2000,
       "supplyCost": 1500,
-      "passable": true
+      "passable": true,
+      "defensePermille": 300
     },
     {
       "code": "S",
       "name": "Swamp",
       "moveCost": 2000,
       "supplyCost": 1600,
-      "passable": true
+      "passable": true,
+      "defensePermille": -100
     },
     {
       "code": "~",
       "name": "Deep water",
       "moveCost": 1000,
       "supplyCost": 1000,
-      "passable": false
+      "passable": false,
+      "defensePermille": 0
     }
   ],
   "buildings": [
@@ -140,6 +146,57 @@
     "starveDamageEveryTicks": 50,
     "maxHealthPermille": 1000
   },
+  "combat": {
+    "damagePerSecond": 4,
+    "damageVariancePermille": 100,
+    "counterDamagePermille": 1600,
+    "counteredDamagePermille": 700,
+    "suppliedDamagePermille": 1200,
+    "suppliedDefensePermille": 900,
+    "hungryDamagePermille": 750,
+    "starvingDamagePermille": 600,
+    "routHealthPermille": 250,
+    "retreatSeconds": 3,
+    "retreatDamageTakenPermille": 1250,
+    "regenPerSecond": 2,
+    "outOfCombatSeconds": 2,
+    "battleRadius": 3
+  },
+  "squadTypes": [
+    {
+      "key": "pikeman",
+      "name": "Pikemen",
+      "foodCost": 60,
+      "timberCost": 20,
+      "speedPermille": 900,
+      "mealSize": 1,
+      "range": 1,
+      "meleeDamagePermille": 1000,
+      "counters": "cavalry"
+    },
+    {
+      "key": "cavalry",
+      "name": "Cavalry",
+      "foodCost": 90,
+      "timberCost": 30,
+      "speedPermille": 1600,
+      "mealSize": 2,
+      "range": 1,
+      "meleeDamagePermille": 1000,
+      "counters": "archer"
+    },
+    {
+      "key": "archer",
+      "name": "Archers",
+      "foodCost": 50,
+      "timberCost": 40,
+      "speedPermille": 1000,
+      "mealSize": 1,
+      "range": 3,
+      "meleeDamagePermille": 500,
+      "counters": "pikeman"
+    }
+  ],
   "logistics": {
     "wagonCapacity": 60,
     "wagonRoadSpeedPermillePerSecond": 2000,
@@ -160,7 +217,11 @@
     "townStartingFood": 300
   },
   "clock": {
-    "speedMultipliers": [1, 2, 3],
+    "speedMultipliers": [
+      1,
+      2,
+      3
+    ],
     "maxCatchUpSteps": 8
   },
   "routes": {

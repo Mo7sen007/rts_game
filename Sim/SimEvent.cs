@@ -16,6 +16,8 @@ public enum SimEventKind
     UpgradeCompleted,
     RoadDestroyed,
     RoadCompleted,
+    BattleStarted,
+    SquadRouted,
 }
 
 public sealed record SimEvent(

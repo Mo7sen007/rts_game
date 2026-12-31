@@ -11,14 +11,23 @@ public sealed class TerrainDef
     /// <summary>Supply-field cost in cost-scale units. 1000 = 1.0.</summary>
     public int SupplyCost { get; }
     public bool Passable { get; }
+    /// <summary>Damage reduction while defending on this terrain (150 = 15% less).</summary>
+    public int DefensePermille { get; }
 
-    internal TerrainDef(char code, string name, int moveCost, int supplyCost, bool passable)
+    internal TerrainDef(
+        char code,
+        string name,
+        int moveCost,
+        int supplyCost,
+        bool passable,
+        int defensePermille)
     {
         Code = code;
         Name = name;
         MoveCost = moveCost;
         SupplyCost = supplyCost;
         Passable = passable;
+        DefensePermille = defensePermille;
     }
 }
 
@@ -378,6 +387,8 @@ public sealed class Balance
     public IReadOnlyList<BuildingDef> BuildableBuildings { get; }
     public IReadOnlyDictionary<string, ExtractorDef> Extractors { get; }
     public SquadRules Squads { get; }
+    public CombatRules Combat { get; }
+    public IReadOnlyDictionary<SquadType, SquadTypeDef> SquadTypes { get; }
     public LogisticsRules Logistics { get; }
     public EconomyRules Economy { get; }
     public RoadRules Road { get; }
@@ -397,6 +408,8 @@ public sealed class Balance
         IReadOnlyList<BuildingDef> buildableBuildings,
         IReadOnlyDictionary<string, ExtractorDef> extractors,
         SquadRules squads,
+        CombatRules combat,
+        IReadOnlyDictionary<SquadType, SquadTypeDef> squadTypes,
         LogisticsRules logistics,
         EconomyRules economy,
         RoadRules road,
@@ -415,6 +428,8 @@ public sealed class Balance
         BuildableBuildings = buildableBuildings;
         Extractors = extractors;
         Squads = squads;
+        Combat = combat;
+        SquadTypes = squadTypes;
         Logistics = logistics;
         Economy = economy;
         Road = road;
@@ -461,7 +476,10 @@ public sealed class Balance
             Require(!string.IsNullOrWhiteSpace(t.Name), $"terrain '{code}' needs a name.");
             Require(t.MoveCost > 0, $"terrain '{code}' moveCost must be positive.");
             Require(t.SupplyCost > 0, $"terrain '{code}' supplyCost must be positive.");
-            terrain.Add(code, new TerrainDef(code, t.Name, t.MoveCost, t.SupplyCost, t.Passable));
+            Require(t.DefensePermille is >= -1000 and <= 900,
+                $"terrain '{code}' defensePermille must be between -1000 and 900.");
+            terrain.Add(code, new TerrainDef(
+                code, t.Name, t.MoveCost, t.SupplyCost, t.Passable, t.DefensePermille));
         }
 
         foreach (char required in new[] { 'G', 'F', 'H', 'M', 'S', '~' })
@@ -704,6 +722,105 @@ public sealed class Balance
         Require(vw.LostHexMarkAlphaPermille is >= 0 and <= 1000,
             "view.lostHexMarkAlphaPermille must be between 0 and 1000.");
 
+        // --------------------------------------------------------------- combat
+        CombatDto cb = dto.Combat ?? new CombatDto();
+        Require(cb.DamagePerSecond > 0, "combat.damagePerSecond must be positive.");
+        Require(cb.DamageVariancePermille is >= 0 and <= 500,
+            "combat.damageVariancePermille must be between 0 and 500.");
+        Require(cb.CounterDamagePermille >= 1000,
+            "combat.counterDamagePermille must be at least 1000.");
+        Require(cb.CounteredDamagePermille is >= 100 and <= 1000,
+            "combat.counteredDamagePermille must be between 100 and 1000.");
+        Require(cb.SuppliedDamagePermille >= 1000,
+            "combat.suppliedDamagePermille must be at least 1000.");
+        Require(cb.SuppliedDefensePermille is >= 100 and <= 1000,
+            "combat.suppliedDefensePermille must be between 100 and 1000.");
+        Require(cb.HungryDamagePermille is >= 0 and <= 1000,
+            "combat.hungryDamagePermille must be between 0 and 1000.");
+        Require(cb.StarvingDamagePermille is >= 0 and <= 1000,
+            "combat.starvingDamagePermille must be between 0 and 1000.");
+        Require(cb.RoutHealthPermille is >= 100 and <= 900,
+            "combat.routHealthPermille must be between 100 and 900.");
+        Require(cb.RetreatSeconds > 0, "combat.retreatSeconds must be positive.");
+        Require(cb.RetreatDamageTakenPermille >= 1000,
+            "combat.retreatDamageTakenPermille must be at least 1000.");
+        Require(cb.RegenPerSecond >= 0, "combat.regenPerSecond must not be negative.");
+        Require(cb.OutOfCombatSeconds >= 0, "combat.outOfCombatSeconds must not be negative.");
+        Require(cb.BattleRadius is >= 1 and <= 6,
+            "combat.battleRadius must be between 1 and 6.");
+
+        var combat = new CombatRules(
+            cb.DamagePerSecond,
+            cb.DamageVariancePermille,
+            cb.CounterDamagePermille,
+            cb.CounteredDamagePermille,
+            cb.SuppliedDamagePermille,
+            cb.SuppliedDefensePermille,
+            cb.HungryDamagePermille,
+            cb.StarvingDamagePermille,
+            cb.RoutHealthPermille,
+            Math.Max(1, (int)((long)cb.RetreatSeconds * ticksPerSecond)),
+            cb.RetreatDamageTakenPermille,
+            cb.RegenPerSecond,
+            (int)((long)cb.OutOfCombatSeconds * ticksPerSecond),
+            cb.BattleRadius);
+
+        // ---------------------------------------------------------- squad types
+        var squadTypes = new Dictionary<SquadType, SquadTypeDef>();
+        foreach (SquadTypeDto st in dto.SquadTypes ?? new List<SquadTypeDto>())
+        {
+            SquadType type = (st.Key ?? string.Empty).Trim().ToLowerInvariant() switch
+            {
+                "pikeman" or "pikemen" => SquadType.Pikeman,
+                "cavalry" => SquadType.Cavalry,
+                "archer" or "archers" => SquadType.Archer,
+                _ => throw new InvalidDataException(
+                    $"balance.json: unknown squad type '{st.Key}'."),
+            };
+            Require(!squadTypes.ContainsKey(type),
+                $"balance.json: duplicate squad type '{st.Key}'.");
+            Require(!string.IsNullOrWhiteSpace(st.Name), $"squadTypes[{st.Key}] needs a name.");
+            Require(st.FoodCost >= 0 && st.TimberCost >= 0,
+                $"squadTypes[{st.Key}] costs must not be negative.");
+            Require(st.SpeedPermille > 0,
+                $"squadTypes[{st.Key}].speedPermille must be positive.");
+            Require(st.MealSize is >= 1 and <= 5,
+                $"squadTypes[{st.Key}].mealSize must be between 1 and 5.");
+            Require(st.Range is >= 1 and <= 5,
+                $"squadTypes[{st.Key}].range must be between 1 and 5.");
+            Require(st.MeleeDamagePermille is >= 100 and <= 1000,
+                $"squadTypes[{st.Key}].meleeDamagePermille must be between 100 and 1000.");
+            Require(!squadTypes.ContainsKey(type), $"duplicate squad type '{st.Key}'.");
+
+            SquadType? counters = st.Counters is null
+                ? null
+                : ParseSquadType(st.Counters, $"squadTypes[{st.Key}].counters");
+            Require(counters != type, $"squadTypes[{st.Key}] cannot counter itself.");
+
+            squadTypes[type] = new SquadTypeDef(
+                type,
+                (st.Key ?? type.ToString()).Trim().ToLowerInvariant(),
+                st.Name.Trim(),
+                st.FoodCost,
+                st.TimberCost,
+                st.SpeedPermille,
+                st.MealSize,
+                st.Range,
+                st.MeleeDamagePermille,
+                counters);
+        }
+
+        Require(squadTypes.Count == 3,
+            "balance.json: squadTypes needs pikeman, cavalry and archer.");
+        foreach (SquadTypeDef def in squadTypes.Values)
+        {
+            Require(def.Counters is not null, $"squadTypes[{def.Key}] needs a countered type.");
+            SquadTypeDef countered = squadTypes[def.Counters!.Value];
+            Require(countered.CounteredBy is null,
+                $"balance.json: {countered.Key} is countered by more than one type.");
+            countered.CounteredBy = def.Type;
+        }
+
         return new Balance(
             dto.SchemaVersion,
             dto.CostScale,
@@ -723,6 +840,8 @@ public sealed class Balance
                 sq.StarveDamagePermille,
                 sq.StarveDamageEveryTicks,
                 sq.MaxHealthPermille),
+            combat,
+            squadTypes,
             new LogisticsRules(
                 lg.WagonCapacity,
                 lg.WagonRoadSpeedPermillePerSecond,
@@ -767,6 +886,17 @@ public sealed class Balance
         if (!condition) throw new InvalidDataException($"balance.json: {message}");
     }
 
+    private static SquadType ParseSquadType(string value, string context)
+    {
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "pikeman" or "pikemen" => SquadType.Pikeman,
+            "cavalry" => SquadType.Cavalry,
+            "archer" or "archers" => SquadType.Archer,
+            _ => throw new InvalidDataException($"balance.json: {context} has unknown type '{value}'."),
+        };
+    }
+
     private sealed class BalanceFileDto
     {
         public int SchemaVersion { get; set; }
@@ -784,6 +914,8 @@ public sealed class Balance
         public RoutesDto? Routes { get; set; } = new();
         public AlertDto? Alerts { get; set; } = new();
         public SupplyDto? Supply { get; set; } = new();
+        public CombatDto? Combat { get; set; } = new();
+        public List<SquadTypeDto>? SquadTypes { get; set; } = new();
     }
 
     private sealed class SimulationDto
@@ -816,6 +948,38 @@ public sealed class Balance
         public int MoveCost { get; set; }
         public int SupplyCost { get; set; }
         public bool Passable { get; set; } = true;
+        public int DefensePermille { get; set; }
+    }
+
+    private sealed class CombatDto
+    {
+        public int DamagePerSecond { get; set; } = 4;
+        public int DamageVariancePermille { get; set; } = 100;
+        public int CounterDamagePermille { get; set; } = 1600;
+        public int CounteredDamagePermille { get; set; } = 700;
+        public int SuppliedDamagePermille { get; set; } = 1200;
+        public int SuppliedDefensePermille { get; set; } = 900;
+        public int HungryDamagePermille { get; set; } = 750;
+        public int StarvingDamagePermille { get; set; } = 600;
+        public int RoutHealthPermille { get; set; } = 250;
+        public int RetreatSeconds { get; set; } = 3;
+        public int RetreatDamageTakenPermille { get; set; } = 1250;
+        public int RegenPerSecond { get; set; } = 2;
+        public int OutOfCombatSeconds { get; set; } = 2;
+        public int BattleRadius { get; set; } = 3;
+    }
+
+    private sealed class SquadTypeDto
+    {
+        public string? Key { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public int FoodCost { get; set; }
+        public int TimberCost { get; set; }
+        public int SpeedPermille { get; set; } = 1000;
+        public int MealSize { get; set; } = 1;
+        public int Range { get; set; } = 1;
+        public int MeleeDamagePermille { get; set; } = 1000;
+        public string? Counters { get; set; }
     }
 
     private sealed class BuildingDto
