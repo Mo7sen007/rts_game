@@ -13,3 +13,6 @@ Game/publish-win/
 
 # Large third-party asset packs (kept on disk, not committed)
 Game/assets/
+
+# Audit scratchpad (intentionally untracked)
+COMBAT_AUDIT.md
