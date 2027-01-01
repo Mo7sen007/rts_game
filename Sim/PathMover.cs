@@ -19,10 +19,20 @@ internal sealed class PathMover
 
     internal void SetPath(IReadOnlyList<Hex> path, Func<Hex, Hex, int> progressCost)
     {
+        // Re-planning mid-step must not rewind the visual position to the
+        // last completed hex. Carry the same fraction of progress onto the
+        // new first step; this removes the "snap back" when a destination
+        // changes or a wagon route is recalculated.
+        int newCost = path.Count == 0 ? 0 : progressCost(Position, path[0]);
+        int carry = 0;
+        if (_path.Count > 0 && newCost > 0 && CurrentStepCost > 0)
+            carry = (int)Math.Clamp(
+                (long)StepProgress * newCost / CurrentStepCost, 0, newCost);
+
         _path.Clear();
         _path.AddRange(path);
-        StepProgress = 0;
-        CurrentStepCost = _path.Count == 0 ? 0 : progressCost(Position, _path[0]);
+        StepProgress = carry;
+        CurrentStepCost = newCost;
     }
 
     internal void ClearPath()

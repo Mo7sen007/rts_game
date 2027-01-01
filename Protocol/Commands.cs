@@ -27,6 +27,7 @@ public enum CommandKind
     DropRequest = 18,
     CombineSquads = 19,
     SplitSquads = 20,
+    DestroyRoad = 21,
 }
 
 /// <summary>Plain axial coordinate used on the wire; the sim's Hex is internal.</summary>
@@ -62,6 +63,7 @@ public readonly record struct HexDto(int Q, int R)
 /// - DropRequest: Values = [source building id], Hexes = [target]
 /// - CombineSquads: Ids = squad ids to combine into one moving group
 /// - SplitSquads: Ids = squad ids whose combined groups should be split
+/// - DestroyRoad: Hexes = [edge A, edge B] of an active dynamic road
 /// </summary>
 public sealed class GameCommand
 {

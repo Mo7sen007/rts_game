@@ -63,6 +63,29 @@ public sealed class ExtractorPlacementTests
     }
 
     [Fact]
+    public void Place_FarmsAndLoggingPostsNeedOneEmptyHexBetweenThem()
+    {
+        Simulation sim = Sim();
+
+        Assert.True(sim.TryPlaceExtractor("farm", H(0, 0), Faction.Player,
+            out _, out BuildRejection rejection));
+        Assert.Equal(BuildRejection.None, rejection);
+
+        // A logging post on the neighbouring forest hex is too close.
+        ExtractorPreview? touching = sim.PreviewExtractor("lumber", H(1, 0), Faction.Player);
+        Assert.Equal(BuildRejection.TooCloseToExtractor, touching!.Rejection);
+        Assert.False(sim.TryPlaceExtractor("lumber", H(1, 0), Faction.Player,
+            out _, out BuildRejection tooClose));
+        Assert.Equal(BuildRejection.TooCloseToExtractor, tooClose);
+
+        // One empty hex between them is enough.
+        ExtractorPreview? spaced = sim.PreviewExtractor("farm", H(3, 0), Faction.Player);
+        Assert.True(spaced!.Legal);
+        Assert.True(sim.TryPlaceExtractor("farm", H(3, 0), Faction.Player,
+            out _, out _));
+    }
+
+    [Fact]
     public void Place_FarmCostsTimberBuildsThenProducesAndShips()
     {
         Simulation sim = Sim();

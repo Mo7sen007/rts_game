@@ -120,7 +120,7 @@ public static class BuildToolRules
         foreach (Building building in sim.Buildings)
         {
             if (building.Owner != owner || !building.IsComplete) continue;
-            if (building.Def.Key is not ("town" or "warehouse" or "depot")) continue;
+            if (building.Def.Key is not ("town" or "settlement" or "warehouse" or "depot")) continue;
             if (building.FoodStock >= foodCost)
                 return new ToolAvailability(true, string.Empty);
         }

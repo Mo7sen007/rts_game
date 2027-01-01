@@ -9,6 +9,8 @@ public enum AlertKind
     BattleStarted,
     SquadRouted,
     BuildingDestroyed,
+    BuildingCaptured,
+    RoadCaptured,
 }
 
 /// <summary>A player-facing alert. The UI shows the latest and can jump to its hex.</summary>

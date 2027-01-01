@@ -211,6 +211,27 @@ public sealed class CombineSplitTests
     }
 
     [Fact]
+    public void ReissuedMoveKeepsStepProgressInsteadOfSnappingBack()
+    {
+        var sim = TestData.MakeSimulation(
+            Row(30),
+            typedSquads: new[] { ("Pike", 0, 0, "pikeman") });
+        Squad pike = Player(sim, "Pike");
+
+        Assert.True(sim.IssueGroupMove(
+            new[] { pike.Id }, H(20, 0), Faction.Player, SquadMoveMode.Move));
+        for (int i = 0; i < 4; i++) sim.Step();
+        int before = pike.StepProgress;
+        Assert.True(before > 0);
+
+        // Changing the destination mid-step must not reset the visible
+        // interpolation to the last completed hex.
+        Assert.True(sim.IssueGroupMove(
+            new[] { pike.Id }, H(4, 0), Faction.Player, SquadMoveMode.Move));
+        Assert.True(pike.StepProgress > 0);
+    }
+
+    [Fact]
     public void CombinedGroupsAreHashedAndSplitCommandsValidate()
     {
         var sim = TestData.MakeSimulation(

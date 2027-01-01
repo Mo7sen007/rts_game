@@ -19,6 +19,8 @@ public enum SimEventKind
     BattleStarted,
     SquadRouted,
     BuildingDestroyed,
+    BuildingCaptured,
+    RoadCaptured,
     RecruitQueued,
     RecruitCompleted,
     RecruitCancelled,

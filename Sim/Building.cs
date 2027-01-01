@@ -8,7 +8,7 @@ public sealed class Building
 {
     public int Id { get; }
     public BuildingDef Def { get; private set; }
-    public Faction Owner { get; }
+    public Faction Owner { get; private set; }
     public Hex Position { get; }
 
     public int FoodStock { get; private set; }
@@ -28,6 +28,11 @@ public sealed class Building
     public bool HasIncomingRoute { get; private set; }
     /// <summary>Hysteresis state for the low-stock alert.</summary>
     internal bool LowStockArmed { get; set; }
+
+    /// <summary>Ticks an enemy squad has occupied this building without defenders.</summary>
+    public int CaptureProgressTicks { get; private set; }
+    /// <summary>Faction currently occupying this building for a capture.</summary>
+    public Faction CapturingFaction { get; private set; } = Faction.Neutral;
 
     public BuildingDef? UpgradeToDef { get; private set; }
     public int UpgradeRemainingTicks { get; private set; }
@@ -154,6 +159,34 @@ public sealed class Building
         UpgradeTotalTicks = 0;
         UpgradeRequiresSquad = false;
         return true;
+    }
+
+    internal void SetCapturing(Faction faction) => CapturingFaction = faction;
+
+    internal void AdvanceCapture(int maxTicks) =>
+        CaptureProgressTicks = Math.Min(maxTicks, CaptureProgressTicks + 1);
+
+    internal void ResetCaptureProgress()
+    {
+        CaptureProgressTicks = 0;
+        CapturingFaction = Faction.Neutral;
+    }
+
+    /// <summary>Hands the building to a capturing faction, cancelling its orders and queues.</summary>
+    internal void CaptureBy(Faction newOwner)
+    {
+        Owner = newOwner;
+        CaptureProgressTicks = 0;
+        CapturingFaction = Faction.Neutral;
+        UpgradeToDef = null;
+        UpgradeRemainingTicks = 0;
+        UpgradeTotalTicks = 0;
+        UpgradeRequiresSquad = false;
+        _recruitQueue.Clear();
+        RallyPoint = null;
+        IsLinked = false;
+        HasIncomingRoute = false;
+        FoodStock = Math.Min(FoodStock, Def.FoodStock);
     }
 
     public double UpgradeProgress => UpgradeTotalTicks <= 0

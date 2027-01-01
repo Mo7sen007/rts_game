@@ -132,7 +132,7 @@ public sealed class CombatBalanceReportTests
 
     private sealed record FightResult(
         string Winner,
-        int FirstRoutTick,
+        int FirstDeathTick,
         int DecisionTick,
         double WinnerHealthHp,
         double WinnerMaxHp,
@@ -145,8 +145,7 @@ public sealed class CombatBalanceReportTests
         int playerMax = playerIds.Sum(id => sim.GetSquad(id)?.MaxHealthPermille ?? 0);
         int enemyMax = enemyIds.Sum(id => sim.GetSquad(id)?.MaxHealthPermille ?? 0);
 
-        // A squad that dies or routs once is out of the fight for good, even if
-        // a routed squad later reaches a town and stops routing.
+        // A squad that dies once is out of the fight for good.
         var playersOut = new HashSet<int>();
         var enemiesOut = new HashSet<int>();
 
@@ -156,7 +155,7 @@ public sealed class CombatBalanceReportTests
             {
                 if (outSet.Contains(id)) continue;
                 Squad? squad = sim.GetSquad(id);
-                if (squad is null || !squad.IsAlive || squad.IsRouting)
+                if (squad is null || !squad.IsAlive)
                     outSet.Add(id);
             }
         }
@@ -186,8 +185,8 @@ public sealed class CombatBalanceReportTests
         else if (pFight && eFight) winner = "capped";
         else winner = "draw";
 
-        int firstRout = sim.Events
-            .Where(e => e.Kind == SimEventKind.SquadRouted)
+        int firstDeath = sim.Events
+            .Where(e => e.Kind == SimEventKind.SquadDied)
             .Select(e => (int)e.Tick)
             .DefaultIfEmpty(-1)
             .Min();
@@ -209,7 +208,7 @@ public sealed class CombatBalanceReportTests
             _ => 0,
         }) / 10.0;
 
-        return new FightResult(winner, firstRout, (int)sim.TickCount, healthHp, maxHp, capped);
+        return new FightResult(winner, firstDeath, (int)sim.TickCount, healthHp, maxHp, capped);
     }
 
     [Fact]
@@ -228,8 +227,8 @@ public sealed class CombatBalanceReportTests
         sb.AppendLine("# Equal-cost combat matchups");
         sb.AppendLine();
         sb.AppendLine("Cost = food + timber + iron. Counts are chosen to minimise the cost gap " +
-                      "(max 12 squads each). First rout = tick of the first SquadRouted event; " +
-                      "Decided = tick when one side had no non-routing squads left. " +
+                      "(max 12 squads each). First death = tick of the first SquadDied event; " +
+                      "Decided = tick when one side had no living squads left. " +
                       "Cap = 6000 ticks (10 min).");
         sb.AppendLine();
 
@@ -244,7 +243,7 @@ public sealed class CombatBalanceReportTests
             Balance balance = Variant(charge, brace);
             sb.AppendLine($"## {label}");
             sb.AppendLine();
-            sb.AppendLine("| Matchup | Winner | First rout (s) | Decided (s) | Winner HP left |");
+            sb.AppendLine("| Matchup | Winner | First death (s) | Decided (s) | Winner HP left |");
             sb.AppendLine("|---|---|---|---|---|");
             for (int i = 0; i < types.Length; i++)
             {
@@ -256,15 +255,15 @@ public sealed class CombatBalanceReportTests
                     Simulation sim = MakeArena(balance, a, countA, b, countB);
                     FightResult result = RunFight(sim);
                     string matchup = $"{countA} {Name(a)} vs {countB} {Name(b)}";
-                    string firstRout = result.FirstRoutTick < 0
+                    string firstDeath = result.FirstDeathTick < 0
                         ? "none"
-                        : $"{result.FirstRoutTick / 10.0:0.0}";
+                        : $"{result.FirstDeathTick / 10.0:0.0}";
                     string hp = result.Winner == "A" || result.Winner == "B"
                         ? $"{result.WinnerHealthHp:0.0}/{result.WinnerMaxHp:0.0} HP " +
                           $"({result.WinnerHealthHp / Math.Max(1, result.WinnerMaxHp) * 100:0}%)"
                         : "-";
                     sb.AppendLine(
-                        $"| {matchup} | {result.Winner} | {firstRout} | " +
+                        $"| {matchup} | {result.Winner} | {firstDeath} | " +
                         $"{result.DecisionTick / 10.0:0.0} | {hp} |");
                 }
             }

@@ -14,6 +14,7 @@ public enum BuildRejection
     NotEnoughTimber,
     TerrainMismatch,
     RequiresWarehouse,
+    TooCloseToExtractor,
 }
 
 /// <summary>

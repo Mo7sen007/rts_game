@@ -75,14 +75,21 @@ public sealed class Simulation
     private readonly Queue<Squad> _clusterQueue = new();
     private readonly List<Shipment> _shipmentOrderCache = new();
     private bool _shipmentOrderDirty = true;
-    private readonly Dictionary<Faction, int> _captureProgress = new();
+    private bool _roadsChangedThisStep;
 
-    /// <summary>Set when a faction captures the enemy town; the sim then freezes.</summary>
+    /// <summary>Set when a faction captures the enemy capital; the sim then freezes.</summary>
     public Faction? Winner { get; private set; }
 
-    /// <summary>Capture progress (ticks) against the given defender's town.</summary>
-    public int CaptureProgressTicks(Faction defender) =>
-        _captureProgress.TryGetValue(defender, out int ticks) ? ticks : 0;
+    /// <summary>Capture progress (ticks) against the given defender's capital, if any.</summary>
+    public int CaptureProgressTicks(Faction defender)
+    {
+        foreach (Building building in _buildings)
+        {
+            if (building.Owner == defender && building.Def.IsCapital)
+                return building.CaptureProgressTicks;
+        }
+        return 0;
+    }
 
     /// <summary>Optional wall-clock profiling (debug only; never affects decisions).</summary>
     public bool PerfEnabled { get; set; }
@@ -562,6 +569,10 @@ public sealed class Simulation
             case CommandKind.SplitSquads:
                 IssueSplitSquads(command.Ids, owner);
                 return;
+            case CommandKind.DestroyRoad:
+                if (command.Hexes.Length < 2) return;
+                IssueDestroyRoad(owner, new HexEdge(ToHex(command.Hexes[0]), ToHex(command.Hexes[1])));
+                return;
         }
     }
 
@@ -642,6 +653,8 @@ public sealed class Simulation
             h.AddInt(building.ConstructionRemainingTicks);
             h.AddBool(building.IsLinked);
             h.AddBool(building.HasIncomingRoute);
+            h.AddInt(building.CaptureProgressTicks);
+            h.AddInt((int)building.CapturingFaction);
             h.AddString(building.UpgradeToDef?.Key);
             h.AddInt(building.UpgradeRemainingTicks);
             h.AddInt(building.UpgradeTotalTicks);
@@ -807,12 +820,6 @@ public sealed class Simulation
                 h.AddInt(item.Cost);
                 h.AddInt(item.Ticks);
             }
-        }
-
-        foreach (Faction faction in new[] { Faction.Player, Faction.Enemy })
-        {
-            h.AddInt((int)faction);
-            h.AddInt(CaptureProgressTicks(faction));
         }
 
         foreach (int id in _engagedLastTick.OrderBy(id => id))
@@ -984,13 +991,22 @@ public sealed class Simulation
             PerfSamples++;
         }
         TickRecruiting();
-        TickCapture();
+        if (TickCapture())
+        {
+            supplyDirty = true;
+            networkChanged = true;
+        }
 
         if (TickRoadProjects())
             networkChanged = true;
 
         if (TickSabotage())
             networkChanged = true;
+        if (_roadsChangedThisStep)
+        {
+            networkChanged = true;
+            _roadsChangedThisStep = false;
+        }
 
         if (networkChanged)
             UpdateAllShipmentRoutes();
@@ -1594,15 +1610,8 @@ public sealed class Simulation
         {
             if (!squad.IsAlive) continue;
 
-            if (!squad.IsRouting &&
-                squad.HealthPermille > RoutThreshold(squad))
-                squad.RearmRout();
-
-            if (!squad.IsRouting &&
-                squad.RoutArmed &&
-                squad.HealthPermille <= RoutThreshold(squad))
-                TryRout(squad);
-
+            // Squads no longer auto-rout when losing. They either die or the
+            // player explicitly orders a retreat.
             HealOutOfCombat(squad);
         }
     }
@@ -1682,7 +1691,7 @@ public sealed class Simulation
             if (!building.IsComplete ||
                 building.IsDestroyed ||
                 building.Owner != squad.Owner ||
-                building.Def.Key != "town")
+                !building.Def.IsSettlement)
                 continue;
             if (squad.Position.DistanceTo(building.Position) <= radius) return true;
         }
@@ -1701,7 +1710,7 @@ public sealed class Simulation
                 squad.ClearFocusBuilding();
         }
 
-        if (building.Def.Key == "town")
+        if (building.Def.IsSettlement)
         {
             building.ClearRecruitQueue();
             building.SetRallyPoint(null);
@@ -1918,14 +1927,11 @@ public sealed class Simulation
     private int TicksToRout(Squad target, int damageMilliPermille)
     {
         if (damageMilliPermille <= 0) return int.MaxValue;
-        int remaining = Math.Max(1, target.HealthPermille - RoutThreshold(target));
+        int remaining = Math.Max(1, target.HealthPermille);
         long hits = ((long)remaining * 1000L + damageMilliPermille - 1) / damageMilliPermille;
         long ticks = hits * Balance.Combat.AttackIntervalTicks;
         return (int)Math.Min(int.MaxValue, ticks);
     }
-
-    private int RoutThreshold(Squad squad) =>
-        squad.MaxHealthPermille * Balance.Combat.RoutHealthPermille / 1000;
 
     /// <summary>
     /// True while a pikeman has stood still long enough to brace against a charge.
@@ -1945,106 +1951,6 @@ public sealed class Simulation
         // 1 HP = 10 health-permille, so 2 HP/s is 20 permille/s.
         int perTick = Balance.Combat.RegenPerSecond * 10 / Balance.TicksPerSecond;
         squad.Heal(Math.Max(0, perTick));
-    }
-
-    private void TryRout(Squad squad)
-    {
-        Building? destination = FindFriendlyFallback(squad, out PathResult? path);
-        if (destination is null || path is null)
-        {
-            // No reachable friendly building: flee away from the nearest enemy.
-            if (!FindFleeFromEnemyPath(squad, out path) || path is null) return;
-
-            squad.BeginRout(0);
-            squad.SetPath(path.Path, SquadProgressCost);
-            squad.IsHeadingToSupply = false;
-            squad.ClearFocusTarget();
-
-            Emit(SimEventKind.SquadRouted, squad.Owner, squad.Name, squad.Position);
-            if (squad.Owner == Faction.Player)
-                AddAlert(
-                    AlertKind.SquadRouted,
-                    $"{squad.Name} is routing away from the enemy",
-                    squad.Position);
-            return;
-        }
-
-        squad.BeginRout(destination.Id);
-        squad.SetPath(path.Path, SquadProgressCost);
-        squad.IsHeadingToSupply = false;
-        squad.ClearFocusTarget();
-
-        Emit(SimEventKind.SquadRouted, squad.Owner, squad.Name, squad.Position);
-        if (squad.Owner == Faction.Player)
-            AddAlert(
-                AlertKind.SquadRouted,
-                $"{squad.Name} is routing to {destination.Def.Name}",
-                squad.Position);
-    }
-
-    /// <summary>
-    /// Finds a reachable hex farther from the nearest enemy, used when a squad
-    /// routs with no friendly building to fall back to. Deterministic ordering:
-    /// greatest distance from the enemy, then closest to the squad, then q/r.
-    /// </summary>
-    private bool FindFleeFromEnemyPath(Squad squad, out PathResult? path)
-    {
-        path = null;
-
-        Squad? nearestEnemy = null;
-        int nearestDistance = int.MaxValue;
-        foreach (Squad other in _squads)
-        {
-            if (!other.IsAlive ||
-                other.Owner == squad.Owner ||
-                other.Owner == Faction.Neutral)
-                continue;
-            int distance = squad.Position.DistanceTo(other.Position);
-            if (distance < nearestDistance ||
-                (distance == nearestDistance &&
-                 (nearestEnemy is null || other.Id < nearestEnemy.Id)))
-            {
-                nearestEnemy = other;
-                nearestDistance = distance;
-            }
-        }
-        if (nearestEnemy is null) return false;
-
-        int radius = Balance.Combat.RoutFleeRadius;
-        var candidates = new List<(Hex Hex, int EnemyDistance, int OwnDistance)>();
-        for (int dq = -radius; dq <= radius; dq++)
-        {
-            for (int dr = -radius; dr <= radius; dr++)
-            {
-                if (new Hex(0, 0).DistanceTo(new Hex(dq, dr)) > radius) continue;
-                if (dq == 0 && dr == 0) continue;
-                var hex = new Hex(squad.Position.Q + dq, squad.Position.R + dr);
-                if (!Map.Contains(hex) || !Map.IsPassable(hex)) continue;
-                int enemyDistance = hex.DistanceTo(nearestEnemy.Position);
-                if (enemyDistance <= nearestDistance) continue;
-                candidates.Add((hex, enemyDistance, hex.DistanceTo(squad.Position)));
-            }
-        }
-
-        candidates.Sort((a, b) =>
-        {
-            int byEnemy = b.EnemyDistance.CompareTo(a.EnemyDistance);
-            if (byEnemy != 0) return byEnemy;
-            int byOwn = a.OwnDistance.CompareTo(b.OwnDistance);
-            if (byOwn != 0) return byOwn;
-            int byQ = a.Hex.Q.CompareTo(b.Hex.Q);
-            return byQ != 0 ? byQ : a.Hex.R.CompareTo(b.Hex.R);
-        });
-
-        foreach ((Hex hex, _, _) in candidates)
-        {
-            PathResult? candidate = _pathfinder.FindPath(squad.Position, hex);
-            if (candidate is null) continue;
-            path = candidate;
-            return true;
-        }
-
-        return false;
     }
 
     /// <summary>Nearest friendly building with a valid path, used by routs and retreats.</summary>
@@ -2193,53 +2099,76 @@ public sealed class Simulation
 
     // ------------------------------------------------------------ capture
 
-    private void TickCapture()
+    /// <summary>
+    /// Captures buildings by occupation. An enemy squad alone on a building
+    /// hex for <see cref="AiRules.CaptureTicks"/> flips its ownership. Any
+    /// defending squad on the hex, or the attacker leaving, resets progress.
+    /// Capturing a capital wins the match.
+    /// </summary>
+    private bool TickCapture()
     {
-        if (Winner is not null) return;
+        if (Winner is not null) return false;
 
-        foreach (Faction defender in new[] { Faction.Player, Faction.Enemy })
+        bool changed = false;
+        int captureTicks = Balance.Ai.CaptureTicks;
+        foreach (Building building in _buildings.ToList())
         {
-            Faction attacker = defender == Faction.Player ? Faction.Enemy : Faction.Player;
-            Hex? townHex = null;
-            foreach (MapSite site in Map.Sites)
+            if (!building.IsComplete || building.IsDestroyed ||
+                building.Owner is not (Faction.Player or Faction.Enemy))
             {
-                if (site.Kind == MapSiteKind.Town && site.Owner == defender)
-                {
-                    townHex = site.Position;
-                    break;
-                }
+                building.ResetCaptureProgress();
+                continue;
             }
-            if (townHex is not { } target) continue;
 
-            bool anyAttacker = false;
-            bool anyDefender = false;
+            Faction? attacker = null;
+            bool defenderPresent = false;
             foreach (Squad squad in _squads)
             {
-                if (!squad.IsAlive) continue;
-                if (squad.Position.DistanceTo(target) > 1) continue;
-                if (squad.Owner == attacker) anyAttacker = true;
-                else if (squad.Owner == defender) anyDefender = true;
-            }
-
-            int progress = CaptureProgressTicks(defender);
-            if (anyAttacker && !anyDefender)
-            {
-                progress++;
-                if (progress >= Balance.Ai.CaptureTicks)
+                if (!squad.IsAlive || squad.Position != building.Position) continue;
+                if (squad.IsRouting || squad.IsRetreating) continue;
+                if (squad.Owner == building.Owner)
                 {
-                    _captureProgress[defender] = progress;
-                    Winner = attacker;
-                    Emit(SimEventKind.MatchWon, attacker, "Victory", target);
-                    return;
+                    defenderPresent = true;
+                    break;
                 }
-            }
-            else if (!anyAttacker && progress > 0)
-            {
-                progress--;
+                if (squad.Owner != Faction.Neutral)
+                    attacker = squad.Owner;
             }
 
-            _captureProgress[defender] = progress;
+            if (defenderPresent || attacker is null)
+            {
+                if (building.CaptureProgressTicks > 0)
+                    building.ResetCaptureProgress();
+                continue;
+            }
+
+            if (building.CapturingFaction != attacker)
+                building.ResetCaptureProgress();
+
+            Faction capturer = attacker.Value;
+            building.SetCapturing(capturer);
+            building.AdvanceCapture(captureTicks);
+            if (building.CaptureProgressTicks < captureTicks) continue;
+
+            Faction oldOwner = building.Owner;
+            bool wasCapital = building.Def.IsCapital;
+            string name = building.Def.Name;
+            Hex position = building.Position;
+            building.CaptureBy(capturer);
+            changed = true;
+
+            Emit(SimEventKind.BuildingCaptured, capturer, name, position);
+            if (oldOwner == Faction.Player)
+                AddAlert(AlertKind.BuildingCaptured, $"{name} was captured!", position);
+
+            if (wasCapital)
+            {
+                Winner = capturer;
+                Emit(SimEventKind.MatchWon, capturer, "Victory", position);
+                return true;
+            }
         }
+        return changed;
     }
 
     // ------------------------------------------------------------ combat orders
@@ -2424,6 +2353,13 @@ public sealed class Simulation
                 return PlanCombine(command.Ids, owner).Count;
             case CommandKind.SplitSquads:
                 return PreviewSplitCount(command.Ids, owner);
+            case CommandKind.DestroyRoad:
+            {
+                if (command.Hexes.Length < 2) return 0;
+                RoadSegment? segment = Roads.SegmentAt(
+                    new HexEdge(ToHex(command.Hexes[0]), ToHex(command.Hexes[1])));
+                return segment is { State: RoadSegmentState.Active } ? 1 : 0;
+            }
             default:
                 return 0;
         }
@@ -2453,7 +2389,7 @@ public sealed class Simulation
         int queued = 0;
         foreach (Building building in _buildings)
         {
-            if (building.Owner == owner && building.Def.Key == "town")
+            if (building.Owner == owner && building.Def.IsSettlement)
                 queued += building.RecruitQueue.Count;
         }
         return queued;
@@ -2491,7 +2427,7 @@ public sealed class Simulation
         RecruitRejection rejection = RecruitRejection.None;
         if (town.Owner != owner)
             rejection = RecruitRejection.WrongOwner;
-        else if (town.Def.Key != "town")
+        else if (!town.Def.IsSettlement)
             rejection = RecruitRejection.NotTown;
         else if (!town.IsComplete)
             rejection = RecruitRejection.NotComplete;
@@ -2576,7 +2512,7 @@ public sealed class Simulation
         Building? town = GetBuilding(townId);
         if (town is null ||
             town.Owner != owner ||
-            town.Def.Key != "town" ||
+            !town.Def.IsSettlement ||
             town.RecruitQueue.Count == 0)
             return false;
 
@@ -2597,7 +2533,7 @@ public sealed class Simulation
         Building? town = GetBuilding(townId);
         if (town is null ||
             town.Owner != owner ||
-            town.Def.Key != "town" ||
+            !town.Def.IsSettlement ||
             !town.IsComplete)
             return false;
 
@@ -2616,7 +2552,7 @@ public sealed class Simulation
     private void TickRecruiting()
     {
         foreach (Building town in _buildings
-                     .Where(b => b.Def.Key == "town" && b.RecruitQueue.Count > 0)
+                     .Where(b => b.Def.IsSettlement && b.RecruitQueue.Count > 0)
                      .OrderBy(b => b.Id)
                      .ToList())
         {
@@ -2979,32 +2915,36 @@ public sealed class Simulation
             if (segment.State != RoadSegmentState.Active) continue;
             if (segment.Owner == Faction.Neutral) continue;
 
-            bool saboteurPresent = false;
+            Faction? attacker = null;
             foreach (Squad squad in _squads)
             {
-                if (!squad.IsAlive || squad.Owner == segment.Owner || squad.Owner == Faction.Neutral)
+                if (!squad.IsAlive || squad.Owner == segment.Owner ||
+                    squad.Owner == Faction.Neutral)
                     continue;
                 if (squad.Position == segment.Edge.A || squad.Position == segment.Edge.B)
                 {
-                    saboteurPresent = true;
+                    attacker = squad.Owner;
                     break;
                 }
             }
 
-            if (!saboteurPresent)
+            if (attacker is null)
             {
                 segment.SabotageProgress = 0;
                 continue;
             }
 
             if (IsGuarded(segment.Edge, segment.Owner))
-                continue; // a guarding squad freezes sabotage progress
+                continue; // a guarding squad freezes capture progress
 
             segment.SabotageProgress++;
             if (segment.SabotageProgress < segment.SabotageTicks)
                 continue;
 
-            segment.State = RoadSegmentState.Destroyed;
+            // Roads are captured, not destroyed automatically. Wrecking a
+            // road is a deliberate player command (see IssueDestroyRoad).
+            Faction oldOwner = segment.Owner;
+            segment.Owner = attacker.Value;
             segment.SabotageProgress = 0;
             segment.IsCurrentWork = false;
             segment.IsRepair = false;
@@ -3013,15 +2953,44 @@ public sealed class Simulation
             changed = true;
 
             Hex at = Map.IsPassable(segment.Edge.A) ? segment.Edge.A : segment.Edge.B;
-            Emit(SimEventKind.RoadDestroyed, segment.Owner, "road", at);
-            if (segment.Owner == Faction.Player)
+            Emit(SimEventKind.RoadCaptured, attacker.Value, "road", at);
+            if (oldOwner == Faction.Player)
             {
                 var (col, row) = at.ToOddROffset();
-                AddAlert(AlertKind.RoadDestroyed, $"Road destroyed near ({col},{row})", at);
+                AddAlert(AlertKind.RoadCaptured, $"Road captured near ({col},{row})", at);
             }
         }
 
         return changed;
+    }
+
+    /// <summary>
+    /// Deliberately destroys an active dynamic road segment. Roads are never
+    /// wrecked automatically; players can capture and use them instead.
+    /// </summary>
+    internal bool IssueDestroyRoad(Faction owner, HexEdge edge)
+    {
+        RoadSegment? segment = Roads.SegmentAt(edge);
+        if (segment is null || segment.State != RoadSegmentState.Active)
+            return false;
+
+        Faction oldOwner = segment.Owner;
+        segment.State = RoadSegmentState.Destroyed;
+        segment.SabotageProgress = 0;
+        segment.IsCurrentWork = false;
+        segment.IsRepair = false;
+        segment.BuildTicksRemaining = 0;
+        Roads.Touch();
+        _roadsChangedThisStep = true;
+
+        Hex at = Map.IsPassable(edge.A) ? edge.A : edge.B;
+        Emit(SimEventKind.RoadDestroyed, owner, "road", at);
+        if (oldOwner == Faction.Player)
+        {
+            var (col, row) = at.ToOddROffset();
+            AddAlert(AlertKind.RoadDestroyed, $"Road destroyed near ({col},{row})", at);
+        }
+        return true;
     }
 
     /// <summary>
@@ -3132,17 +3101,17 @@ public sealed class Simulation
         else
         {
             if (sourceBuilding!.Owner != owner) return ShipmentRejection.WrongOwner;
-            if (!sourceBuilding.IsComplete || sourceBuilding.Def.Key is not ("town" or "warehouse"))
+            if (!sourceBuilding.IsComplete || sourceBuilding.Def.Key is not ("town" or "settlement" or "warehouse"))
                 return ShipmentRejection.SourceNotUsable;
         }
 
         if (destination.Owner != owner) return ShipmentRejection.WrongOwner;
-        if (destination.Def.Key is not ("town" or "warehouse" or "depot" or "camp"))
+        if (destination.Def.Key is not ("town" or "settlement" or "warehouse" or "depot" or "camp"))
             return ShipmentRejection.DestinationNotUsable;
 
         if (source.IsExtractor)
         {
-            if (destination.Def.Key is not ("town" or "warehouse"))
+            if (destination.Def.Key is not ("town" or "settlement" or "warehouse"))
                 return ShipmentRejection.DestinationNotUsable;
         }
         else
@@ -3165,15 +3134,15 @@ public sealed class Simulation
         return building is not null &&
                building.Owner == owner &&
                building.IsComplete &&
-               building.Def.Key is "town" or "warehouse";
+               building.Def.Key is "town" or "settlement" or "warehouse";
     }
 
     public bool IsValidShipmentDestination(Faction owner, RouteEndpoint source, Building destination)
     {
         if (destination.Owner != owner) return false;
-        if (destination.Def.Key is not ("town" or "warehouse" or "depot" or "camp")) return false;
+        if (destination.Def.Key is not ("town" or "settlement" or "warehouse" or "depot" or "camp")) return false;
         if (source.IsExtractor)
-            return destination.Def.Key is "town" or "warehouse";
+            return destination.Def.Key is "town" or "settlement" or "warehouse";
         return destination.Id != source.BuildingId;
     }
 
@@ -3830,7 +3799,7 @@ public sealed class Simulation
                 continue;
             }
 
-            if (building.Def.Key == "town")
+            if (building.Def.IsSettlement)
             {
                 building.SetRouteState(true, true);
                 continue;
@@ -4143,7 +4112,7 @@ public sealed class Simulation
             if (source is null ||
                 source.Owner != owner ||
                 !source.IsComplete ||
-                source.Def.Key is not ("town" or "warehouse" or "depot"))
+                source.Def.Key is not ("town" or "settlement" or "warehouse" or "depot"))
             {
                 source = null;
                 rejection = DropRejection.SourceNotUsable;
@@ -4277,7 +4246,7 @@ public sealed class Simulation
             if (building.Owner != owner ||
                 !building.IsComplete ||
                 building.FoodStock < foodCost ||
-                building.Def.Key is not ("town" or "warehouse" or "depot"))
+                building.Def.Key is not ("town" or "settlement" or "warehouse" or "depot"))
                 continue;
 
             hadFoodCandidate = true;
@@ -5320,6 +5289,20 @@ public sealed class Simulation
         if (ExtractorAt(target) is not null) return BuildRejection.OccupiedBySite;
         if (_dropWagons.Any(d => d.Target == target)) return BuildRejection.PendingDrop;
         if (_squads.Any(s => s.IsAlive && s.Position == target)) return BuildRejection.OccupiedBySquad;
+
+        // Farms and logging posts claim their hex and all six neighbours:
+        // no other farm/logging post may be placed within one hex.
+        if (def.Resource is ResourceType.Food or ResourceType.Timber)
+        {
+            foreach (Extractor extractor in _extractors)
+            {
+                if (extractor.Def.Resource is not (ResourceType.Food or ResourceType.Timber))
+                    continue;
+                if (extractor.Position.DistanceTo(target) <= 1)
+                    return BuildRejection.TooCloseToExtractor;
+            }
+        }
+
         if (!GetEconomy(owner).CanAfford(def.TimberCost)) return BuildRejection.NotEnoughTimber;
         return BuildRejection.None;
     }

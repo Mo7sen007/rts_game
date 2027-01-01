@@ -60,6 +60,7 @@ public sealed partial class BuildingView : Node2D
         return key switch
         {
             "town" => 0.80f,
+            "settlement" => 0.80f,
             "warehouse" => 0.76f,
             "depot" => 0.78f,
             "camp" => 0.94f,
@@ -73,7 +74,7 @@ public sealed partial class BuildingView : Node2D
         projection.HexToScreen(building.Position, BadgeLift(building));
 
     public static float PickRadius(Building building) =>
-        building.Def.Key == "town" ? DefaultPickRadius + 4f : DefaultPickRadius;
+        building.Def.IsCapital ? DefaultPickRadius + 4f : DefaultPickRadius;
 
     /// <summary>
     /// Click score for a building under the tilted camera. The badge floats above
@@ -130,7 +131,7 @@ public sealed partial class BuildingView : Node2D
     {
         Vector2 anchor = BadgeScreen(_projection!, building);
         Color team = TokenArt.Team(building.Owner);
-        bool isTown = building.Def.Key == "town";
+        bool isTown = building.Def.IsSettlement;
         bool isDropPoint = building.Def.Key == "drop_point";
         bool complete = building.IsComplete;
         float radius = isTown ? 14f : 12f;
@@ -169,6 +170,15 @@ public sealed partial class BuildingView : Node2D
 
         float barTop = anchor.Y + radius + 6f;
         DrawStockBar(anchor, building, barTop);
+
+        if (building.CaptureProgressTicks > 0 && _sim is not null)
+        {
+            int captureTicks = Math.Max(1, _sim.Balance.Ai.CaptureTicks);
+            float fraction = Mathf.Clamp((float)building.CaptureProgressTicks / captureTicks, 0f, 1f);
+            Color capturer = TokenArt.Team(building.CapturingFaction);
+            DrawArc(anchor, radius + 4.5f, -Mathf.Pi * 0.5f,
+                -Mathf.Pi * 0.5f + Mathf.Tau * fraction, 30, capturer, 3f, true);
+        }
 
         if (building.Health < building.MaxHealth)
         {
@@ -273,6 +283,7 @@ public sealed partial class BuildingView : Node2D
     private static Color AccentFor(string key) => key switch
     {
         "town" => TokenArt.Gold,
+        "settlement" => Color.FromHtml("ffe0a0"),
         "warehouse" => Color.FromHtml("ffd77a"),
         "depot" => Color.FromHtml("f0b56b"),
         "camp" => Color.FromHtml("e88a5a"),

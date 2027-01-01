@@ -202,7 +202,7 @@ public sealed class AiController
         foreach (Building building in sim.Buildings)
         {
             if (building.Owner != Owner) continue;
-            if (building.Def.Key == "town" && building.IsComplete &&
+            if (building.Def.IsSettlement && building.IsComplete &&
                 (metrics.Town is null || building.Id < metrics.Town.Id))
                 metrics.Town = building;
             // Count warehouses under construction too, or the AI would pour
@@ -339,7 +339,7 @@ public sealed class AiController
         {
             if (building.Owner == Owner &&
                 building.IsComplete &&
-                building.Def.Key == "town" &&
+                building.Def.IsSettlement &&
                 (town is null || building.Id < town.Id))
                 town = building;
         }
@@ -376,7 +376,7 @@ public sealed class AiController
             foreach (Building dest in sim.Buildings)
             {
                 if (dest.Owner != Owner || !dest.IsComplete) continue;
-                if (dest.Def.Key is not ("town" or "warehouse")) continue;
+                if (dest.Def.Key is not ("town" or "settlement" or "warehouse")) continue;
                 PathResult? path = CachedPath(sim, extractor.Position, dest.Position, wagon: true);
                 if (path is null) continue;
                 if (path.Cost < bestCost || (path.Cost == bestCost && bestDest is not null && dest.Id < bestDest.Id))
@@ -427,7 +427,7 @@ public sealed class AiController
             {
                 if (source.Owner != Owner ||
                     !source.IsComplete ||
-                    source.Def.Key is not ("town" or "warehouse") ||
+                    source.Def.Key is not ("town" or "settlement" or "warehouse") ||
                     source.FoodStock <= 0 ||
                     source.Id == dest.Id)
                     continue;
@@ -1263,7 +1263,7 @@ public sealed class AiController
         {
             if (building.Owner == Owner &&
                 building.IsComplete &&
-                building.Def.Key == "town" &&
+                building.Def.IsSettlement &&
                 (town is null || building.Id < town.Id))
                 town = building;
         }
@@ -1325,7 +1325,7 @@ public sealed class AiController
             {
                 if (source.Owner != Owner ||
                     !source.IsComplete ||
-                    source.Def.Key is not ("town" or "warehouse" or "depot") ||
+                    source.Def.Key is not ("town" or "settlement" or "warehouse" or "depot") ||
                     source.FoodStock < foodCost ||
                     source.Id == squad.Id)
                     continue;
@@ -1398,7 +1398,7 @@ public sealed class AiController
             if (building.Owner != Owner ||
                 !building.IsComplete ||
                 building.FoodStock <= 0 ||
-                building.Def.Key is not ("town" or "warehouse" or "depot" or "camp"))
+                building.Def.Key is not ("town" or "settlement" or "warehouse" or "depot" or "camp"))
                 continue;
             PathResult? path = CachedPath(sim, from, building.Position, wagon: false);
             if (path is null) continue;

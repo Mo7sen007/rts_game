@@ -538,6 +538,7 @@ public sealed partial class WorldView3D : Node3D
     private static Color BuildingTint(string key) => key switch
     {
         "town" => new Color(1.00f, 0.95f, 0.86f),
+        "settlement" => new Color(1.00f, 0.92f, 0.72f),
         "warehouse" => new Color(1.00f, 0.88f, 0.52f),
         "depot" => new Color(0.58f, 0.80f, 1.00f),
         "camp" => new Color(1.00f, 0.56f, 0.48f),
@@ -582,6 +583,7 @@ public sealed partial class WorldView3D : Node3D
         string modelName = building.Def.Key switch
         {
             "town" => "building-village",
+            "settlement" => "building-market",
             "warehouse" => "building-market",
             "depot" => "building-house",
             "camp" => "building-cabin",
@@ -882,21 +884,18 @@ public sealed partial class WorldView3D : Node3D
         AddChild(root);
         var visual = new RoadVisual { Root = root, Owner = owner, IsStatic = isStatic };
 
-        Color center = isBridge ? Color.FromHtml("b08a5a") : Color.FromHtml("dcc188");
-        Color outline = Color.FromHtml("17130f");
+        Color center = isBridge ? Color.FromHtml("9c7a4d") : Color.FromHtml("c8ad74");
         Color rim = owner switch
         {
             Faction.Player => TokenArt.PlayerTeam,
             Faction.Enemy => TokenArt.EnemyTeam,
-            _ => Color.FromHtml("6b5636"),
+            _ => Color.FromHtml("5d4b30"),
         };
 
-        float extend = length + 0.11f;
-        // Thick ribbon: dark outline base, team-coloured curbs, bright road deck.
-        AddRibbonBox(root, visual, new Vector3(0f, 0.010f, 0f), extend, 0.045f, 0.37f, outline);
-        AddRibbonBox(root, visual, new Vector3(0f, 0.038f, 0.120f), extend, 0.040f, 0.050f, rim);
-        AddRibbonBox(root, visual, new Vector3(0f, 0.038f, -0.120f), extend, 0.040f, 0.050f, rim);
-        AddRibbonBox(root, visual, new Vector3(0f, 0.050f, 0f), extend, 0.040f, 0.195f, center);
+        float extend = length + 0.07f;
+        AddRibbonBox(root, visual, new Vector3(0f, 0f, 0f), extend, 0.035f, 0.13f, center);
+        AddRibbonBox(root, visual, new Vector3(0f, 0f, 0.085f), extend, 0.03f, 0.032f, rim);
+        AddRibbonBox(root, visual, new Vector3(0f, 0f, -0.085f), extend, 0.03f, 0.032f, rim);
         return visual;
     }
 
@@ -961,14 +960,12 @@ public sealed partial class WorldView3D : Node3D
                 _roadVisuals[edge] = visual;
         }
 
-        // Roads are the core logistics mechanic, so keep them bold even when
-        // no route/road is focused (the balance value stays the minimum).
-        float focusedAlpha = Mathf.Max(0.94f, _sim.Balance.View.FocusedRoadAlphaPermille / 1000f);
-        float unfocusedAlpha = Mathf.Max(0.82f, _sim.Balance.View.UnfocusedRoadAlphaPermille / 1000f);
+        float focusedAlpha = _sim.Balance.View.FocusedRoadAlphaPermille / 1000f;
+        float unfocusedAlpha = _sim.Balance.View.UnfocusedRoadAlphaPermille / 1000f;
         foreach ((HexEdge edge, RoadVisual visual) in _roadVisuals)
             ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, unfocusedAlpha);
         foreach ((HexEdge edge, RoadVisual visual) in _staticRoadVisuals)
-            ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, Mathf.Max(unfocusedAlpha, 0.78f));
+            ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, Mathf.Max(unfocusedAlpha, 0.62f));
     }
 
     private string RoadSignature(SortedDictionary<HexEdge, (Faction Owner, bool Bridge)> active)
@@ -987,7 +984,10 @@ public sealed partial class WorldView3D : Node3D
 
     private static void ApplyRoadFocus(RoadVisual visual, bool focused, float focusedAlpha, float unfocusedAlpha)
     {
-        float alpha = Mathf.Clamp(focused ? focusedAlpha : unfocusedAlpha, 0f, 1f);
+        float alpha = focused ? focusedAlpha : unfocusedAlpha;
+        if (!focused && !visual.IsStatic && visual.Owner == Faction.Enemy)
+            alpha *= 0.8f;
+        alpha = Mathf.Clamp(alpha, 0f, 1f);
         foreach ((StandardMaterial3D material, Color baseColor) in visual.Materials)
             material.AlbedoColor = new Color(baseColor.R, baseColor.G, baseColor.B, alpha);
     }

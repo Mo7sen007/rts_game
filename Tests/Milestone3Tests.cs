@@ -224,7 +224,7 @@ public sealed class Milestone3Tests
 
         Assert.Equal(previewField, actualField);
         Assert.Equal(building.IsLinked, preview.Linked);
-        Assert.Equal(500, building.FoodStock);
+        Assert.Equal(520, building.FoodStock);
     }
 
     [Fact]

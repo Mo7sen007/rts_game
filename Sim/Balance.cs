@@ -43,6 +43,10 @@ public sealed class BuildingDef
     public int BuildTicks { get; }
     public bool IsStarting { get; }
     public bool Buildable { get; }
+    /// <summary>True for the starting capital (loses the game when captured).</summary>
+    public bool IsCapital => Key == "town";
+    /// <summary>True for capitals and towns upgraded from warehouses (both can recruit).</summary>
+    public bool IsSettlement => Key is "town" or "settlement";
     public string? UpgradesTo { get; }
     /// <summary>Structural hit points.</summary>
     public int MaxHealth { get; }

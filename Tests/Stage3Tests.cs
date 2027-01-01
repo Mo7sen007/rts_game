@@ -36,6 +36,11 @@ public sealed class Stage3Tests
         return path;
     }
 
+    private static void DestroyRoadForTest(Simulation sim, Hex a, Hex b, Faction owner)
+    {
+        Assert.True(sim.IssueDestroyRoad(owner, new HexEdge(a, b)));
+    }
+
     // ============================================================ roads
 
     [Fact]
@@ -152,7 +157,7 @@ public sealed class Stage3Tests
     }
 
     [Fact]
-    public void Sabotage_DestroysRoadAfterFiveSecondsAndBridgeAfterTenWithProgressAndAlert()
+    public void RoadOccupation_CapturesRoadAfterFiveSecondsAndBridgeAfterTenWithProgressAndAlert()
     {
         var sim = TestData.MakeSimulation(
             new[] { "GG~GGG" },
@@ -189,17 +194,19 @@ public sealed class Stage3Tests
         Assert.Equal(1, bridge.SabotageProgress);
         Assert.Equal(50, road.SabotageTicks);
 
-        StepUntil(sim, () => road.State == RoadSegmentState.Destroyed, 100);
-        Assert.Equal(69, sim.TickCount); // 50 ticks of sabotage starting at tick 20
+        StepUntil(sim, () => road.Owner == Faction.Enemy, 100);
+        Assert.Equal(69, sim.TickCount); // 50 ticks of occupation starting at tick 20
+        Assert.Equal(RoadSegmentState.Active, road.State);
         Assert.Equal(30, bridge.SabotageProgress);
         Assert.Equal(RoadSegmentState.Active, bridge.State);
-        Assert.Contains(sim.Alerts, a => a.Kind == AlertKind.RoadDestroyed && a.Position == H(0, 0));
-        Assert.Contains(sim.Events, e => e.Kind == SimEventKind.RoadDestroyed && e.Faction == Faction.Player);
+        Assert.Contains(sim.Alerts, a => a.Kind == AlertKind.RoadCaptured && a.Position == H(0, 0));
+        Assert.Contains(sim.Events, e => e.Kind == SimEventKind.RoadCaptured && e.Faction == Faction.Enemy);
 
-        // A bridge needs 10 s (100 ticks) of sabotage.
-        StepUntil(sim, () => bridge.State == RoadSegmentState.Destroyed, 200);
+        // A bridge needs 10 s (100 ticks) of occupation.
+        StepUntil(sim, () => bridge.Owner == Faction.Enemy, 200);
         Assert.Equal(139, sim.TickCount); // 100 ticks starting at tick 40
-        Assert.Equal(2, sim.Alerts.Count(a => a.Kind == AlertKind.RoadDestroyed));
+        Assert.False(bridge.IsSabotaged);
+        Assert.Equal(2, sim.Alerts.Count(a => a.Kind == AlertKind.RoadCaptured));
     }
 
     [Fact]
@@ -214,12 +221,14 @@ public sealed class Stage3Tests
         RoadSegment first = sim.Roads.SegmentAt(new HexEdge(H(0, 0), H(1, 0)))!;
         RoadSegment second = sim.Roads.SegmentAt(new HexEdge(H(1, 0), H(2, 0)))!;
 
-        // Both segments are finished and then destroyed by the raider at (1,0).
+        // Both segments finish, then the attacker deliberately destroys them.
         StepUntil(sim, () =>
-            first.State == RoadSegmentState.Destroyed && second.State == RoadSegmentState.Destroyed, 300);
+            first.State == RoadSegmentState.Active && second.State == RoadSegmentState.Active, 100);
+        DestroyRoadForTest(sim, H(0, 0), H(1, 0), Faction.Enemy);
+        DestroyRoadForTest(sim, H(1, 0), H(2, 0), Faction.Enemy);
         Assert.Equal(190, sim.GetEconomy(Faction.Player).Timber); // 200 - 2 segments * 5
 
-        sim.Step(); // let the second destruction's alert settle
+        sim.Step(); // apply the destruction/changed routes
 
         // Repair preview: 40% of the 5-timber price (floor) per destroyed segment, 3 s each.
         RoadPreview preview = sim.PreviewRoad(Faction.Player, new[] { H(0, 0), H(1, 0), H(2, 0) });
@@ -317,10 +326,12 @@ public sealed class Stage3Tests
         Assert.Equal(0, first.SabotageProgress);
         Assert.Equal(0, second.SabotageProgress);
 
-        // A normal move order ends the guard duty, and sabotage resumes.
+        // A normal move order ends the guard duty, and the raider captures the road.
         Assert.True(sim.IssueMoveOrder(guard.Id, H(7, 1)));
         Assert.False(guard.IsGuarding);
-        StepUntil(sim, () => first.State == RoadSegmentState.Destroyed && second.State == RoadSegmentState.Destroyed, 400);
+        StepUntil(sim, () => first.Owner == Faction.Enemy && second.Owner == Faction.Enemy, 400);
+        Assert.Equal(RoadSegmentState.Active, first.State);
+        Assert.Equal(RoadSegmentState.Active, second.State);
     }
 
     [Fact]
@@ -594,7 +605,7 @@ public sealed class Stage3Tests
         for (int i = 0; i < 2000; i++) fullSim.Step(); // fill the farm buffer to 120
         Assert.Equal(120, fullFarm.Buffer);
         for (int i = 0; i < 2000; i++) fullSim.Step();
-        fullTown.AddFood(500); // 300 + 500 = 800 / 800, no free space
+        fullTown.AddFood(520); // 300 + 520 = 820 / 820, no free space
         Assert.True(fullSim.TryCreateShipment(Faction.Player, RouteEndpoint.FromExtractor(fullFarm.Id), fullTown.Id,
             1, ShipmentPriority.Normal, CutPolicy.Detour, Array.Empty<Hex>(), out Shipment? fullShipment, out _));
 
@@ -705,13 +716,10 @@ public sealed class Stage3Tests
         Assert.Equal(ShipmentWagonState.Loading, wagon.State);
         Assert.Equal(60, wagon.Cargo);
 
-        // Send the saboteur onto the road at (10,3). It walks the grass to the south,
-        // then spends 5 s on the segment before it collapses.
-        Squad saboteur = sim.Squads.Single(s => s.Owner == Faction.Enemy);
-        Assert.True(sim.IssueGroupMove(new[] { saboteur.Id }, H(10, 3), Faction.Enemy));
-        StepUntil(sim, () =>
-            sim.Roads.SegmentAt(new HexEdge(H(9, 3), H(10, 3)))!.State == RoadSegmentState.Destroyed &&
-            sim.Roads.SegmentAt(new HexEdge(H(10, 3), H(11, 3)))!.State == RoadSegmentState.Destroyed, 300);
+        // The enemy deliberately demolishes the two segments under the road.
+        DestroyRoadForTest(sim, H(9, 3), H(10, 3), Faction.Enemy);
+        DestroyRoadForTest(sim, H(10, 3), H(11, 3), Faction.Enemy);
+        sim.Step(); // apply the road change and recompute routes
 
         // The "wait" shipment froze mid-route, the depot lost its link, and an alert fired.
         Assert.True(shipment.RouteBlockedCut);
@@ -731,10 +739,6 @@ public sealed class Stage3Tests
             if (wagon.Position == frozenAt) frozenSteps++;
         }
         Assert.Equal(20, frozenSteps);
-
-        // The saboteur leaves the road and walks north off it.
-        Assert.True(sim.IssueGroupMove(new[] { saboteur.Id }, H(10, 0), Faction.Enemy));
-        StepUntil(sim, () => saboteur.Position == H(10, 0), 100);
 
         // Repair the two destroyed segments by dragging the road tool over them.
         RoadPreview repairPreview = sim.PreviewRoad(Faction.Player, RowPath(23, 0, 3));
@@ -887,16 +891,10 @@ public sealed class Stage3Tests
         int costBeforeCut = shipment.PathCost;
         Assert.True(sim.SetShipmentPaused(Faction.Player, shipment.Id, true, out _));
 
-        // The saboteur steps onto (3,0), the land end of the bridge, and cuts it and the road beside it.
-        Squad saboteur = sim.Squads.Single(s => s.Owner == Faction.Enemy);
-        Assert.True(sim.IssueGroupMove(new[] { saboteur.Id }, H(3, 0), Faction.Enemy));
-        StepUntil(sim, () =>
-            sim.Roads.SegmentAt(new HexEdge(H(3, 0), H(4, 0)))!.State == RoadSegmentState.Destroyed &&
-            sim.Roads.SegmentAt(new HexEdge(H(2, 0), H(3, 0)))!.State == RoadSegmentState.Destroyed, 300);
-
-        // It retreats to (3,2), at least 2 hexes from the repair sites and the warehouse.
-        Assert.True(sim.IssueGroupMove(new[] { saboteur.Id }, H(3, 2), Faction.Enemy));
-        StepUntil(sim, () => saboteur.Position == H(3, 2), 150);
+        // The enemy deliberately demolishes the bridge and the road beside it.
+        DestroyRoadForTest(sim, H(3, 0), H(4, 0), Faction.Enemy);
+        DestroyRoadForTest(sim, H(2, 0), H(3, 0), Faction.Enemy);
+        sim.Step();
 
         // Resuming finds no path at all: the shipment is blocked with "no route" and an alert fires.
         Assert.True(sim.SetShipmentPaused(Faction.Player, shipment.Id, false, out _));
@@ -913,6 +911,11 @@ public sealed class Stage3Tests
         for (int i = 0; i < 20; i++) sim.Step();
         Assert.Equal(ShipmentWagonState.AtSource, wagon.State);
         Assert.Equal(townId, shipment.Source.BuildingId);
+
+        // Remove the raider so it no longer pauses repairs near the bridge.
+        foreach (Squad enemy in sim.Squads.Where(s => s.Owner == Faction.Enemy))
+            enemy.SetHealth(0);
+        sim.Step();
 
         // Repair the destroyed segments (40% of 5 = 2 each, built into land), 3 s each.
         RoadPreview repair = sim.PreviewRoad(Faction.Player, RowPath(8, 0, 0));
@@ -955,10 +958,9 @@ public sealed class Stage3Tests
         // Pause while the road is cut: the wagons stay at the town.
         Assert.True(sim.SetShipmentPaused(Faction.Player, shipment.Id, true, out _));
 
-        Squad saboteur = sim.Squads.Single(s => s.Owner == Faction.Enemy);
-        Assert.True(sim.IssueGroupMove(new[] { saboteur.Id }, H(12, 3), Faction.Enemy));
-        StepUntil(sim, () => sim.Roads.SegmentAt(new HexEdge(H(11, 3), H(12, 3)))!.State == RoadSegmentState.Destroyed &&
-                             sim.Roads.SegmentAt(new HexEdge(H(12, 3), H(13, 3)))!.State == RoadSegmentState.Destroyed, 300);
+        DestroyRoadForTest(sim, H(11, 3), H(12, 3), Faction.Enemy);
+        DestroyRoadForTest(sim, H(12, 3), H(13, 3), Faction.Enemy);
+        sim.Step();
 
         // The detour shipment is not blocked: it re-routed across the two broken
         // segments as ordinary slow off-road ground (no longer committed roads).
@@ -969,10 +971,6 @@ public sealed class Stage3Tests
         Assert.Equal(21, shipment.CommittedRoadEdges.Count);
         Assert.DoesNotContain(new HexEdge(H(11, 3), H(12, 3)), shipment.CommittedRoadEdges);
         Assert.DoesNotContain(new HexEdge(H(12, 3), H(13, 3)), shipment.CommittedRoadEdges);
-
-        // The saboteur retreats north, away from the detour.
-        Assert.True(sim.IssueGroupMove(new[] { saboteur.Id }, H(12, 0), Faction.Enemy));
-        StepUntil(sim, () => saboteur.Position == H(12, 0), 100);
 
         Assert.True(sim.SetShipmentPaused(Faction.Player, shipment.Id, false, out _));
         Assert.True(shipment.IsOperational);
@@ -1043,11 +1041,9 @@ public sealed class Stage3Tests
             enemy.SetHealth(0);
         sim.Step();
 
-        // Destroy one segment of the short enemy road with an enemy-owned squad on (25,13)? Enemy road segments are
-        // enemy-owned, so only a player squad can cut them. Place the player's 1st Foot there.
-        Squad first = sim.Squads.Single(s => s.Name == "1st Foot");
-        Assert.True(sim.IssueGroupMove(new[] { first.Id }, H(25, 13), Faction.Player));
-        StepUntil(sim, () => sim.Roads.SegmentAt(new HexEdge(H(25, 13), H(25, 14)))!.State == RoadSegmentState.Destroyed, 1500);
+        // The player deliberately destroys one segment of the short enemy road.
+        DestroyRoadForTest(sim, H(25, 13), H(25, 14), Faction.Player);
+        sim.Step();
 
         Assert.True(shortRoute.RouteBlockedCut);
         Assert.Equal(ShipmentWarning.BlockedCut, shortRoute.Warning);
@@ -1065,16 +1061,16 @@ public sealed class Stage3Tests
     public void Alert_StockLowFiresOnCrossingTheLowMarkAndOnlyRearmsAboveTheHighMark()
     {
         var sim = TestData.MakeSimulation(GrassRow(10));
-        Building town = sim.Buildings.Single(b => b.Def.Key == "town"); // 300/800
+        Building town = sim.Buildings.Single(b => b.Def.Key == "town"); // 300/820
 
         sim.Step();
         Assert.DoesNotContain(sim.Alerts, a => a.Kind == AlertKind.StockLow);
 
-        town.ConsumeFood(140); // 160 / 800 = 20%
+        town.ConsumeFood(140); // 160 / 820, below 20%
         sim.Step();
         Alert first = Assert.Single(sim.Alerts, a => a.Kind == AlertKind.StockLow);
-        Assert.Contains("Town", first.Text);
-        Assert.Contains("160/800", first.Text);
+        Assert.Contains("Capital", first.Text);
+        Assert.Contains("160/820", first.Text);
         Assert.Equal(town.Position, first.Position);
 
         // Staying low does not re-alert.
@@ -1082,10 +1078,10 @@ public sealed class Stage3Tests
         sim.Step();
         Assert.Single(sim.Alerts, a => a.Kind == AlertKind.StockLow);
 
-        // Climbing above 30% (240) rearms the alert, and dropping low again fires a new one.
-        town.AddFood(100); // 250
+        // Climbing above 30% rearms the alert, and dropping low again fires a new one.
+        town.AddFood(100); // 260 / 820
         sim.Step();
-        town.ConsumeFood(90); // 160
+        town.ConsumeFood(100); // 160 / 820
         sim.Step();
         Assert.Equal(2, sim.Alerts.Count(a => a.Kind == AlertKind.StockLow));
     }

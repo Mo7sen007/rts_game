@@ -813,6 +813,7 @@ public static class TokenArt
         switch (key)
         {
             case "town":
+            case "settlement":
             {
                 // Keep / town hall silhouette.
                 canvas.DrawColoredPolygon(new[]

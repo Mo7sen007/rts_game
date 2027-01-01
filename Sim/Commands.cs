@@ -61,6 +61,13 @@ public static class Commands
         Ids = Ids(squadIds),
     };
 
+    public static GameCommand DestroyRoad(Faction owner, HexEdge edge) => new()
+    {
+        Kind = (int)CommandKind.DestroyRoad,
+        Owner = (int)owner,
+        Hexes = new[] { H(edge.A), H(edge.B) },
+    };
+
     public static GameCommand GuardRoad(Faction owner, IEnumerable<int> squadIds, HexEdge edge) => new()
     {
         Kind = (int)CommandKind.GuardRoad,

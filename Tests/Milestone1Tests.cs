@@ -57,19 +57,22 @@ public sealed class Milestone1Tests
     {
         Balance balance = TestBalance;
 
-        AssertBuilding(balance, "town", reach: 22, stock: 800, waste: 0, timber: 0,
+        AssertBuilding(balance, "town", reach: 22, stock: 820, waste: 0, timber: 0,
             buildTicks: 0, upgrade: null);
-        AssertBuilding(balance, "warehouse", reach: 16, stock: 500, waste: 0, timber: 150,
+        AssertBuilding(balance, "settlement", reach: 20, stock: 620, waste: 0, timber: 250,
             buildTicks: 600, upgrade: null);
-        AssertBuilding(balance, "depot", reach: 10, stock: 200, waste: 100, timber: 60,
+        AssertBuilding(balance, "warehouse", reach: 16, stock: 520, waste: 0, timber: 150,
+            buildTicks: 600, upgrade: "settlement");
+        AssertBuilding(balance, "depot", reach: 10, stock: 220, waste: 100, timber: 60,
             buildTicks: 300, upgrade: "warehouse");
-        AssertBuilding(balance, "camp", reach: 5, stock: 80, waste: 250, timber: 15,
+        AssertBuilding(balance, "camp", reach: 5, stock: 100, waste: 250, timber: 15,
             buildTicks: 150, upgrade: "depot");
-        AssertBuilding(balance, "drop_point", reach: 1, stock: 40, waste: 350, timber: 0,
+        AssertBuilding(balance, "drop_point", reach: 1, stock: 60, waste: 350, timber: 0,
             buildTicks: 0, upgrade: null);
 
         Assert.True(balance.Buildings["town"].IsStarting);
         Assert.Equal('T', balance.Buildings["town"].Letter);
+        Assert.Equal('N', balance.Buildings["settlement"].Letter);
         Assert.Equal('W', balance.Buildings["warehouse"].Letter);
         Assert.Equal('D', balance.Buildings["depot"].Letter);
         Assert.Equal('C', balance.Buildings["camp"].Letter);
@@ -117,7 +120,7 @@ public sealed class Milestone1Tests
     {
         SquadRules squads = TestBalance.Squads;
         Assert.Equal(30, squads.EatFoodEveryTicks);
-        Assert.Equal(6, squads.CarriedFood);
+        Assert.Equal(8, squads.CarriedFood);
         Assert.Equal(1000, squads.SpeedPermillePerSecond);
         Assert.Equal(200, squads.SuppliedSpeedBonusPermille);
         Assert.Equal(250, squads.HungrySpeedPenaltyPermille);

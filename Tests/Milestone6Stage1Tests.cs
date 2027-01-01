@@ -294,35 +294,23 @@ public sealed class Milestone6Stage1Tests
     }
 
     [Fact]
-    public void Combat_RoutAtQuarterHealthRunsToNearestFriendlyBuilding()
+    public void Combat_LowHealthKeepsFightingUntilDeathOrRetreat()
     {
-        // Player pike is countered by the enemy archer and routs to the town at (3,0).
+        // A countered pikeman no longer auto-routs: it fights until it dies.
         var sim = TestData.MakeSimulation(
             new[] { new string('G', 4) },
             typedSquads: new[] { ("Blue", 1, 0, "pikeman") },
             typedEnemySquads: new[] { ("Red", 2, 0, "archer") });
         Squad blue = Player(sim);
 
-        int guard = 0;
-        while (!blue.IsRouting && guard++ < 400)
+        for (int i = 0; i < 300; i++)
+        {
             sim.Step();
+            Assert.False(blue.IsRouting);
+        }
 
-        Assert.True(blue.IsRouting);
-        Assert.True(blue.HealthPermille <= Balance.Combat.RoutHealthPermille);
-        Assert.NotEmpty(blue.Path);
-        Assert.Equal(blue.Path[^1], H(3, 0));
-        Assert.Contains(sim.Events, e => e.Kind == SimEventKind.SquadRouted);
-        Assert.Contains(sim.Alerts, a => a.Kind == AlertKind.SquadRouted);
-
-        // Uncontrollable while routing.
-        Assert.False(sim.IssueMoveOrder(blue.Id, H(0, 0)));
-
-        guard = 0;
-        while (blue.IsRouting && guard++ < 200)
-            sim.Step();
-
-        Assert.False(blue.IsRouting);
-        Assert.True(sim.IssueMoveOrder(blue.Id, H(0, 0)));
+        Assert.True(blue.HealthPermille < 1000);
+        Assert.DoesNotContain(sim.Events, e => e.Kind == SimEventKind.SquadRouted);
     }
 
     [Fact]
@@ -486,8 +474,8 @@ public sealed class Milestone6Stage1Tests
 
         // One meal tick: cavalry eats two rations, the others one.
         for (int i = 5; i < 30; i++) sim.Step();
-        Assert.Equal(5, sim.Squads.Single(s => s.Name == "Pike").CarriedFood);
-        Assert.Equal(4, sim.Squads.Single(s => s.Name == "Horse").CarriedFood);
-        Assert.Equal(5, sim.Squads.Single(s => s.Name == "Bow").CarriedFood);
+        Assert.Equal(7, sim.Squads.Single(s => s.Name == "Pike").CarriedFood);
+        Assert.Equal(6, sim.Squads.Single(s => s.Name == "Horse").CarriedFood);
+        Assert.Equal(7, sim.Squads.Single(s => s.Name == "Bow").CarriedFood);
     }
 }

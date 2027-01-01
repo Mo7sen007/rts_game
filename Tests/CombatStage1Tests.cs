@@ -209,43 +209,40 @@ public sealed class CombatStage1Tests
         Assert.Equal(0, blueB.DisengagePenaltyTicks);
     }
 
-    // ------------------------------------------------------------ rout
+    // ------------------------------------------------------------ no auto-rout
 
     [Fact]
-    public void RoutTriggersFromHealthEvenWithoutBeingHitThisTick()
+    public void LowHealthDoesNotAutoRout()
     {
         var sim = TestData.MakeSimulation(
             Row(8),
             typedSquads: new[] { ("Blue", 1, 0, "pikeman") });
         Squad blue = Player(sim, "Blue");
-        blue.SetHealth(50); // 5 HP, below the 25% line, no combat at all
-        Assert.Equal(0, blue.LastCombatTick);
+        blue.SetHealth(50); // 5 HP, below the old 25% line
 
         sim.Step();
 
-        Assert.True(blue.IsRouting);
-        Assert.Contains(sim.Events, e => e.Kind == SimEventKind.SquadRouted);
-        Assert.Contains(sim.Alerts, a => a.Kind == AlertKind.SquadRouted);
+        Assert.False(blue.IsRouting);
+        Assert.DoesNotContain(sim.Events, e => e.Kind == SimEventKind.SquadRouted);
+        Assert.DoesNotContain(sim.Alerts, a => a.Kind == AlertKind.SquadRouted);
     }
 
     [Fact]
-    public void RoutFleesAwayFromNearestEnemyWhenNoBuildingIsReachable()
+    public void LowHealthEnemyKeepsFightingInsteadOfFleeing()
     {
         var sim = TestData.MakeSimulation(
             Row(12),
             typedSquads: new[] { ("Hunter", 0, 0, "pikeman") },
-            typedEnemySquads: new[] { ("Flee", 2, 0, "pikeman") });
+            typedEnemySquads: new[] { ("Hurt", 2, 0, "pikeman") });
         Squad hunter = Player(sim, "Hunter");
-        Squad enemy = Enemy(sim, "Flee");
-        enemy.SetHealth(50);
-        int before = enemy.Position.DistanceTo(hunter.Position);
+        Squad hurt = Enemy(sim, "Hurt");
+        hurt.SetHealth(50);
 
         sim.Step();
 
-        Assert.True(enemy.IsRouting);
-        Assert.Equal(0, enemy.RoutBuildingId);
-        Assert.NotEmpty(enemy.Path);
-        Assert.True(enemy.Path[^1].DistanceTo(hunter.Position) > before);
+        Assert.False(hurt.IsRouting);
+        Assert.Empty(hurt.Path);
+        Assert.Equal(2, hurt.Position.DistanceTo(hunter.Position));
     }
 
     // ------------------------------------------------------------ order messages
@@ -264,37 +261,37 @@ public sealed class CombatStage1Tests
             {
                 ("Normal", 0, 0, "pikeman"),
                 ("Retreating", 0, 1, "pikeman"),
-                ("Routing", 0, 2, "pikeman"),
+                ("Wounded", 0, 2, "pikeman"),
             },
             typedEnemySquads: new[] { ("Target", 3, 0, "archer") },
             sites: new[] { new TestSite("town", "enemy", "Enemy Town", 4, 1) });
 
         Squad normal = Player(sim, "Normal");
         Squad retreating = Player(sim, "Retreating");
-        Squad routing = Player(sim, "Routing");
+        Squad wounded = Player(sim, "Wounded");
         Squad target = Enemy(sim, "Target");
         Building enemyTown = sim.Buildings.Single(b => b.Owner == Faction.Enemy && b.Def.Key == "town");
 
         Assert.Equal(1, sim.IssueRetreat(new[] { retreating.Id }, Faction.Player));
-        routing.SetHealth(50);
+        wounded.SetHealth(50);
         sim.Step();
         Assert.True(retreating.IsRetreating);
-        Assert.True(routing.IsRouting);
+        Assert.False(wounded.IsRouting);
 
-        int[] all = { normal.Id, retreating.Id, routing.Id };
+        int[] all = { normal.Id, retreating.Id, wounded.Id };
 
         GameCommand move = Commands.GroupMove(Faction.Player, all, H(8, 0), SquadMoveMode.Move);
-        Assert.Equal(1, sim.PreviewAcceptedCount(move));
+        Assert.Equal(2, sim.PreviewAcceptedCount(move));
         Assert.True(sim.IssueGroupMove(all, H(8, 0), Faction.Player, SquadMoveMode.Move));
 
         GameCommand focus = Commands.FocusSquad(Faction.Player, all, target.Id);
-        Assert.Equal(1, sim.PreviewAcceptedCount(focus));
+        Assert.Equal(2, sim.PreviewAcceptedCount(focus));
 
         GameCommand attack = Commands.AttackBuilding(Faction.Player, all, enemyTown.Id);
-        Assert.Equal(1, sim.PreviewAcceptedCount(attack));
+        Assert.Equal(2, sim.PreviewAcceptedCount(attack));
 
         GameCommand retreat = Commands.Retreat(Faction.Player, all);
-        Assert.Equal(1, sim.PreviewAcceptedCount(retreat));
+        Assert.Equal(2, sim.PreviewAcceptedCount(retreat));
 
         GameCommand blocked = Commands.GroupMove(
             Faction.Player, new[] { normal.Id }, new Hex(99, 99), SquadMoveMode.Move);

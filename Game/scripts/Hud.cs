@@ -488,6 +488,8 @@ public sealed partial class Hud : CanvasLayer
         _alertKindLabel.Text = alert.Kind switch
         {
             AlertKind.RoadDestroyed => "ROAD",
+            AlertKind.RoadCaptured => "ROAD",
+            AlertKind.BuildingCaptured => "CAPTURE",
             AlertKind.ShipmentBlocked => "SHIPMENT",
             AlertKind.StockLow => "STOCK",
             AlertKind.ArmyHungry => "HUNGER",
@@ -504,6 +506,8 @@ public sealed partial class Hud : CanvasLayer
     private static Color AlertColor(AlertKind kind) => kind switch
     {
         AlertKind.RoadDestroyed => TokenArt.Danger,
+        AlertKind.RoadCaptured => TokenArt.Danger,
+        AlertKind.BuildingCaptured => TokenArt.Danger,
         AlertKind.ShipmentBlocked => TokenArt.Warning,
         AlertKind.StockLow => TokenArt.Gold,
         AlertKind.ArmyHungry => TokenArt.Danger,
@@ -970,7 +974,7 @@ public sealed partial class Hud : CanvasLayer
         vbox.AddThemeConstantOverride("separation", 5);
         _townCard.AddChild(vbox);
 
-        _townTitle = MakeLabel("YOUR TOWN", 10, Color.FromHtml("d8c58f"));
+        _townTitle = MakeLabel("YOUR CAPITAL", 10, Color.FromHtml("d8c58f"));
         vbox.AddChild(_townTitle);
 
         _townBody = MakeLabel(string.Empty, 12, Body);
@@ -1488,13 +1492,13 @@ public sealed partial class Hud : CanvasLayer
             ("F6", "Option: slow the game to 1\u00d7 for a few seconds when a battle starts"),
             ("F7", "Show or hide attack range rings for selected and hovered squads"),
             ("Click building / route", "Inspect it; towns open the recruit/rally card"),
-            ("Town card", "Recruit pikemen, cavalry, archers and catapults; cancel the last order"),
-            ("Set rally point", "Town card button, then click a passable hex"),
+            ("Capital / Town card", "Recruit pikemen, cavalry, archers and catapults; cancel the last order"),
+            ("Set rally point", "Capital/Town card button, then click a passable hex"),
             ("R", "Retreat selected squads to the nearest friendly building"),
             ("Battle banner", "Hover it to see why one side is winning"),
             ("1 \u2013 9", "Toolbar: Supply (Warehouse, Depot, Drop point, Road, Route), Economy (Farm, Logging post, Iron Mine), Military (Siege Workshop)"),
-            ("Farm (7)", "Place on grass; produces food and needs a shipment route"),
-            ("Logging post (8)", "Place on forest; produces timber and needs a shipment route"),
+            ("Farm (7)", "Place on grass with a hex between farms/logging posts; needs a shipment route"),
+            ("Logging post (8)", "Place in forest with a hex between farms/logging posts; needs a shipment route"),
             ("Iron Mine (9)", "Build on a neutral iron vein in a contested region; iron is hauled by wagons"),
             ("Road tool (4)", "Drag along hex edges to build or repair roads"),
             ("Route tool (5)", "Click a source, then a destination; drag on the map for waypoints"),
@@ -1504,12 +1508,15 @@ public sealed partial class Hud : CanvasLayer
             ("Guard road", "Select squads, click the card button, then click a road segment"),
             ("Shift + drag / click", "Build several roads or buildings in a row"),
             ("B / Esc", "Toggle the last building tool / cancel the current mode"),
-            ("U", "Upgrade the hovered camp or depot"),
+            ("U", "Upgrade the hovered camp, depot or warehouse (warehouse → town)"),
             ("G", "Jump the camera to the latest alert"),
             ("Space", "Pause or resume (orders work while paused)"),
             ("- / =", "Speed down / up (1\u00d7 2\u00d7 3\u00d7, resumes if paused)"),
             ("Tab", "Show or hide the supply fields"),
             ("C / V", "Combine selected squads into one moving group / split them apart"),
+            ("X", "Destroy the hovered road while a selected squad stands on it"),
+            ("Occupy a building", "Stand on an enemy building for 60 s to capture it; capturing a capital wins"),
+            ("Occupy a road", "Standing on an enemy road captures it instead of destroying it"),
             ("H / F3", "Toggle this help / the debug overlay"),
         };
 

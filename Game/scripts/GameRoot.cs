@@ -530,7 +530,7 @@ public sealed partial class GameRoot : Node2D
         if (OS.GetEnvironment("BP_DEBUG_TOWN") == "1")
         {
             Building? town = _sim.Buildings
-                .FirstOrDefault(b => b.Owner == _localFaction && b.Def.Key == "town");
+                .FirstOrDefault(b => b.Owner == _localFaction && b.Def.IsSettlement);
             if (town is not null)
                 SelectBuilding(town.Id);
         }
@@ -1337,6 +1337,10 @@ public sealed partial class GameRoot : Node2D
                     target = _sim.GetSquad(command.Ids[0])?.Position;
                 color = TokenArt.Good;
                 break;
+            case CommandKind.DestroyRoad:
+                if (command.Hexes.Length > 0) target = ToHex(command.Hexes[0]);
+                color = TokenArt.Danger;
+                break;
             case CommandKind.Recruit:
             case CommandKind.CancelRecruit:
             case CommandKind.Upgrade:
@@ -1733,8 +1737,6 @@ public sealed partial class GameRoot : Node2D
 
             if (squad.IsRetreating)
                 AddUnique(modifiers, $"{side} {unit} are retreating (-25% damage taken, faster)");
-            if (squad.IsRouting)
-                AddUnique(modifiers, $"{side} {unit} are routing");
         }
 
         foreach (string modifier in modifiers)
@@ -1760,7 +1762,7 @@ public sealed partial class GameRoot : Node2D
         {
             if (!building.IsComplete ||
                 building.Owner != squad.Owner ||
-                building.Def.Key != "town")
+                !building.Def.IsSettlement)
                 continue;
             if (squad.Position.DistanceTo(building.Position) <= radius) return true;
         }
@@ -1820,7 +1822,7 @@ public sealed partial class GameRoot : Node2D
             if (building.IsComplete)
             {
                 details.Append($"  ·  food {building.FoodStock}/{building.Def.FoodStock}");
-                if (building.Def.Key == "town")
+                if (building.Def.IsSettlement)
                     details.Append("  ·  linked");
                 else if (building.Def.Key == "drop_point")
                     details.Append("  ·  one-off drop");
@@ -1865,6 +1867,15 @@ public sealed partial class GameRoot : Node2D
                     details.Append("\nCamp: move a friendly squad within 1 hex");
                 }
             }
+        }
+
+        if (building is not null && building.CaptureProgressTicks > 0)
+        {
+            double left = Math.Max(0,
+                (_sim.Balance.Ai.CaptureTicks - building.CaptureProgressTicks) /
+                (double)_sim.Balance.TicksPerSecond);
+            details.Append($"\nBeing captured by {OwnerLabel(building.CapturingFaction)}" +
+                           $"  ·  {left:0.0}s left");
         }
 
         if (extractor is not null)
@@ -2017,7 +2028,7 @@ public sealed partial class GameRoot : Node2D
         {
             details.Append(
                 $"  (~{Math.Max(0, preview.AttackerTicksToRout) / 10.0:0.0}s vs " +
-                $"~{Math.Max(0, preview.DefenderTicksToRout) / 10.0:0.0}s to rout)");
+                $"~{Math.Max(0, preview.DefenderTicksToRout) / 10.0:0.0}s to destroy)");
         }
         int shown = 0;
         foreach (string reason in preview.Reasons)
@@ -2201,7 +2212,7 @@ public sealed partial class GameRoot : Node2D
 
     private static string KindLabel(MapSiteKind kind) => kind switch
     {
-        MapSiteKind.Town => "town",
+        MapSiteKind.Town => "capital",
         MapSiteKind.Farm => "farm",
         MapSiteKind.LumberCamp => "lumber camp",
         MapSiteKind.IronDeposit => "iron vein",
@@ -2353,6 +2364,11 @@ public sealed partial class GameRoot : Node2D
 
                 case Key.V:
                     OrderSplit();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.X:
+                    OrderDestroyRoad();
                     GetViewport().SetInputAsHandled();
                     return;
 
@@ -2873,6 +2889,60 @@ public sealed partial class GameRoot : Node2D
         RefreshSelectionPanel();
     }
 
+    private void OrderDestroyRoad()
+    {
+        if (_sim is null) return;
+
+        HexEdge? hovered = _hoveredRoadEdge
+            ?? NearestRoadEdge(GetViewport().GetMousePosition());
+        if (hovered is not { } edge)
+        {
+            ShowNotice("Hover a road segment to destroy it.", NoticeColor, 1.8);
+            return;
+        }
+
+        RoadSegment? segment = _sim.Roads.SegmentAt(edge);
+        if (segment is null || segment.State != RoadSegmentState.Active)
+        {
+            ShowNotice("Only an active, player-built road can be destroyed.", NoticeColor, 1.8);
+            return;
+        }
+
+        if (_selectedIds.Count == 0)
+        {
+            ShowNotice("Select a squad standing on the road first.", NoticeColor, 1.8);
+            return;
+        }
+
+        bool holdEdge = false;
+        foreach (int id in _selectedIds)
+        {
+            Squad? squad = _sim.GetSquad(id);
+            if (squad is null || !squad.IsAlive) continue;
+            if (squad.Position == edge.A || squad.Position == edge.B)
+            {
+                holdEdge = true;
+                break;
+            }
+        }
+        if (!holdEdge)
+        {
+            ShowNotice("Move a selected squad onto that road first.", NoticeColor, 1.8);
+            return;
+        }
+
+        GameCommand command = Commands.DestroyRoad(_localFaction, edge);
+        if (_sim.PreviewAcceptedCount(command) == 0)
+        {
+            ShowNotice("That road cannot be destroyed.", NoticeColor, 1.8);
+            return;
+        }
+
+        Submit(command);
+        ShowNotice("Road demolition ordered.", ConfirmColor, 1.6);
+        RefreshHoverPanel();
+    }
+
     private void SelectBuilding(int buildingId)
     {        _selectedBuildingId = buildingId;
         _selectedShipmentId = 0;
@@ -2912,7 +2982,7 @@ public sealed partial class GameRoot : Node2D
                 return selected is null || selected.IsRouting || selected.IsRetreating;
             }))
         {
-            ShowNotice("Routing or retreating squads cannot be controlled until they arrive.", NoticeColor, 2.0);
+            ShowNotice("Retreating squads cannot be controlled until they arrive.", NoticeColor, 2.0);
             return;
         }
 
@@ -3008,7 +3078,7 @@ public sealed partial class GameRoot : Node2D
             Building? building = _sim.GetBuilding(_selectedBuildingId);
             if (building is not null)
             {
-                if (building.Owner == _localFaction && building.Def.Key == "town")
+                if (building.Owner == _localFaction && building.Def.IsSettlement)
                 {
                     _hud.SetTownCard(BuildTownCard(building));
                     return;
@@ -3180,7 +3250,7 @@ public sealed partial class GameRoot : Node2D
         string link;
         if (complete)
         {
-            if (building.Def.Key == "town") link = "linked";
+            if (building.Def.IsSettlement) link = "linked";
             else if (building.Def.Key == "drop_point") link = "one-off drop";
             else if (building.IsLinked) link = "linked";
             else if (building.HasIncomingRoute) link = "incoming shipment blocked or paused";
@@ -3250,7 +3320,7 @@ public sealed partial class GameRoot : Node2D
         }
         else if (building.Def.Key == "siege_workshop")
         {
-            notes.Add("Unlocks catapult recruiting at your town");
+            notes.Add("Unlocks catapult recruiting at your capital or towns");
         }
         else if (complete && building.Def.Key is "warehouse" or "depot" or "camp" && !building.HasIncomingRoute)
         {
@@ -3356,7 +3426,7 @@ public sealed partial class GameRoot : Node2D
 
         string rally = town.RallyPoint is { } rallyHex
             ? $"Rally: {(rallyHex.ToOddROffset().Col, rallyHex.ToOddROffset().Row)}"
-            : "Rally: not set · new squads stay at the town";
+            : "Rally: not set · new squads stay here";
 
         if (town.RecruitQueue.Count == 0 && !_sim.HasCompletedWorkshop(_localFaction))
             queue += "  ·  Build a Siege Workshop to unlock catapults.";
@@ -3364,7 +3434,7 @@ public sealed partial class GameRoot : Node2D
             queue += "  ·  Catapults need a Siege Workshop.";
 
         return new TownCardModel(
-            "YOUR TOWN",
+            $"YOUR {town.Def.Name.ToUpperInvariant()}",
             subtitle,
             army,
             progressLabel,
@@ -3384,14 +3454,14 @@ public sealed partial class GameRoot : Node2D
         return rejection switch
         {
             RecruitRejection.None => "Ready to recruit.",
-            RecruitRejection.NotFound => "Town not found.",
-            RecruitRejection.WrongOwner => "That town is not yours.",
-            RecruitRejection.NotTown => "Only towns can recruit.",
-            RecruitRejection.NotComplete => "The town is not built yet.",
+            RecruitRejection.NotFound => "Capital or town not found.",
+            RecruitRejection.WrongOwner => "That settlement is not yours.",
+            RecruitRejection.NotTown => "Only capitals and towns can recruit.",
+            RecruitRejection.NotComplete => "That settlement is not built yet.",
             RecruitRejection.LimitReached =>
                 $"Army limit reached ({_sim?.SquadCount(_localFaction)}/{_sim?.SquadLimit(_localFaction)}).",
             RecruitRejection.NotEnoughFood =>
-                $"The town needs {def.FoodCost} food (has {town.FoodStock}).",
+                $"It needs {def.FoodCost} food (has {town.FoodStock}).",
             RecruitRejection.NotEnoughTimber =>
                 $"Need {def.TimberCost} timber (have {_sim?.GetEconomy(_localFaction).Timber}).",
             RecruitRejection.NotEnoughIron =>
@@ -3431,7 +3501,7 @@ public sealed partial class GameRoot : Node2D
     {
         if (_sim is null || _selectedBuildingId == 0) return;
         Building? town = _sim.GetBuilding(_selectedBuildingId);
-        if (town is null || town.Owner != _localFaction || town.Def.Key != "town") return;
+        if (town is null || town.Owner != _localFaction || !town.Def.IsSettlement) return;
         EnterRallyMode(town.Id);
     }
 
@@ -3458,7 +3528,7 @@ public sealed partial class GameRoot : Node2D
         if (_sim is null || _hud is null || _rallyView is null) return;
 
         Building? town = _sim.GetBuilding(townId);
-        if (town is null || town.Owner != _localFaction || town.Def.Key != "town") return;
+        if (town is null || town.Owner != _localFaction || !town.Def.IsSettlement) return;
 
         CancelAllModes();
         _rallyMode = true;
@@ -3563,7 +3633,6 @@ public sealed partial class GameRoot : Node2D
     private string SquadStateText(Squad squad)
     {
         int tps = _sim?.Balance.TicksPerSecond ?? 10;
-        if (squad.IsRouting) return "Routing to the rear";
         if (squad.IsRetreating) return "Retreating";
         if (squad.IsGuarding) return "Guarding road";
         if (squad.IsStarving) return "Starving";
@@ -4107,6 +4176,8 @@ public sealed partial class GameRoot : Node2D
             BuildRejection.OccupiedBySite => "A site or extractor already occupies that hex.",
             BuildRejection.OccupiedBySquad => "A squad is standing there.",
             BuildRejection.PendingDrop => "A drop is already heading to that hex.",
+            BuildRejection.TooCloseToExtractor =>
+                "Too close to another farm or logging post (keep one hex between them).",
             BuildRejection.NotEnoughTimber =>
                 $"Not enough timber (need {def.TimberCost}, have {timber}).",
             _ => "Cannot build there.",
@@ -4146,7 +4217,7 @@ public sealed partial class GameRoot : Node2D
         {
             if (building.Owner != _localFaction ||
                 !building.IsComplete ||
-                building.Def.Key is not ("town" or "warehouse" or "depot") ||
+                building.Def.Key is not ("town" or "settlement" or "warehouse" or "depot") ||
                 building.FoodStock < food)
                 continue;
             _dropSourceIds.Add(building.Id);
@@ -4602,6 +4673,8 @@ public sealed partial class GameRoot : Node2D
                 $"Not enough timber (need {def.TimberCost}, have {timber}).",
             BuildRejection.TerrainMismatch => "Wrong terrain for that.",
             BuildRejection.RequiresWarehouse => "Requires a completed Warehouse.",
+            BuildRejection.TooCloseToExtractor =>
+                "Keep a hex between farms and logging posts.",
             _ => "Cannot build there.",
         };
     }
@@ -5382,22 +5455,25 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        int progress = _sim.CaptureProgressTicks(_enemyFaction);
-        if (progress <= 0)
+        Building? capture = _sim.Buildings.FirstOrDefault(b =>
+            b.Def.IsCapital && b.CaptureProgressTicks > 0);
+        if (capture is null)
         {
             _hud.SetCapture(string.Empty, 0f, TokenArt.Gold);
             return;
         }
 
-        MapSite? town = _sim.Map.Sites.FirstOrDefault(s =>
-            s.Kind == MapSiteKind.Town && s.Owner == _enemyFaction);
-        string name = town?.Name ?? "Enemy town";
+        int progress = capture.CaptureProgressTicks;
+        string name = capture.Owner == _localFaction ? "YOUR CAPITAL" : "ENEMY CAPITAL";
         float fraction = (float)progress / _sim.Balance.Ai.CaptureTicks;
+        Color color = capture.CapturingFaction == _localFaction
+            ? TokenArt.Gold
+            : TokenArt.Danger;
         _hud.SetCapture(
             $"CAPTURING {name}  ·  {progress / (double)_sim.Balance.TicksPerSecond:0.0}s / " +
             $"{_sim.Balance.Ai.CaptureTicks / (double)_sim.Balance.TicksPerSecond:0.0}s",
             fraction,
-            TokenArt.Gold);
+            color);
     }
 
     private void RestartMatch()
@@ -5453,10 +5529,6 @@ public sealed partial class GameRoot : Node2D
                     ($"{simEvent.Subject} was lost.", NoticeColor),
                 SimEventKind.SquadDied =>
                     ($"Enemy {simEvent.Subject} was destroyed.", ConfirmColor),
-                SimEventKind.SquadRouted when simEvent.Faction == _localFaction =>
-                    ($"{simEvent.Subject} is routing to the rear!", NoticeColor),
-                SimEventKind.SquadRouted =>
-                    ($"Enemy {simEvent.Subject} routed.", ConfirmColor),
                 SimEventKind.BattleStarted =>
                     (BattleStartText(simEvent), BuildWarnColor),
                 SimEventKind.RecruitCompleted =>
@@ -5465,6 +5537,14 @@ public sealed partial class GameRoot : Node2D
                     ($"{simEvent.Subject} was destroyed!", NoticeColor),
                 SimEventKind.BuildingDestroyed =>
                     ($"Enemy {simEvent.Subject} destroyed.", ConfirmColor),
+                SimEventKind.BuildingCaptured when simEvent.Faction == _localFaction =>
+                    ($"Captured {simEvent.Subject}!", ConfirmColor),
+                SimEventKind.BuildingCaptured =>
+                    ($"Your {simEvent.Subject} was captured!", NoticeColor),
+                SimEventKind.RoadCaptured when simEvent.Faction == _localFaction =>
+                    ("Road captured — you can use it now.", ConfirmColor),
+                SimEventKind.RoadCaptured =>
+                    ("Enemy captured a road segment.", NoticeColor),
                 SimEventKind.MatchWon =>
                     (simEvent.Faction == _localFaction ? "Victory!" : "Defeat!", TokenArt.Gold),
                 SimEventKind.DropArrived =>
@@ -5504,9 +5584,6 @@ public sealed partial class GameRoot : Node2D
             {
                 case SimEventKind.SquadDied:
                     _combatFx?.AddDeath(simEvent.Position, simEvent.Faction);
-                    break;
-                case SimEventKind.SquadRouted:
-                    _combatFx?.AddRout(simEvent.Position, simEvent.Faction);
                     break;
                 case SimEventKind.BuildingDestroyed:
                     _combatFx?.AddDeath(simEvent.Position, simEvent.Faction, big: true);

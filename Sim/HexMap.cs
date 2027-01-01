@@ -190,7 +190,7 @@ public sealed class HexMap
             Require(kind.Length > 0, "starting building needs a kind.");
             Require(balance.Buildings.TryGetValue(kind, out BuildingDef? def),
                 $"starting building has unknown kind '{b.Kind}'.");
-            Require(def!.Key != "town", "towns come from sites, not the buildings list.");
+            Require(!def!.IsSettlement, "towns come from sites, not the buildings list.");
             Require(def.Key != "drop_point", "drop points cannot be placed in the map.");
             Require(b.Col >= 0 && b.Col < dto.Width && b.Row >= 0 && b.Row < dto.Height,
                 $"starting building '{b.Name}' is outside the map at ({b.Col},{b.Row}).");

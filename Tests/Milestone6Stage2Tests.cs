@@ -361,7 +361,7 @@ public sealed class Milestone6Stage2Tests
     }
 
     [Fact]
-    public void Siege_CatapultRoutsAtQuarterOfItsOwnMaxHealth()
+    public void Siege_CatapultDoesNotAutoRoutAtLowHealth()
     {
         var sim = TestData.MakeSimulation(
             new[] { new string('G', 20) },
@@ -369,13 +369,13 @@ public sealed class Milestone6Stage2Tests
             typedEnemySquads: new[] { ("Pike", 4, 0, "pikeman") });
         Squad catapult = sim.Squads.Single(s => s.Type == SquadType.Catapult);
 
-        catapult.SetHealth(200); // 20 of 25 HP: hurt, but above the 25% rout line
+        catapult.SetHealth(200);
         sim.Step();
         Assert.False(catapult.IsRouting);
 
-        catapult.SetHealth(50); // 5 HP: below a quarter of 25 HP
+        catapult.SetHealth(50);
         sim.Step();
-        Assert.True(catapult.IsRouting);
+        Assert.False(catapult.IsRouting);
     }
 
     [Fact]

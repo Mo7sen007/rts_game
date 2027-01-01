@@ -35,7 +35,7 @@ public sealed class WagonLoadingTests
         for (int i = 0; i < 300; i++) sim.Step();
         Assert.True(depot!.IsComplete);
 
-        depot.AddFood(190); // 10 free of 200
+        depot.AddFood(190); // 30 free of 220
         Assert.True(sim.TryCreateShipment(
             Faction.Player,
             RouteEndpoint.FromBuilding(town.Id),
@@ -52,12 +52,12 @@ public sealed class WagonLoadingTests
         ShipmentWagon wagon = shipment.Wagons.Single();
         sim.Step();
         Assert.Equal(ShipmentWagonState.Loading, wagon.State);
-        Assert.Equal(12, wagon.Cargo); // 10 delivered after the depot's 10% waste
-        Assert.Equal(288, town.FoodStock);
+        Assert.Equal(34, wagon.Cargo); // enough to fill 30 after the depot's 10% waste
+        Assert.Equal(266, town.FoodStock);
 
-        for (int i = 0; i < 800 && depot.FoodStock < 200; i++) sim.Step();
+        for (int i = 0; i < 800 && depot.FoodStock < 220; i++) sim.Step();
 
-        Assert.Equal(200, depot.FoodStock);
+        Assert.Equal(220, depot.FoodStock);
         Assert.Equal(0, wagon.Cargo); // nothing rides back this time
     }
 

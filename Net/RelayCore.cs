@@ -33,7 +33,7 @@ public static class CommandValidator
     {
         if (command is null) return false;
         if (command.Kind < (int)CommandKind.GroupMove ||
-            command.Kind > (int)CommandKind.SplitSquads) return false;
+            command.Kind > (int)CommandKind.DestroyRoad) return false;
         if (command.Ids is null || command.Ids.Length > NetLimits.MaxIdsPerCommand) return false;
         if (command.Values is null || command.Values.Length > NetLimits.MaxValuesPerCommand) return false;
         if (command.Hexes is null || command.Hexes.Length > NetLimits.MaxHexesPerCommand) return false;
