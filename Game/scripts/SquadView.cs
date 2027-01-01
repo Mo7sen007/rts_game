@@ -22,6 +22,21 @@ public sealed partial class SquadView : Node2D
     private const float TokenRadius = 20f;
     private const float TokenLift = 0.16f;
 
+    /// <summary>Screen hex radius at the 60x40 map's default fit zoom (~0.42x).</summary>
+    private const float ReferenceHexRadius = 14.3f;
+
+    /// <summary>
+    /// Camera pitch (55°) squashes ground depth on screen, so a flat-topped
+    /// hex appears about 1.64x its radius tall instead of 2x.
+    /// </summary>
+    private const float HexPitchSquash = 0.82f;
+
+    /// <summary>Sprite height as a multiple of the on-screen hex height.</summary>
+    private const float UnitSpriteHexHeightFactor = 1.35f;
+
+    /// <summary>Team base plate radius as a multiple of the on-screen hex radius.</summary>
+    private const float UnitPlateHexRadiusFactor = 0.95f;
+
     /// <summary>
     /// Which way the unit artwork faces as drawn. The player side's home is
     /// west, so player squads face east (right) and enemy squads are mirrored
@@ -218,7 +233,8 @@ public sealed partial class SquadView : Node2D
 
         Vector2 center = VisualWorldPosition(squad);
         float hexStep = _projection.ScreenHexRadius * 1.732f;
-        float radius = hexStep * Math.Max(1, squad.Def.Range) + TokenRadius * 0.35f;
+        float radius = hexStep * Math.Max(1, squad.Def.Range) +
+                       _projection.ScreenHexRadius * 0.35f * SharedScale(squad);
         Color team = TokenArt.Team(squad.Owner);
         bool selected = _selected.Contains(squad.Id);
 
@@ -370,56 +386,86 @@ public sealed partial class SquadView : Node2D
         Vector2 position = VisualWorldPosition(squad);
         Color team = TokenArt.Team(squad.Owner);
         bool selected = _selected.Contains(squad.Id);
-        float scale = SharedScale(squad);
-        float radius = TokenRadius * scale;
+        float share = SharedScale(squad);
+
+        // Unit art and its UI scale with the projected hex size so the squad
+        // stays slightly larger than its hex at every zoom level.
+        float hexRadius = _projection?.ScreenHexRadius ?? ReferenceHexRadius;
+        float ui = Mathf.Max(0.35f, hexRadius * share / ReferenceHexRadius);
+        float radius = hexRadius * UnitPlateHexRadiusFactor * share;
+
+        bool hasSprite = _unitTextures.TryGetValue(squad.Type, out Texture2D? texture);
+        Rect2 source = default;
+        if (hasSprite)
+            hasSprite = _unitSourceRects.TryGetValue(squad.Type, out source);
+
+        float halfW = radius;
+        float halfH = radius;
+        if (hasSprite)
+        {
+            float aspect = source.Size.X / Math.Max(1f, source.Size.Y);
+            float spriteHeight = hexRadius * 2f * HexPitchSquash * UnitSpriteHexHeightFactor * share;
+            halfH = spriteHeight * 0.5f;
+            halfW = halfH * aspect;
+        }
+
+        float ringRadius = Mathf.Max(halfW, halfH) + 4f * ui;
 
         if (selected)
         {
-            DrawCircle(position, radius + 8f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.14f));
-            DrawArc(position, radius + 6f, 0f, Mathf.Tau, 30, TokenArt.Gold, 2.6f, true);
+            float pad = 6f * ui;
+            float halfWPad = halfW + pad;
+            float halfHPad = halfH + pad;
+            Vector2[] path = TokenArt.RoundedRectPath(
+                new Rect2(position - new Vector2(halfWPad, halfHPad),
+                    new Vector2(halfWPad * 2f, halfHPad * 2f)),
+                8f * ui);
+            var fill = new Vector2[path.Length - 1];
+            Array.Copy(path, fill, fill.Length);
+            DrawColoredPolygon(fill, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.12f));
+            DrawPolyline(path, TokenArt.Gold, 2.6f * Mathf.Max(0.8f, ui), true);
         }
 
         if (squad.IsRouting)
         {
-            TokenArt.DrawDashedCircle(this, position, radius + 5f, TokenArt.Paper, 2.2f, 12);
-            DrawStatusLabel(squad, position, radius, "ROUT", TokenArt.Paper, font);
+            TokenArt.DrawDashedCircle(this, position, ringRadius, TokenArt.Paper, 2.2f * ui, 12);
+            DrawStatusLabel(position, halfH, ui, "ROUT", TokenArt.Paper, font);
         }
         else if (squad.IsRetreating)
         {
-            TokenArt.DrawDashedCircle(this, position, radius + 5f, TokenArt.Warning, 2.2f, 12);
-            DrawStatusLabel(squad, position, radius, "RETREAT", TokenArt.Warning, font);
+            TokenArt.DrawDashedCircle(this, position, ringRadius, TokenArt.Warning, 2.2f * ui, 12);
+            DrawStatusLabel(position, halfH, ui, "RETREAT", TokenArt.Warning, font);
         }
         else if (squad.IsGuarding)
         {
-            TokenArt.DrawDashedCircle(this, position, radius + 3.5f,
-                new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.9f), 2f, 12);
+            TokenArt.DrawDashedCircle(this, position, ringRadius,
+                new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.9f), 2f * ui, 12);
         }
         else if (selected && squad.HoldingForCombat)
         {
-            DrawStatusLabel(squad, position, radius, "HOLD", TokenArt.Warning, font);
+            DrawStatusLabel(position, halfH, ui, "HOLD", TokenArt.Warning, font);
         }
         else if (selected && squad.MoveMode == SquadMoveMode.Move)
         {
-            DrawStatusLabel(squad, position, radius, "MOVE", TokenArt.Paper, font);
+            DrawStatusLabel(position, halfH, ui, "MOVE", TokenArt.Paper, font);
         }
 
-        if (_unitTextures.TryGetValue(squad.Type, out Texture2D? texture) &&
-            _unitSourceRects.TryGetValue(squad.Type, out Rect2 source))
+        if (hasSprite)
         {
-            DrawUnitSprite(squad, position, radius, team, texture, source);
+            DrawUnitSprite(squad, position, radius, halfW, halfH, team, texture!, source);
         }
         else
         {
-            DrawCircle(position + new Vector2(1.5f, 3f), radius * 0.95f, TokenArt.InkShadow);
-            TokenArt.DrawShield(this, position, radius, team, TokenArt.Ink, 3.2f);
+            DrawCircle(position + new Vector2(1.5f, 3f) * ui, radius * 0.95f, TokenArt.InkShadow);
+            TokenArt.DrawShield(this, position, radius, team, TokenArt.Ink, 3.2f * ui);
 
-            int fontSize = Mathf.Max(11, Mathf.RoundToInt(18f * scale));
+            int fontSize = Mathf.Max(11, Mathf.RoundToInt(18f * ui));
             TokenArt.DrawCenteredText(this, font, squad.Badge.ToString(), position, fontSize, TokenArt.Paper, outline: 4);
         }
 
-        DrawSquadBars(squad, position, scale);
-        DrawStatusIcons(squad, position, scale);
-        DrawHungerMarker(squad, position, font, scale);
+        DrawSquadBars(squad, position, radius, ui);
+        DrawStatusIcons(squad, position, radius, ui);
+        DrawHungerMarker(squad, position, font, halfW, halfH, ui);
     }
 
     /// <summary>
@@ -430,58 +476,63 @@ public sealed partial class SquadView : Node2D
     private void DrawUnitSprite(
         Squad squad,
         Vector2 center,
-        float radius,
+        float plateRadius,
+        float halfWidth,
+        float halfHeight,
         Color team,
         Texture2D texture,
         Rect2 source)
     {
         // Ground plate + team ring keep the two sides distinguishable even
         // though both use the same artwork.
-        float plateRadius = radius * 1.04f;
-        DrawCircle(center + new Vector2(0f, 3f), plateRadius + 1.5f, TokenArt.InkShadow);
+        float ringWidth = Mathf.Max(1.6f, plateRadius * 0.16f);
+        DrawCircle(center + new Vector2(0f, plateRadius * 0.16f),
+            plateRadius + ringWidth * 0.5f, TokenArt.InkShadow);
         DrawCircle(center, plateRadius, new Color(0.045f, 0.055f, 0.065f, 0.78f));
-        DrawCircle(center, plateRadius - 2.2f, new Color(team.R, team.G, team.B, 0.22f));
-        DrawArc(center, plateRadius, 0f, Mathf.Tau, 28, team, 2.6f, true);
+        DrawCircle(center, plateRadius - ringWidth,
+            new Color(team.R, team.G, team.B, 0.22f));
+        DrawArc(center, plateRadius, 0f, Mathf.Tau, 28, team, ringWidth, true);
 
         bool faceEast = squad.Owner != Faction.Enemy;
         bool mirrored = SourceArtFacesRight ? !faceEast : faceEast;
-        float aspect = source.Size.X / Math.Max(1f, source.Size.Y);
-        float height = radius * 2.25f;
-        float width = height * aspect;
 
         DrawSetTransform(center, 0f, mirrored ? new Vector2(-1f, 1f) : Vector2.One);
         var destination = new Rect2(
-            -width * 0.5f,
-            -height * 0.5f - radius * 0.06f,
-            width,
-            height);
+            -halfWidth,
+            -halfHeight - plateRadius * 0.06f,
+            halfWidth * 2f,
+            halfHeight * 2f);
         DrawTextureRectRegion(texture, destination, source);
         DrawSetTransform(Vector2.Zero, 0f, Vector2.One);
     }
 
     private void DrawStatusLabel(
-        Squad squad,
         Vector2 center,
-        float radius,
+        float halfHeight,
+        float ui,
         string text,
         Color color,
         Font font)
     {
-        const int fontSize = 10;
+        int fontSize = Mathf.Max(10, Mathf.RoundToInt(10f * ui));
         Vector2 size = font.GetStringSize(text, HorizontalAlignment.Left, -1, fontSize);
-        Vector2 label = center + new Vector2(0f, -radius - 24f);
-        var rect = new Rect2(label.X - size.X * 0.5f - 5f, label.Y - 8f, size.X + 10f, 16f);
-        Vector2[] path = TokenArt.RoundedRectPath(rect, 4f);
+        Vector2 label = center + new Vector2(0f, -halfHeight - 22f * ui);
+        var rect = new Rect2(
+            label.X - size.X * 0.5f - 5f * ui,
+            label.Y - 8f * ui,
+            size.X + 10f * ui,
+            16f * ui);
+        Vector2[] path = TokenArt.RoundedRectPath(rect, 4f * ui);
         var fill = new Vector2[path.Length - 1];
         Array.Copy(path, fill, fill.Length);
         DrawColoredPolygon(fill, new Color(0.05f, 0.06f, 0.07f, 0.9f));
-        DrawPolyline(path, color, 1.4f, true);
+        DrawPolyline(path, color, 1.4f * ui, true);
         TokenArt.DrawCenteredText(this, font, text, label, fontSize, color);
     }
 
-    private void DrawSquadBars(Squad squad, Vector2 center, float scale)
+    private void DrawSquadBars(Squad squad, Vector2 center, float radius, float ui)
     {
-        float width = 30f * scale;
+        float width = 30f * ui;
         float healthFraction = Mathf.Clamp(
             (float)squad.HealthPermille / squad.MaxHealthPermille, 0f, 1f);
         Color healthColor = healthFraction > 0.6f
@@ -493,15 +544,15 @@ public sealed partial class SquadView : Node2D
         // Health always visible, above the token.
         TokenArt.DrawBar(
             this,
-            new Vector2(center.X - width * 0.5f, center.Y - TokenRadius * scale - 10f),
+            new Vector2(center.X - width * 0.5f, center.Y - radius - 10f * ui),
             width,
-            4f,
+            4f * ui,
             healthFraction,
             healthColor);
 
         // Carried rations below the token.
-        float foodHeight = 3.4f;
-        var foodOrigin = new Vector2(center.X - width * 0.5f, center.Y + TokenRadius * scale + 5f);
+        float foodHeight = 3.4f * ui;
+        var foodOrigin = new Vector2(center.X - width * 0.5f, center.Y + radius + 5f * ui);
         float foodFraction = squad.MaxCarriedFood <= 0
             ? 0f
             : Mathf.Clamp((float)squad.CarriedFood / squad.MaxCarriedFood, 0f, 1f);
@@ -513,7 +564,7 @@ public sealed partial class SquadView : Node2D
         TokenArt.DrawBar(this, foodOrigin, width, foodHeight, foodFraction, foodColor);
     }
 
-    private void DrawStatusIcons(Squad squad, Vector2 center, float scale)
+    private void DrawStatusIcons(Squad squad, Vector2 center, float radius, float ui)
     {
         if (_sim is null) return;
 
@@ -543,9 +594,9 @@ public sealed partial class SquadView : Node2D
                 icons.Add(('X', TokenArt.Danger));
         }
 
-        float size = 9f * Mathf.Max(0.9f, scale);
+        float size = 9f * Mathf.Max(0.85f, ui);
         float spacing = size * 1.55f;
-        float y = center.Y + TokenRadius * scale + 20f;
+        float y = center.Y + radius + 20f * ui;
         float startX = center.X - (icons.Count - 1) * spacing * 0.5f;
 
         for (int i = 0; i < icons.Count; i++)
@@ -607,16 +658,25 @@ public sealed partial class SquadView : Node2D
         return false;
     }
 
-    private void DrawHungerMarker(Squad squad, Vector2 center, Font font, float scale)
+    private void DrawHungerMarker(
+        Squad squad,
+        Vector2 center,
+        Font font,
+        float halfWidth,
+        float halfHeight,
+        float ui)
     {
         // Only squads in trouble (out of food) carry a marker.
         if (!squad.IsOutOfFood) return;
 
         Color color = squad.IsStarving ? TokenArt.Danger : TokenArt.Warning;
-        float radius = 7.4f * Mathf.Max(0.85f, scale);
-        Vector2 marker = center + new Vector2(TokenRadius * scale * 0.72f, -TokenRadius * scale * 0.78f);
-        DrawCircle(marker, radius + 1.6f, TokenArt.Ink);
+        float radius = 7.4f * Mathf.Max(0.85f, ui);
+        Vector2 marker = center + new Vector2(
+            halfWidth * 0.78f + radius * 0.25f,
+            -halfHeight * 0.78f - radius * 0.25f);
+        DrawCircle(marker, radius + 1.6f * ui, TokenArt.Ink);
         DrawCircle(marker, radius, color);
-        TokenArt.DrawCenteredText(this, font, "!", marker, Mathf.RoundToInt(12f * Mathf.Max(0.85f, scale)), TokenArt.Ink);
+        TokenArt.DrawCenteredText(
+            this, font, "!", marker, Mathf.RoundToInt(12f * Mathf.Max(0.85f, ui)), TokenArt.Ink);
     }
 }
