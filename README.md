@@ -820,3 +820,9 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
     is chunked over consecutive ticks (shipments → roads → buildings →
     recruit/guard/rally → execute). `BP_PERF=1` timing is measurement-only and
     never influences decisions.
+
+## Publishing
+
+This repo is ready to publish to GitHub as a public repo — see
+`PUBLISH-GITHUB.md` for the remote steps, Windows .exe build notes, and the
+Azure B1 / Windows VPS server setup guide (`server/setup-windows.md`).

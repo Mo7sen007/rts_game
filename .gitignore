@@ -8,3 +8,8 @@ Game/.godot/
 
 # Relay publish output
 server/publish/
+
+# Windows publish outputs
+server/publish/
+server/publish-win/
+Game/publish-win/

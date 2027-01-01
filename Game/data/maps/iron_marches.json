@@ -5,46 +5,46 @@
   "height": 40,
   "offset": "odd-r",
   "terrainRows": [
-    "MMMMMMMMMMMMMMMMMMMMMMMMMMMMM~~MMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
-    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFF~~FFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGHHHHHHFFFFHF~~FFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGHHHHHHFHFFFF~~FFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFG~~GFFHFFHHHHHHGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGHHHHHHFFFFGGGGGGFFFFHHHHHHGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFG~~GFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGHHHHHHFFHFFF~~FFFFFFHHHHHHGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFF~~FFFFHFHHHHHHGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGHHHHHHFFFFFF~~FHFFFFHHHHHHGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGFGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGFGGGGGGGM",
-    "MGGFGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGFGGM",
-    "MGGGGFGGGFGGGGGGGFFFFGGGGGGGG~~GGGGGGGGGGFFFFGGGGGFGGGFGGGGM",
-    "MGGGGGGGGGGHGGGGGFFFFGGGGGGGG~~GGGGGGGGGGFFFFGGGHGGGGGGGGGGM",
-    "MGHGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGHGM",
-    "MGGGGGGGGGGGGGGGGGGGGGGHHGGGG~~GGGGHHGGGGGGGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGGGGGGGHHGGGGGGGGGGHHGGGGGGGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGGGGGGGHHGGGG~~GGGGHHGGGGGGGGGGGGGGGGGGGGGGM",
-    "MGHGFGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGFGHGM",
-    "MGGGGGGGGFGHGGGGGFFFFGGGGGGGG~~GGGGGGGGGGFFFFGGGHGFGGGGGGGGM",
-    "MGGGGGGGGGFGGGGGGFFFFGGGGGGGG~~GGGGGGGGGGFFFFGGGGFGGGGGGGGGM",
-    "MGGFGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGFGGM",
-    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSSSSSSSSGSFFF~~FFFSGSSSSSSSSSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSSSSGSSSSSFFF~~GFFSSSSSSSSGSSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGSSSSSSSSSFGF~~FFFSSSSGSSSSSSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSSSSSSSGSSFFF~~FFFGSSSSSSSSSSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSSSGSSSSSSFFF~~FFFSSSSSSSGSSSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSSSSSSSSSSGFG~~GFFSSSGSSSSSSSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSSSSHSGSSSFGGGGGGGSSSSSSHSSSGGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSSGSSSSSSSFFG~~GFFSSSSSSGSSSSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSSSSSSSSSGFFF~~FFFSSGSSSSSSSSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSSSSSGSSSSFFF~~FGFSSSSSSSSSGSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGSGSSSSSSSSFFG~~FFFSSSSSGSSSSSGGGGGGGGGGGGGGM",
-    "MGGGGGGGGGGGGGGGGGGGGGGGGGGGG~~GGGGGGGGGGGGGGGGGGGGGGGGGGGGM",
-    "MMMMMMMMMMMMMMMMMMMMMMMMMMMMM~~MMMMMMMMMMMMMMMMMMMMMMMMMMMMM"
+    "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM~~MMMMMMMMMMMMMMMMMMMMMMMMM",
+    "MMMMHHGGGGHMMMMMHHHHHGGGGGFFGGG~~GGGGGGGGGGGGGGGGFFGGGGGGGGM",
+    "MMMMMHHHHGHHHMMMMMMMHHHHGGFFFF~~~SSSSSSSSSSGGFFFFFFFFFFFGGGM",
+    "MMMMMHHHHHHHHHMMMMMMMMMHFFFF~~~SSSSSSSSSSSGGFFFFFFFFFFFFFGGM",
+    "MMMMMHHHGGHHHHHHHMMMMMMMHFFF~~SSSSSSSSSSSSSGGFFFFFFFFFFFFFGM",
+    "MMMMHHHGGGHHHHHHHHHHMMMMMF~~~SSSSSSSSSGGGGGGGGGGFGFFFGGFFFFM",
+    "MHHHHHHHFFFFFFFHHHHHHHHFFH~~~SSSSSSSSGGHHGGGHHHHMMGGGGFFFFFM",
+    "MHHHHHGGFFFFFFGGGHHHHHFFFGGGGSSSSSSSFGHHHGGHHHMMMHGGGFFFFFFM",
+    "MGGGHHGGFFFFFFFGGGGHHHFFFFGGGGGSSSSSFFFHHGHHHMMMMHHGGGFFFFFM",
+    "MGGGGGGFFFFFFFFGGGGGFFFFFFGGGGGGFFFFFFFGGGHHMMMHHHGGFFFFFFFM",
+    "MGGGGGGGFFFFFFHMMHHHFFFFFF~~GGGGFFFFFFFFGGHHMMHHHHGGGFFFFFFM",
+    "MGGGGGGGGGFFGHHMMMHHFFFFFF~~GGGFFFFFFFFGGHHHHHHHHGGGGFFFFFFM",
+    "MGGGGGGGGGGGGGHHHMMHHFFFFF~~GGGGGFFFFFGGGGHHHHHGGGGGGGFFFFFM",
+    "MGGGGGGGGGGGGGHHHMMHHFFFF~~GGGGGGFGGGGGGFFFHHHGGGGGGGGFFFGFM",
+    "MGGGGGGGGGGGGGGGHHHMHGGGF~~GGGGGGGGGGGGFFFFFFGGGGGGGGGGFFGGM",
+    "MGGGGGGGGFGGGGGGHHHHHGGGG~~GGGGGGGGGGGGFFFFFGGGGGGGGGGGGGGGM",
+    "MGGGGGGGFGGGGFFFGGGGGGGGG~~~GGGGGGGGGGGFFFFFFGGGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGFFFFGGGGGGGGHH~~GGGGGGGGGGGFFFFGGGGGGGGGGGGGFGGM",
+    "MGGGGGGGGGGGFFFFGGGGGGGGHHH~~GGGGGGGGGGGGGGGGGGGGGGGGGGFGGGM",
+    "MGGGGGGGGGGGFFFFGGGGGGGGHHGGGGGGGGGGGGGGGGGGFFFGGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGFFFGGGGGGGGGGGGGGGGGGHHGGGGGGGGFFFFGGGGGGGGGGGM",
+    "MGGGFGGGGGGGGGGGGGGGGGGGGGGGGGG~~HHHGGGGGGGGFFFFGGGGGGGGGGGM",
+    "MGGFGGGGGGGGGGGGGFFFFGGGGGGGGGGG~~HHGGGGGGGGFFFFGGGGGGGGGGGM",
+    "MGGGGGGGGGGGGGGFFFFFFGGGGGGGGGGG~~~GGGGGGGGGFFFGGGGFGGGGGGGM",
+    "MGGGGGGGGGGGGGGGFFFFFGGGGGGGGGGGG~~GGGGHHHHHGGGGGGFGGGGGGGGM",
+    "MGGFFGGGGGGGGGGFFFFFFGGGGGGGGGGGG~~FGGGHMHHHGGGGGGGGGGGGGGGM",
+    "MFGFFFGGGGGGGGHHHFFFGGGGGGFGGGGGG~~FFFFHHMMHHHGGGGGGGGGGGGGM",
+    "MFFFFFGGGGGGGHHHHHGGGGFFFFFGGGGG~~FFFFFHHMMHHHGGGGGGGGGGGGGM",
+    "MFFFFFFGGGGHHHHHHHHGGFFFFFFFFGGG~~FFFFFFHHMMMHHGFFGGGGGGGGGM",
+    "MFFFFFFGGGHHHHMMHHGGFFFFFFFFGGGG~~FFFFFFHHHMMHFFFFFFGGGGGGGM",
+    "MFFFFFFFGGHHHMMMHHGGGFFFFFFFGGGGGGFFFFFFGGGGGFFFFFFFFGGGGGGM",
+    "MFFFFFGGGHHMMMMHHHGHHFFFSSSSSGGGGGFFFFHHHGGGGFFFFFFFGGHHGGGM",
+    "MFFFFFFGGGHMMMHHHGGHHHGFSSSSSSSGGGGFFFHHHHHGGGFFFFFFGGHHHHHM",
+    "MFFFFFGGGGMMHHHHGGGHHGGSSSSSSSS~~~HFFHHHHHHHHFFFFFFFHHHHHHHM",
+    "MFFFFGGFFFGFGGGGGGGGGGSSSSSSSSS~~~FMMMMMHHHHHHHHHHGGGHHHMMMM",
+    "MGFFFFFFFFFFFFFGGSSSSSSSSSSSSS~~FFFHMMMMMMMHHHHHHHGGHHHMMMMM",
+    "MGGFFFFFFFFFFFFFGGSSSSSSSSSSS~~~FFFFHMMMMMMMMMHHHHHHHHHMMMMM",
+    "MGGGFFFFFFFFFFFGGSSSSSSSSSS~~~FFFFGGHHHHMMMMMMMHHHGHHHHMMMMM",
+    "MGGGGGGGGFFGGGGGGGGGGGGGGGG~~GGGFFGGGGGHHHHHMMMMMHGGGGHHMMMM",
+    "MMMMMMMMMMMMMMMMMMMMMMMMM~~MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM"
   ],
   "sites": [
     {
@@ -59,7 +59,7 @@
       "owner": "enemy",
       "name": "Cinder Keep",
       "col": 53,
-      "row": 20
+      "row": 19
     },
     {
       "kind": "farm",
@@ -71,10 +71,26 @@
     },
     {
       "kind": "farm",
+      "owner": "enemy",
+      "name": "Ash Fields",
+      "col": 54,
+      "row": 22,
+      "reserve": 600
+    },
+    {
+      "kind": "farm",
       "owner": "player",
       "name": "South Acres",
       "col": 8,
       "row": 24,
+      "reserve": 600
+    },
+    {
+      "kind": "farm",
+      "owner": "enemy",
+      "name": "Low Fields",
+      "col": 51,
+      "row": 15,
       "reserve": 600
     },
     {
@@ -87,6 +103,14 @@
     },
     {
       "kind": "lumber",
+      "owner": "enemy",
+      "name": "Black Pines",
+      "col": 55,
+      "row": 17,
+      "reserve": 500
+    },
+    {
+      "kind": "lumber",
       "owner": "player",
       "name": "North Pines",
       "col": 9,
@@ -94,35 +118,11 @@
       "reserve": 500
     },
     {
-      "kind": "farm",
-      "owner": "enemy",
-      "name": "Ash Fields",
-      "col": 54,
-      "row": 17,
-      "reserve": 600
-    },
-    {
-      "kind": "farm",
-      "owner": "enemy",
-      "name": "Low Fields",
-      "col": 51,
-      "row": 24,
-      "reserve": 600
-    },
-    {
-      "kind": "lumber",
-      "owner": "enemy",
-      "name": "Black Pines",
-      "col": 55,
-      "row": 22,
-      "reserve": 500
-    },
-    {
       "kind": "lumber",
       "owner": "enemy",
       "name": "Ridge Pines",
       "col": 50,
-      "row": 16,
+      "row": 23,
       "reserve": 500
     },
     {
@@ -136,42 +136,90 @@
     {
       "kind": "iron",
       "owner": "neutral",
-      "name": "East Pass Vein",
-      "col": 40,
-      "row": 7,
+      "name": "Sunken Vein",
+      "col": 39,
+      "row": 32,
       "reserve": 1500
     },
     {
       "kind": "iron",
       "owner": "neutral",
-      "name": "Crossroads Vein",
-      "col": 24,
-      "row": 20,
-      "reserve": 1500
+      "name": "Ford Vein",
+      "col": 25,
+      "row": 18,
+      "reserve": 2000
     },
     {
       "kind": "iron",
       "owner": "neutral",
-      "name": "Bridge Vein",
-      "col": 36,
-      "row": 20,
-      "reserve": 1500
+      "name": "Crossing Vein",
+      "col": 34,
+      "row": 21,
+      "reserve": 2000
     },
     {
       "kind": "iron",
       "owner": "neutral",
       "name": "Fen Vein",
       "col": 20,
-      "row": 33,
+      "row": 32,
       "reserve": 1500
     },
     {
       "kind": "iron",
       "owner": "neutral",
-      "name": "Sunken Vein",
-      "col": 40,
-      "row": 33,
+      "name": "East Pass Vein",
+      "col": 39,
+      "row": 7,
       "reserve": 1500
+    },
+    {
+      "kind": "farm",
+      "owner": "neutral",
+      "name": "Upland Meadows",
+      "col": 16,
+      "row": 8,
+      "reserve": 900
+    },
+    {
+      "kind": "farm",
+      "owner": "neutral",
+      "name": "Reed Meadows",
+      "col": 43,
+      "row": 31,
+      "reserve": 900
+    },
+    {
+      "kind": "farm",
+      "owner": "neutral",
+      "name": "Willow Fields",
+      "col": 21,
+      "row": 19,
+      "reserve": 900
+    },
+    {
+      "kind": "farm",
+      "owner": "neutral",
+      "name": "Mill Fields",
+      "col": 38,
+      "row": 20,
+      "reserve": 900
+    },
+    {
+      "kind": "lumber",
+      "owner": "neutral",
+      "name": "Deepwood",
+      "col": 23,
+      "row": 28,
+      "reserve": 800
+    },
+    {
+      "kind": "lumber",
+      "owner": "neutral",
+      "name": "Old Forest",
+      "col": 36,
+      "row": 11,
+      "reserve": 800
     }
   ],
   "buildings": [
@@ -187,7 +235,7 @@
       "owner": "enemy",
       "name": "East Depot",
       "col": 48,
-      "row": 20
+      "row": 19
     }
   ],
   "roads": [
@@ -203,12 +251,8 @@
           20
         ],
         [
-          7,
-          19
-        ],
-        [
           8,
-          19
+          20
         ],
         [
           9,
@@ -232,11 +276,11 @@
           20
         ],
         [
-          6,
+          5,
           19
         ],
         [
-          6,
+          5,
           18
         ],
         [
@@ -253,12 +297,37 @@
           20
         ],
         [
-          5,
+          6,
+          21
+        ],
+        [
+          7,
+          22
+        ],
+        [
+          7,
+          23
+        ],
+        [
+          8,
+          24
+        ]
+      ]
+    },
+    {
+      "owner": "player",
+      "path": [
+        [
+          6,
           20
         ],
         [
-          4,
+          5,
           21
+        ],
+        [
+          5,
+          22
         ],
         [
           4,
@@ -274,16 +343,16 @@
           20
         ],
         [
-          7,
-          20
-        ],
-        [
-          7,
+          6,
           19
         ],
         [
-          8,
+          7,
           18
+        ],
+        [
+          7,
+          17
         ],
         [
           8,
@@ -296,60 +365,31 @@
       ]
     },
     {
-      "owner": "player",
-      "path": [
-        [
-          6,
-          20
-        ],
-        [
-          6,
-          21
-        ],
-        [
-          7,
-          22
-        ],
-        [
-          7,
-          23
-        ],
-        [
-          8,
-          24
-        ]
-      ]
-    },
-    {
       "owner": "enemy",
       "path": [
         [
           53,
-          20
+          19
         ],
         [
           52,
-          20
+          19
         ],
         [
           51,
-          21
+          19
         ],
         [
           50,
-          21
+          19
         ],
         [
           49,
-          21
+          19
         ],
         [
           48,
-          21
-        ],
-        [
-          48,
-          20
+          19
         ]
       ]
     },
@@ -358,8 +398,50 @@
       "path": [
         [
           53,
+          19
+        ],
+        [
+          54,
           20
         ],
+        [
+          54,
+          21
+        ],
+        [
+          54,
+          22
+        ]
+      ]
+    },
+    {
+      "owner": "enemy",
+      "path": [
+        [
+          53,
+          19
+        ],
+        [
+          53,
+          18
+        ],
+        [
+          52,
+          17
+        ],
+        [
+          52,
+          16
+        ],
+        [
+          51,
+          15
+        ]
+      ]
+    },
+    {
+      "owner": "enemy",
+      "path": [
         [
           53,
           19
@@ -371,27 +453,10 @@
         [
           54,
           17
-        ]
-      ]
-    },
-    {
-      "owner": "enemy",
-      "path": [
-        [
-          53,
-          20
-        ],
-        [
-          54,
-          20
-        ],
-        [
-          54,
-          21
         ],
         [
           55,
-          22
+          17
         ]
       ]
     },
@@ -400,56 +465,27 @@
       "path": [
         [
           53,
-          20
-        ],
-        [
-          52,
-          20
-        ],
-        [
-          51,
           19
         ],
         [
-          51,
-          18
-        ],
-        [
-          50,
-          17
-        ],
-        [
-          50,
-          16
-        ]
-      ]
-    },
-    {
-      "owner": "enemy",
-      "path": [
-        [
           53,
           20
         ],
         [
           52,
-          20
+          21
         ],
         [
-          51,
-          21
+          52,
+          22
         ],
         [
           51,
           22
         ],
         [
-          51,
+          50,
           23
-        ],
-        [
-          51,
-          24
         ]
       ]
     }
@@ -508,11 +544,11 @@
       "owner": "enemy",
       "source": [
         54,
-        17
+        22
       ],
       "destination": [
         53,
-        20
+        19
       ],
       "wagons": 1,
       "priority": "normal",
@@ -524,11 +560,11 @@
       "owner": "enemy",
       "source": [
         55,
-        22
+        17
       ],
       "destination": [
         53,
-        20
+        19
       ],
       "wagons": 1,
       "priority": "normal",
@@ -540,11 +576,11 @@
       "owner": "enemy",
       "source": [
         53,
-        20
+        19
       ],
       "destination": [
         48,
-        20
+        19
       ],
       "wagons": 1,
       "priority": "normal",
@@ -570,7 +606,7 @@
     {
       "name": "Bram Riders",
       "owner": "player",
-      "col": 9,
+      "col": 8,
       "row": 19,
       "type": "cavalry"
     },
@@ -578,21 +614,21 @@
       "name": "Cinder Guard",
       "owner": "enemy",
       "col": 51,
-      "row": 20,
+      "row": 19,
       "type": "pikeman"
     },
     {
       "name": "Cinder Bows",
       "owner": "enemy",
       "col": 52,
-      "row": 21,
+      "row": 18,
       "type": "archer"
     },
     {
       "name": "Cinder Riders",
       "owner": "enemy",
-      "col": 50,
-      "row": 19,
+      "col": 51,
+      "row": 20,
       "type": "cavalry"
     }
   ]
