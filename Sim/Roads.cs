@@ -189,11 +189,15 @@ public sealed class RoadNetwork
     public bool HasActiveRoad(Hex a, Hex b)
     {
         if (_map.HasRoad(a, b)) return true;
-        return _segments.TryGetValue(new HexEdge(a, b), out RoadSegment? segment) &&
-               segment.State == RoadSegmentState.Active;
+        return HasActiveSegment(a, b);
     }
 
     public bool HasActiveRoad(HexEdge edge) => HasActiveRoad(edge.A, edge.B);
+
+    /// <summary>Checks only dynamic segments, for callers that already know the edge is not a static map road.</summary>
+    internal bool HasActiveSegment(Hex a, Hex b) =>
+        _segments.TryGetValue(new HexEdge(a, b), out RoadSegment? segment) &&
+        segment.State == RoadSegmentState.Active;
 
     public RoadSegment? SegmentAt(HexEdge edge) =>
         _segments.TryGetValue(edge, out RoadSegment? segment) ? segment : null;

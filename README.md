@@ -573,7 +573,9 @@ override, operation budgets and determinism).
     drop-off settings; `lootFoodPerTick`; `dropWagonCapacity` 70;
     `dropAcceptRadius`; `campBuildRadius`.
   - `routes`: `wagonPool` 6; `wagonsPerWarehouse` 2; `extraWagonTimberCost` 40;
-    `wagonRespawnSeconds` 15; `minWagonsPerRoute` 1; `maxWagonsPerRoute` 3.
+    `wagonRespawnSeconds` 15; `minWagonsPerRoute` 1; `maxWagonsPerRoute` 3;
+    `pathCacheSize` 256 (bounded per-simulation path query cache);
+    `shipmentRouteUpdatesPerTick` 2 (queued shipment route recomputes per tick).
   - `alerts`: `stockLowPermille` 200; `stockRearmPermille` 300.
   - `supply`: `fieldBandPermille` 50 — stock is rounded to the nearest 5% of
     building capacity for the effective field (at least one band while positive);

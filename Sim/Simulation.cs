@@ -34,6 +34,18 @@ public sealed class Simulation
     private readonly List<Squad> _squads = new();
     private readonly Dictionary<int, Squad> _squadsById = new();
     private readonly HexPathfinder _pathfinder;
+    private readonly Dictionary<PathQueryKey, PathResult?> _pathCache = new();
+    private readonly Queue<PathQueryKey> _pathCacheOrder = new();
+    private long _pathCacheRevision = long.MinValue;
+    private readonly SortedSet<int> _pendingRouteUpdates = new();
+
+    private readonly record struct PathQueryKey(Hex From, Hex To, bool Wagon);
+
+    /// <summary>Simulation path-query cache statistics (diagnostics/tests only).</summary>
+    public long PathCacheHits { get; private set; }
+    public long PathCacheMisses { get; private set; }
+    public long PathSearches => _pathfinder.Searches;
+    public int PendingRouteUpdateCount => _pendingRouteUpdates.Count;
 
     private readonly List<Building> _buildings = new();
     private readonly Dictionary<int, Building> _buildingsById = new();
@@ -171,7 +183,79 @@ public sealed class Simulation
         SeedSquads();
         SeedStartingShipments();
 
-        RefreshLogistics(networkChanged: true, emitAlerts: false);
+        // Starting shipment routes were already computed in SeedStartingShipments.
+        RefreshLogistics(networkChanged: false, emitAlerts: false);
+    }
+
+    // ------------------------------------------------------------ path queries
+
+    /// <summary>
+    /// Cached path query used by orders, combat chase, guards, wagon legs and
+    /// shipment routing. The road topology revision invalidates all entries;
+    /// terrain and balance are immutable for the lifetime of a simulation.
+    /// </summary>
+    private PathResult? FindCachedPath(Hex from, Hex to, bool wagon)
+    {
+        long revision = Roads.TopologyRevision;
+        if (_pathCacheRevision != revision)
+        {
+            _pathCache.Clear();
+            _pathCacheOrder.Clear();
+            _pathCacheRevision = revision;
+        }
+
+        var key = new PathQueryKey(from, to, wagon);
+        if (_pathCache.TryGetValue(key, out PathResult? cached))
+        {
+            PathCacheHits++;
+            return cached;
+        }
+
+        PathCacheMisses++;
+        PathResult? result = wagon
+            ? _pathfinder.FindWagonPath(from, to)
+            : _pathfinder.FindPath(from, to);
+        _pathCache[key] = result;
+        _pathCacheOrder.Enqueue(key);
+
+        int maxSize = Math.Max(1, Balance.Routes.PathCacheSize);
+        while (_pathCache.Count > maxSize && _pathCacheOrder.Count > 0)
+        {
+            PathQueryKey oldest = _pathCacheOrder.Dequeue();
+            _pathCache.Remove(oldest);
+        }
+        return result;
+    }
+
+    private PathResult? FindCachedPathVia(IReadOnlyList<Hex> stops, bool wagon)
+    {
+        if (stops.Count == 0) return null;
+        if (stops.Count == 1) return new PathResult(Array.Empty<Hex>(), 0);
+
+        var combined = new List<Hex>();
+        int total = 0;
+        Hex at = stops[0];
+        for (int i = 1; i < stops.Count; i++)
+        {
+            PathResult? leg = FindCachedPath(at, stops[i], wagon);
+            if (leg is null) return null;
+            combined.AddRange(leg.Path);
+            total += leg.Cost;
+            at = stops[i];
+        }
+        return new PathResult(combined, total);
+    }
+
+    /// <summary>
+    /// Spreads failed path retries across the second by entity id so a group
+    /// of blocked squads/wagons does not all run A* on the same tick.
+    /// </summary>
+    private long NextStaggeredPathRetryTick(int id)
+    {
+        int tps = Math.Max(1, Balance.TicksPerSecond);
+        int offset = id % tps;
+        if (offset < 0) offset += tps;
+        return TickCount + tps + offset;
     }
 
     // ------------------------------------------------------------ construction
@@ -309,7 +393,7 @@ public sealed class Simulation
             var stops = new List<Hex> { source.IsExtractor ? extractor!.Position : sourceBuilding!.Position };
             stops.AddRange(ms.Waypoints);
             stops.Add(destination!.Position);
-            if (_pathfinder.FindPathVia(stops, wagon: true) is null)
+            if (FindCachedPathVia(stops, wagon: true) is null)
                 throw new InvalidDataException($"map: shipment '{ms.Name}' has no path.");
 
             string sourceLabel = source.IsExtractor ? extractor!.Def.Name : sourceBuilding!.Def.Name;
@@ -771,6 +855,9 @@ public sealed class Simulation
             }
         }
 
+        h.AddInt(_pendingRouteUpdates.Count);
+        foreach (int pendingId in _pendingRouteUpdates) h.AddInt(pendingId);
+
         foreach (DropWagon wagon in _dropWagons)
         {
             h.AddInt(wagon.Id);
@@ -1012,11 +1099,12 @@ public sealed class Simulation
             networkChanged = true; // supply coverage also depends on road state
 
         if (_newRoadEdgesThisStep.Count > 0)
-            UpdateAllShipmentRoutes(); // new roads can improve any route
+            QueueAllShipmentRouteUpdates(); // new roads can improve any route
         else if (_routeAffectingRoadEdges.Count > 0)
-            UpdateAffectedShipmentRoutes(_routeAffectingRoadEdges);
+            QueueAffectedShipmentRoutes(_routeAffectingRoadEdges);
         _newRoadEdgesThisStep.Clear();
         _routeAffectingRoadEdges.Clear();
+        ProcessPendingShipmentRouteUpdates();
 
         foreach (Shipment shipment in ShipmentsInUpdateOrder())
             UpdateShipmentWagons(shipment, ref supplyDirty);
@@ -1313,8 +1401,9 @@ public sealed class Simulation
                 else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
                 {
                     // Chase a focused building; retry at most once a second so an
-                    // unreachable target cannot trigger A* every tick.
-                    squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
+                    // unreachable target cannot trigger A* every tick. The id
+                    // offset staggers retries so squads do not all search together.
+                    squad.NextFocusPathTick = NextStaggeredPathRetryTick(squad.Id);
                     if (squad.GroupId > 0)
                     {
                         if (StartGroupChasePath(squad, focusedBuilding.Position))
@@ -1322,7 +1411,7 @@ public sealed class Simulation
                     }
                     else
                     {
-                        PathResult? chase = _pathfinder.FindPath(squad.Position, focusedBuilding.Position);
+                        PathResult? chase = FindCachedPath(squad.Position, focusedBuilding.Position, wagon: false);
                         if (chase is not null)
                         {
                             squad.SetChasePath(chase.Path, SquadProgressCost);
@@ -1360,7 +1449,7 @@ public sealed class Simulation
                     else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
                     {
                         // Chase a focused target that has moved out of range.
-                        squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
+                        squad.NextFocusPathTick = NextStaggeredPathRetryTick(squad.Id);
                         if (squad.GroupId > 0)
                         {
                             if (StartGroupChasePath(squad, focused.Position))
@@ -1368,7 +1457,7 @@ public sealed class Simulation
                         }
                         else
                         {
-                            PathResult? chase = _pathfinder.FindPath(squad.Position, focused.Position);
+                            PathResult? chase = FindCachedPath(squad.Position, focused.Position, wagon: false);
                             if (chase is not null)
                             {
                                 squad.SetChasePath(chase.Path, SquadProgressCost);
@@ -1415,7 +1504,7 @@ public sealed class Simulation
                             }
                             else if (!squad.IsMoving && TickCount >= squad.NextFocusPathTick)
                             {
-                                squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
+                                squad.NextFocusPathTick = NextStaggeredPathRetryTick(squad.Id);
                                 if (squad.GroupId > 0)
                                 {
                                     if (StartGroupChasePath(squad, engaged.Position))
@@ -1423,7 +1512,7 @@ public sealed class Simulation
                                 }
                                 else
                                 {
-                                    PathResult? chase = _pathfinder.FindPath(squad.Position, engaged.Position);
+                                    PathResult? chase = FindCachedPath(squad.Position, engaged.Position, wagon: false);
                                     if (chase is not null)
                                     {
                                         squad.SetChasePath(chase.Path, SquadProgressCost);
@@ -1748,7 +1837,7 @@ public sealed class Simulation
                 $"{building.Def.Name} destroyed!",
                 building.Position);
 
-        RefreshLogistics(networkChanged: true, emitAlerts: false);
+        RefreshLogistics(networkChanged: false, emitAlerts: false);
 
         // Shipments whose endpoint was destroyed freeze instead of delivering
         // cargo into rubble or silently vanishing it.
@@ -1988,7 +2077,7 @@ public sealed class Simulation
                      .OrderBy(b => b.Position.DistanceTo(squad.Position))
                      .ThenBy(b => b.Id))
         {
-            PathResult? candidate = _pathfinder.FindPath(squad.Position, building.Position);
+            PathResult? candidate = FindCachedPath(squad.Position, building.Position, wagon: false);
             if (candidate is null) continue;
             path = candidate;
             return building;
@@ -2240,7 +2329,7 @@ public sealed class Simulation
                 }
                 else
                 {
-                    PathResult? path = _pathfinder.FindPath(member.Position, target.Position);
+                    PathResult? path = FindCachedPath(member.Position, target.Position, wagon: false);
                     if (path is not null)
                         member.SetPath(path.Path, SquadProgressCost);
                 }
@@ -2292,7 +2381,7 @@ public sealed class Simulation
                 }
                 else
                 {
-                    PathResult? path = _pathfinder.FindPath(member.Position, target.Position);
+                    PathResult? path = FindCachedPath(member.Position, target.Position, wagon: false);
                     if (path is not null)
                         member.SetPath(path.Path, SquadProgressCost);
                 }
@@ -2601,7 +2690,7 @@ public sealed class Simulation
 
             if (town.RallyPoint is { } rally && rally != position)
             {
-                PathResult? path = _pathfinder.FindPath(position, rally);
+                PathResult? path = FindCachedPath(position, rally, wagon: false);
                 if (path is not null)
                     squad.SetPath(path.Path, SquadProgressCost);
             }
@@ -3079,7 +3168,7 @@ public sealed class Simulation
             target = squad.GuardTargets[squad.GuardIndex];
         }
 
-        PathResult? path = _pathfinder.FindPath(squad.Position, target);
+        PathResult? path = FindCachedPath(squad.Position, target, wagon: false);
         if (path is null || path.Path.Count == 0) return;
         squad.SetPath(path.Path, SquadProgressCost);
         squad.IsHeadingToSupply = IsHeadingToSupply(squad);
@@ -3241,7 +3330,7 @@ public sealed class Simulation
             var stops = new List<Hex> { sourcePosition };
             stops.AddRange(waypoints);
             stops.Add(destinationPosition);
-            PathResult? via = _pathfinder.FindPathVia(stops, wagon: true);
+            PathResult? via = FindCachedPathVia(stops, wagon: true);
             if (via is null)
             {
                 rejection = ShipmentRejection.NoPath;
@@ -3622,7 +3711,7 @@ public sealed class Simulation
         Hex at = sourcePosition;
         for (int i = 1; i < stops.Count; i++)
         {
-            PathResult? leg = _pathfinder.FindWagonPath(at, stops[i]);
+            PathResult? leg = FindCachedPath(at, stops[i], wagon: true);
             if (leg is null) return false;
 
             foreach (Hex step in leg.Path)
@@ -3654,49 +3743,64 @@ public sealed class Simulation
         }
     }
 
-    private void UpdateAllShipmentRoutes()
+    private void QueueAllShipmentRouteUpdates()
     {
         foreach (Shipment shipment in _shipments)
-            UpdateShipmentRoute(shipment, recomputeWagonLegs: true);
+            _pendingRouteUpdates.Add(shipment.Id);
     }
 
     /// <summary>
-    /// Recomputes only shipments whose current path crosses an edge whose
-    /// topology changed, plus routes that were already blocked. A cut road
-    /// elsewhere cannot invalidate their route, so skipping them avoids a
-    /// full A* sweep for every shipment when roads change hands.
+    /// Queues only shipments whose current path crosses an edge whose topology
+    /// changed, plus routes that were already blocked. A cut road elsewhere
+    /// cannot invalidate their route, so skipping them avoids a full A* sweep
+    /// for every shipment when roads change hands.
     /// </summary>
-    private void UpdateAffectedShipmentRoutes(IReadOnlySet<HexEdge> changedEdges)
+    private void QueueAffectedShipmentRoutes(IReadOnlySet<HexEdge> changedEdges)
     {
         foreach (Shipment shipment in _shipments)
         {
-            bool affected = shipment.RouteBlockedCut || shipment.RouteBlockedNoPath;
-            if (!affected)
-            {
-                foreach (HexEdge edge in shipment.CommittedRoadEdges)
-                {
-                    if (!changedEdges.Contains(edge)) continue;
-                    affected = true;
-                    break;
-                }
-            }
+            if (IsShipmentRouteAffected(shipment, changedEdges))
+                _pendingRouteUpdates.Add(shipment.Id);
+        }
+    }
 
-            if (!affected)
-            {
-                Hex previous = shipment.SourcePosition;
-                foreach (Hex step in shipment.Path)
-                {
-                    if (changedEdges.Contains(new HexEdge(previous, step)))
-                    {
-                        affected = true;
-                        break;
-                    }
-                    previous = step;
-                }
-            }
+    private static bool IsShipmentRouteAffected(
+        Shipment shipment, IReadOnlySet<HexEdge> changedEdges)
+    {
+        if (shipment.RouteBlockedCut || shipment.RouteBlockedNoPath)
+            return true;
 
-            if (affected)
+        foreach (HexEdge edge in shipment.CommittedRoadEdges)
+        {
+            if (changedEdges.Contains(edge))
+                return true;
+        }
+
+        Hex previous = shipment.SourcePosition;
+        foreach (Hex step in shipment.Path)
+        {
+            if (changedEdges.Contains(new HexEdge(previous, step)))
+                return true;
+            previous = step;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Recomputes at most routes.shipmentRouteUpdatesPerTick queued shipments,
+    /// lowest id first, so a new road cannot cause a same-tick A* burst.
+    /// </summary>
+    private void ProcessPendingShipmentRouteUpdates()
+    {
+        int budget = Math.Max(1, Balance.Routes.ShipmentRouteUpdatesPerTick);
+        int processed = 0;
+        while (processed < budget && _pendingRouteUpdates.Count > 0)
+        {
+            int id = _pendingRouteUpdates.Min;
+            _pendingRouteUpdates.Remove(id);
+            if (_shipmentsById.TryGetValue(id, out Shipment? shipment))
                 UpdateShipmentRoute(shipment, recomputeWagonLegs: true);
+            processed++;
         }
     }
 
@@ -3765,7 +3869,7 @@ public sealed class Simulation
             return true;
         }
 
-        PathResult? leg = _pathfinder.FindWagonPath(wagon.Position, wagon.Targets[0]);
+        PathResult? leg = FindCachedPath(wagon.Position, wagon.Targets[0], wagon: true);
         if (leg is null)
         {
             wagon.ClearPath();
@@ -3913,7 +4017,7 @@ public sealed class Simulation
     private void RefreshLogistics(bool networkChanged, bool emitAlerts)
     {
         if (networkChanged)
-            UpdateAllShipmentRoutes();
+            QueueAllShipmentRouteUpdates();
         UpdateAllShipmentWarnings(emitAlerts);
         UpdateBuildingLinks();
         Supply.Recompute(_buildings);
@@ -4070,8 +4174,8 @@ public sealed class Simulation
         {
             if (TickCount < wagon.NextLegRetryTick)
                 return false;
-            wagon.NextLegRetryTick = TickCount + Balance.TicksPerSecond;
-            PathResult? leg = _pathfinder.FindWagonPath(wagon.Position, wagon.Targets[0]);
+            wagon.NextLegRetryTick = NextStaggeredPathRetryTick(wagon.Id);
+            PathResult? leg = FindCachedPath(wagon.Position, wagon.Targets[0], wagon: true);
             if (leg is not null)
                 wagon.SetLegPath(leg.Path, WagonProgressCost);
             return false;
@@ -4202,7 +4306,7 @@ public sealed class Simulation
             }
             else
             {
-                path = _pathfinder.FindWagonPath(source.Position, target);
+                path = FindCachedPath(source.Position, target, wagon: true);
                 if (path is null) rejection = DropRejection.NoPath;
             }
         }
@@ -4329,7 +4433,7 @@ public sealed class Simulation
                 continue;
 
             hadFoodCandidate = true;
-            PathResult? result = _pathfinder.FindWagonPath(building.Position, target);
+            PathResult? result = FindCachedPath(building.Position, target, wagon: true);
             if (result is null) continue;
 
             if (result.Cost < bestCost ||
@@ -4446,7 +4550,7 @@ public sealed class Simulation
         Building? source = GetBuilding(wagon.SourceBuildingId);
         PathResult? path = source is null
             ? null
-            : _pathfinder.FindWagonPath(wagon.Position, source.Position);
+            : FindCachedPath(wagon.Position, source.Position, wagon: true);
 
         if (path is null)
         {
@@ -4898,7 +5002,7 @@ public sealed class Simulation
         bool any = false;
         foreach (Squad member in GroupMembersAlive(squad))
         {
-            PathResult? path = _pathfinder.FindPath(member.Position, target);
+            PathResult? path = FindCachedPath(member.Position, target, wagon: false);
             if (path is null) continue;
             member.SetChasePath(path.Path, SquadProgressCost);
             any = true;
@@ -4952,7 +5056,7 @@ public sealed class Simulation
                 included.Add(squad);
                 continue;
             }
-            PathResult? path = _pathfinder.FindPath(squad.Position, anchor);
+            PathResult? path = FindCachedPath(squad.Position, anchor, wagon: false);
             if (path is null) continue;
             paths[squad.Id] = path;
             included.Add(squad);
@@ -5167,7 +5271,7 @@ public sealed class Simulation
                 bool allReachable = true;
                 foreach (Squad squad in unit)
                 {
-                    PathResult? path = _pathfinder.FindPath(squad.Position, candidate);
+                    PathResult? path = FindCachedPath(squad.Position, candidate, wagon: false);
                     if (path is null)
                     {
                         allReachable = false;

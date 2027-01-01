@@ -203,6 +203,10 @@ public sealed class RouteRules
     public int WagonRespawnTicks { get; }
     public int MinWagonsPerRoute { get; }
     public int MaxWagonsPerRoute { get; }
+    /// <summary>Bounded per-simulation path query cache used by routing/orders.</summary>
+    public int PathCacheSize { get; }
+    /// <summary>Maximum shipment route recomputes performed per simulation tick.</summary>
+    public int ShipmentRouteUpdatesPerTick { get; }
 
     internal RouteRules(
         int wagonPool,
@@ -210,7 +214,9 @@ public sealed class RouteRules
         int extraWagonTimberCost,
         int wagonRespawnTicks,
         int minWagonsPerRoute,
-        int maxWagonsPerRoute)
+        int maxWagonsPerRoute,
+        int pathCacheSize,
+        int shipmentRouteUpdatesPerTick)
     {
         WagonPool = wagonPool;
         WagonsPerWarehouse = wagonsPerWarehouse;
@@ -218,6 +224,8 @@ public sealed class RouteRules
         WagonRespawnTicks = wagonRespawnTicks;
         MinWagonsPerRoute = minWagonsPerRoute;
         MaxWagonsPerRoute = maxWagonsPerRoute;
+        PathCacheSize = pathCacheSize;
+        ShipmentRouteUpdatesPerTick = shipmentRouteUpdatesPerTick;
     }
 }
 
@@ -728,6 +736,9 @@ public sealed class Balance
         Require(rt.MinWagonsPerRoute >= 1, "routes.minWagonsPerRoute must be at least 1.");
         Require(rt.MaxWagonsPerRoute >= rt.MinWagonsPerRoute,
             "routes.maxWagonsPerRoute must not be below routes.minWagonsPerRoute.");
+        Require(rt.PathCacheSize >= 1, "routes.pathCacheSize must be at least 1.");
+        Require(rt.ShipmentRouteUpdatesPerTick >= 1,
+            "routes.shipmentRouteUpdatesPerTick must be at least 1.");
 
         // -------------------------------------------------------------- alerts
         AlertDto al = dto.Alerts ?? new AlertDto();
@@ -1105,7 +1116,9 @@ public sealed class Balance
                 rt.ExtraWagonTimberCost,
                 (int)((long)rt.WagonRespawnSeconds * ticksPerSecond),
                 rt.MinWagonsPerRoute,
-                rt.MaxWagonsPerRoute),
+                rt.MaxWagonsPerRoute,
+                rt.PathCacheSize,
+                rt.ShipmentRouteUpdatesPerTick),
             new AlertRules(al.StockLowPermille, al.StockRearmPermille),
             new SupplyRules(sp.FieldBandPermille, sp.ReachScalePermille, sp.ReleaseBands),
             new ClockRules(speedMultipliers, ck.MaxCatchUpSteps),
@@ -1408,6 +1421,8 @@ public sealed class Balance
         public int WagonRespawnSeconds { get; set; } = 15;
         public int MinWagonsPerRoute { get; set; } = 1;
         public int MaxWagonsPerRoute { get; set; } = 3;
+        public int PathCacheSize { get; set; } = 256;
+        public int ShipmentRouteUpdatesPerTick { get; set; } = 2;
     }
 
     private sealed class AlertDto

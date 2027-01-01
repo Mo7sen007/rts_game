@@ -394,7 +394,9 @@
     "extraWagonTimberCost": 40,
     "wagonRespawnSeconds": 15,
     "minWagonsPerRoute": 1,
-    "maxWagonsPerRoute": 3
+    "maxWagonsPerRoute": 3,
+    "pathCacheSize": 256,
+    "shipmentRouteUpdatesPerTick": 2
   },
   "alerts": {
     "stockLowPermille": 200,

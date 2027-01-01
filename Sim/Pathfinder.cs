@@ -29,15 +29,39 @@ public sealed class HexPathfinder
     private readonly RoadNetwork? _roads;
     private readonly int _minSquadCost;
     private readonly int _minWagonCost;
+    private readonly int _wagonRoadCost;
+
+    // Map-derived lookup tables built once. Neighbour indices are tile index
+    // * 6 + Hex.Directions index, so the A* inner loop avoids dictionary and
+    // hash lookups for terrain.
+    private readonly Hex[] _hexByIndex;
+    private readonly Dictionary<Hex, int> _indexByHex;
+    private readonly int[] _neighbors;
+    private readonly bool[] _passable;
+    private readonly int[] _terrainCost;
+    private readonly byte[] _staticRoad;
+
+    // Reused search scratch. Generation stamps replace clearing dictionaries
+    // on every search; the caller is single-threaded per pathfinder instance.
+    private readonly int[] _gScore;
+    private readonly int[] _gSeen;
+    private readonly int[] _closedSeen;
+    private readonly int[] _parent;
+    private readonly PriorityQueue<int, OpenPriority> _open = new();
+    private int _searchStamp;
+
+    /// <summary>Number of A* searches actually run (cache hits in Simulation do not count).</summary>
+    public long Searches { get; private set; }
 
     public HexPathfinder(HexMap map, Balance balance, RoadNetwork? roads = null)
     {
         _map = map;
         _balance = balance;
         _roads = roads;
+        _wagonRoadCost = WagonRoadPathCost(balance);
 
         int minSquad = balance.Road.SquadMoveCost;
-        int minWagon = WagonRoadPathCost(balance);
+        int minWagon = _wagonRoadCost;
         foreach (TerrainDef terrain in balance.Terrain.Values)
         {
             if (!terrain.Passable) continue;
@@ -46,6 +70,47 @@ public sealed class HexPathfinder
         }
         _minSquadCost = Math.Max(1, minSquad);
         _minWagonCost = Math.Max(1, minWagon);
+
+        int tileCount = map.Tiles.Count;
+        _hexByIndex = new Hex[tileCount];
+        _indexByHex = new Dictionary<Hex, int>(tileCount);
+        _passable = new bool[tileCount];
+        _terrainCost = new int[tileCount];
+        for (int i = 0; i < tileCount; i++)
+        {
+            HexMapTile tile = map.Tiles[i];
+            _hexByIndex[i] = tile.Coord;
+            _indexByHex[tile.Coord] = i;
+            _passable[i] = tile.Terrain.Passable;
+            _terrainCost[i] = tile.Terrain.MoveCost;
+        }
+
+        _neighbors = new int[tileCount * 6];
+        _staticRoad = new byte[tileCount * 6];
+        for (int i = 0; i < tileCount; i++)
+        {
+            Hex current = _hexByIndex[i];
+            int baseIndex = i * 6;
+            for (int d = 0; d < 6; d++)
+            {
+                Hex next = current + Hex.Directions[d];
+                if (_indexByHex.TryGetValue(next, out int nextIndex))
+                {
+                    _neighbors[baseIndex + d] = nextIndex;
+                    if (map.HasRoad(current, next))
+                        _staticRoad[baseIndex + d] = 1;
+                }
+                else
+                {
+                    _neighbors[baseIndex + d] = -1;
+                }
+            }
+        }
+
+        _gScore = new int[tileCount];
+        _gSeen = new int[tileCount];
+        _closedSeen = new int[tileCount];
+        _parent = new int[tileCount];
     }
 
     public bool HasRoad(Hex a, Hex b) =>
@@ -142,66 +207,95 @@ public sealed class HexPathfinder
         return new PathResult(combined, total);
     }
 
+    private int NextStamp()
+    {
+        if (_searchStamp == int.MaxValue)
+        {
+            Array.Clear(_gSeen);
+            Array.Clear(_closedSeen);
+            _searchStamp = 0;
+        }
+        return ++_searchStamp;
+    }
+
     private PathResult? Find(Hex start, Hex goal, bool wagon, HexEdge? banned = null)
     {
-        if (!_map.Contains(start) || !_map.Contains(goal))
+        if (!_indexByHex.TryGetValue(start, out int startIndex) ||
+            !_indexByHex.TryGetValue(goal, out int goalIndex))
             return null;
 
-        if (start == goal)
+        if (startIndex == goalIndex)
             return new PathResult(Array.Empty<Hex>(), 0);
 
+        Searches++;
         int minStep = wagon ? _minWagonCost : _minSquadCost;
-        int Heuristic(Hex from) => minStep * from.DistanceTo(goal);
-
-        var open = new PriorityQueue<Hex, OpenPriority>();
-        var gScore = new Dictionary<Hex, int> { [start] = 0 };
-        var cameFrom = new Dictionary<Hex, Hex>();
-        var closed = new HashSet<Hex>();
+        int stamp = NextStamp();
+        _open.Clear();
         long sequence = 0;
 
-        open.Enqueue(start, new OpenPriority(Heuristic(start), 0, start.Q, start.R, sequence++));
+        _gSeen[startIndex] = stamp;
+        _gScore[startIndex] = 0;
+        _parent[startIndex] = -1;
+        _open.Enqueue(startIndex,
+            new OpenPriority(minStep * start.DistanceTo(goal), 0, start.Q, start.R, sequence++));
 
-        while (open.TryDequeue(out Hex current, out _))
+        while (_open.TryDequeue(out int currentIndex, out _))
         {
-            if (!closed.Add(current)) continue;
-            if (current == goal) break;
+            if (_closedSeen[currentIndex] == stamp) continue;
+            _closedSeen[currentIndex] = stamp;
+            if (currentIndex == goalIndex) break;
 
-            int currentG = gScore[current];
-            foreach (Hex direction in Hex.Directions)
+            int currentG = _gScore[currentIndex];
+            Hex current = _hexByIndex[currentIndex];
+            int neighborBase = currentIndex * 6;
+
+            for (int d = 0; d < 6; d++)
             {
-                Hex next = current + direction;
-                if (closed.Contains(next)) continue;
-                if (banned is { } bannedEdge && new HexEdge(current, next).Equals(bannedEdge))
+                int slot = neighborBase + d;
+                int nextIndex = _neighbors[slot];
+                if (nextIndex < 0 || _closedSeen[nextIndex] == stamp) continue;
+
+                Hex next = _hexByIndex[nextIndex];
+                if (banned is { } bannedEdge &&
+                    new HexEdge(current, next).Equals(bannedEdge))
                     continue;
 
-                int step = wagon
-                    ? WagonPathStepCost(_map, _balance, _roads, current, next)
-                    : SquadStepCost(_map, _balance, _roads, current, next);
+                bool road = _staticRoad[slot] != 0 ||
+                            (_roads is not null &&
+                             _roads.HasActiveSegment(current, next));
+                if (!road && !(_passable[currentIndex] && _passable[nextIndex]))
+                    continue;
+
+                int step = road
+                    ? (wagon ? _wagonRoadCost : _balance.Road.SquadMoveCost)
+                    : _terrainCost[nextIndex];
                 if (step == int.MaxValue) continue;
 
                 int tentative = currentG + step;
-                if (gScore.TryGetValue(next, out int previous) && tentative >= previous)
+                if (_gSeen[nextIndex] == stamp && tentative >= _gScore[nextIndex])
                     continue;
 
-                gScore[next] = tentative;
-                cameFrom[next] = current;
-                int f = tentative + Heuristic(next);
-                open.Enqueue(next, new OpenPriority(f, tentative, next.Q, next.R, sequence++));
+                _gSeen[nextIndex] = stamp;
+                _gScore[nextIndex] = tentative;
+                _parent[nextIndex] = currentIndex;
+                int f = tentative + minStep * next.DistanceTo(goal);
+                _open.Enqueue(nextIndex,
+                    new OpenPriority(f, tentative, next.Q, next.R, sequence++));
             }
         }
 
-        if (!gScore.ContainsKey(goal))
+        if (_gSeen[goalIndex] != stamp)
             return null;
 
         var path = new List<Hex>();
-        Hex at = goal;
-        while (at != start)
+        int at = goalIndex;
+        while (at != startIndex)
         {
-            path.Add(at);
-            at = cameFrom[at];
+            path.Add(_hexByIndex[at]);
+            at = _parent[at];
         }
         path.Reverse();
-        return new PathResult(path, gScore[goal]);
+        return new PathResult(path, _gScore[goalIndex]);
     }
 
     private readonly record struct OpenPriority(
