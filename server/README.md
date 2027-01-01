@@ -1,40 +1,86 @@
-# Relay server on an Azure B1 VPS (x86_64)
+# Relay server on a Linux VPS (Azure B1, x86_64)
 
 The relay is a small headless .NET program. It never runs the simulation:
 clients send commands, the server orders them, stamps a future tick
 (default delay 3 ticks = 300 ms) and broadcasts each tick's commands to both
 clients. Plain TCP, no TLS, no accounts, no anti-cheat.
 
-## 1. Build the binary (on your own machine)
+The published binary is **self-contained** — nothing needs to be installed on
+the VPS itself (not even .NET).
+
+## 1. Get the binary
+
+### Option A — download the prebuilt release (recommended)
+
+Grab `server-linux-x64.tar.gz` from the releases page:
+
+```bash
+curl -fsSL -O \
+  https://github.com/Mo7sen007/rts_game/releases/download/v0.1.2/server-linux-x64.tar.gz
+```
+
+### Option B — build it yourself
+
+On your own machine, from the repo root:
 
 ```bash
 ./server/publish.sh
+# or, to build everything (server + both game clients) locally:
+./release.sh
 ```
 
-This publishes a single self-contained `linux-x64` executable to
-`server/publish/BreadAndPowder.Server`. Nothing needs to be installed on the
-VPS itself — not even .NET.
+This builds `server/publish/BreadAndPowder.Server` (or
+`release/server-linux-x64.tar.gz`). Copy that to the VPS.
 
 ## 2. Prepare the VPS
 
-Create the VM (Ubuntu 24.04, B1), note its public IP, then SSH in:
+SSH into the VM (Ubuntu 24.04, x86_64), note its public IP, then create the
+service user and install directory:
 
 ```bash
 sudo adduser --system --group --home /opt/bread-relay bread-relay
 sudo install -d -o bread-relay -g bread-relay /opt/bread-relay
+sudo install -d -o bread-relay -g bread-relay /opt/bread-relay/desyncs
 ```
 
-Copy the binary and the unit file:
+Copy the tarball to the VPS and extract it:
+
+```bash
+# from your machine:
+scp release/server-linux-x64.tar.gz you@<VM-IP>:/tmp/
+
+# on the VPS:
+sudo tar -xzf /tmp/server-linux-x64.tar.gz -C /opt/bread-relay
+sudo chown -R bread-relay:bread-relay /opt/bread-relay
+sudo chmod +x /opt/bread-relay/BreadAndPowder.Server
+```
+
+If you built it yourself, copy the single binary instead:
 
 ```bash
 scp server/publish/BreadAndPowder.Server you@<VM-IP>:/tmp/
-scp server/bread-relay.service you@<VM-IP>:/tmp/
 ssh you@<VM-IP> \
-  'sudo install -o bread-relay -g bread-relay -m 0755 /tmp/BreadAndPowder.Server /opt/bread-relay/ &&
-   sudo install -m 0644 /tmp/bread-relay.service /etc/systemd/system/'
+  'sudo install -o bread-relay -g bread-relay -m 0755 /tmp/BreadAndPowder.Server /opt/bread-relay/'
 ```
 
-## 3. Open the firewall (two layers on Azure)
+## 3. Install the systemd service
+
+Copy `server/bread-relay.service` to `/etc/systemd/system/`:
+
+```bash
+# from your machine:
+scp server/bread-relay.service you@<VM-IP>:/tmp/
+
+# on the VPS:
+sudo install -m 0644 /tmp/bread-relay.service /etc/systemd/system/
+```
+
+(If you prefer to write it inline, use the contents of
+`server/bread-relay.service` — it runs as `bread-relay`, working directory
+`/opt/bread-relay`, `ExecStart=/opt/bread-relay/BreadAndPowder.Server --port 5055 --delay 3`,
+with `ReadWritePaths=/opt/bread-relay/desyncs`.)
+
+## 4. Open the firewall (two layers on Azure)
 
 1. **Azure portal**: VM -> Networking -> Add inbound port rule:
    - Source: Any, Destination port: **5055**, Protocol: TCP, Action: Allow,
@@ -46,7 +92,7 @@ sudo ufw allow 5055/tcp
 sudo ufw status
 ```
 
-## 4. Start the service
+## 5. Start the service
 
 ```bash
 sudo systemctl daemon-reload
@@ -61,24 +107,47 @@ You should see:
 Bread & Powder relay listening on 0.0.0.0:5055 (tick 100 ms, command delay 3 ticks, ...). Ctrl+C to stop.
 ```
 
+Verify the port is listening and reachable from your own PC:
+
+```bash
+# on the VPS:
+ss -ltnp | grep 5055
+
+# from your PC (Linux/macOS):
+nc -vz <VM-IP> 5055
+```
+
 Change the port or command delay by editing `ExecStart` in
 `/etc/systemd/system/bread-relay.service` (e.g. `--port 5055 --delay 3
 --max-lead 50`), then `sudo systemctl restart bread-relay`. Remember that a
 port change must match the Azure NSG rule and the address players type in
-the game menu.
+the game menu. Options can also be set via environment variables
+(`BP_PORT`, `BP_DELAY`, `BP_TICK_MS`, `BP_BIND`, `BP_MAX_ROOMS`,
+`BP_MAX_CONNECTIONS`, `BP_MAX_LEAD`).
 
-## 5. Play
+## 6. Play
 
-In the game menu (or via env vars), the host enters the VM address as
-`1.2.3.4:5055`, creates a room and shares the 4-character code. The guest
-enters the same address and code. Both versions/balance/maps must match.
+1. In the game menu (Windows `Game.exe` or Linux `BreadAndPowder.x86_64`),
+   enter the server address as `<VM-IP>:5055`.
+2. One player picks **Host**, gets a 4-character room code and shares it.
+3. The other picks **Join**, enters the same address and code.
+4. Both pick sides/map, press **Ready**, and the match starts.
 
-## 6. Updates and logs
+Both clients must have the same game version / balance / map files.
 
-- **Update**: rebuild with `./server/publish.sh`, `scp` the new binary over
-  `/opt/bread-relay/BreadAndPowder.Server`, then
-  `sudo systemctl restart bread-relay`.
-- **Logs**: `journalctl -u bread-relay`.
+## 7. Updates and logs
+
+- **Update**: download the new `server-linux-x64.tar.gz`, stop the service,
+  extract over `/opt/bread-relay`, `chown` it back to `bread-relay`, restart:
+
+  ```bash
+  sudo systemctl stop bread-relay
+  sudo tar -xzf /tmp/server-linux-x64.tar.gz -C /opt/bread-relay
+  sudo chown -R bread-relay:bread-relay /opt/bread-relay
+  sudo systemctl start bread-relay
+  ```
+
+- **Logs**: `journalctl -u bread-relay -f`.
 - **Desync diagnostics**: written to `/opt/bread-relay/desyncs/` when both
   clients disagree about state (also saved on each client).
 
@@ -91,3 +160,6 @@ enters the same address and code. Both versions/balance/maps must match.
 - There is no TLS or password: anyone who knows the address and a room code
   can join that room. Treat the port as a party line, and only share codes
   with your opponent.
+- A **Windows VPS** works too: build `BreadAndPowder.Server.exe` with
+  `./server/publish-win.sh` and follow `server/setup-windows.md` (firewall
+  rule + NSSM service).
