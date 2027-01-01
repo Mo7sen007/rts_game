@@ -6,9 +6,11 @@ using System.Collections.Generic;
 namespace BreadAndPowder.Game;
 
 /// <summary>
-/// Draws squads as team-coloured screen-space shields with their badge letter,
-/// projected onto the 3D map. Squads sharing a hex are spread around its centre
-/// so they never hide each other. Reads simulation state only and interpolates
+/// Draws squads as unit artwork (or a team-coloured shield fallback for
+/// catapults / missing textures) projected onto the 3D map. Squads sharing a
+/// hex are spread around its centre so they never hide each other. Player
+/// units face east (toward the enemy) and enemy units are mirrored to face
+/// west (toward the player). Reads simulation state only and interpolates
 /// between ticks for display.
 ///
 /// Combat presentation added here: an always-visible health bar, a compact icon
@@ -19,6 +21,20 @@ public sealed partial class SquadView : Node2D
 {
     private const float TokenRadius = 20f;
     private const float TokenLift = 0.16f;
+
+    /// <summary>
+    /// Which way the unit artwork faces as drawn. The player side's home is
+    /// west, so player squads face east (right) and enemy squads are mirrored
+    /// to face west (left). If the source art faces left, flip this constant.
+    /// </summary>
+    private const bool SourceArtFacesRight = true;
+
+    private static readonly Dictionary<SquadType, string> UnitTexturePaths = new()
+    {
+        [SquadType.Pikeman] = "res://assets/unites/pikemen.png",
+        [SquadType.Archer] = "res://assets/unites/archers.png",
+        [SquadType.Cavalry] = "res://assets/unites/cavalry.png",
+    };
 
     private Simulation? _sim;
     private MapProjection? _projection;
@@ -32,6 +48,8 @@ public sealed partial class SquadView : Node2D
     private readonly Dictionary<int, Vector2> _frameOffsets = new();
     private readonly Dictionary<int, float> _frameScales = new();
     private readonly Dictionary<int, Vector2> _framePositions = new();
+    private readonly Dictionary<SquadType, Texture2D> _unitTextures = new();
+    private readonly Dictionary<SquadType, Rect2> _unitSourceRects = new();
     private readonly List<(char Kind, Color Color)> _iconScratch = new();
 
     public void Initialize(Simulation sim, MapProjection projection)
@@ -39,7 +57,58 @@ public sealed partial class SquadView : Node2D
         _sim = sim;
         _projection = projection;
         _spread = sim.Balance.View.SharedHexSpread;
+        LoadUnitTextures();
         QueueRedraw();
+    }
+
+    /// <summary>Loads the per-type unit art and crops away its transparent margins.</summary>
+    private void LoadUnitTextures()
+    {
+        foreach ((SquadType type, string path) in UnitTexturePaths)
+        {
+            Texture2D? texture = GD.Load<Texture2D>(path);
+            if (texture is null) continue;
+
+            _unitTextures[type] = texture;
+            _unitSourceRects[type] = FindOpaqueBounds(texture);
+        }
+    }
+
+    private static Rect2 FindOpaqueBounds(Texture2D texture)
+    {
+        int width = texture.GetWidth();
+        int height = texture.GetHeight();
+        var full = new Rect2(0f, 0f, width, height);
+
+        Image? image = texture.GetImage();
+        if (image is null) return full;
+        if (image.IsCompressed()) image.Decompress();
+        image.Convert(Image.Format.Rgba8);
+        byte[] data = image.GetData();
+        if (data.Length < width * height * 4) return full;
+
+        int minX = width, minY = height, maxX = -1, maxY = -1;
+        for (int y = 0; y < height; y++)
+        {
+            int row = y * width * 4;
+            for (int x = 0; x < width; x++)
+            {
+                if (data[row + x * 4 + 3] <= 16) continue;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+
+        if (maxX < minX || maxY < minY) return full;
+
+        const int pad = 6;
+        minX = Math.Max(0, minX - pad);
+        minY = Math.Max(0, minY - pad);
+        maxX = Math.Min(width - 1, maxX + pad);
+        maxY = Math.Min(height - 1, maxY + pad);
+        return new Rect2(minX, minY, maxX - minX + 1, maxY - minY + 1);
     }
 
     public void SetSelected(IEnumerable<int> ids)
@@ -334,15 +403,60 @@ public sealed partial class SquadView : Node2D
             DrawStatusLabel(squad, position, radius, "MOVE", TokenArt.Paper, font);
         }
 
-        DrawCircle(position + new Vector2(1.5f, 3f), radius * 0.95f, TokenArt.InkShadow);
-        TokenArt.DrawShield(this, position, radius, team, TokenArt.Ink, 3.2f);
+        if (_unitTextures.TryGetValue(squad.Type, out Texture2D? texture) &&
+            _unitSourceRects.TryGetValue(squad.Type, out Rect2 source))
+        {
+            DrawUnitSprite(squad, position, radius, team, texture, source);
+        }
+        else
+        {
+            DrawCircle(position + new Vector2(1.5f, 3f), radius * 0.95f, TokenArt.InkShadow);
+            TokenArt.DrawShield(this, position, radius, team, TokenArt.Ink, 3.2f);
 
-        int fontSize = Mathf.Max(11, Mathf.RoundToInt(18f * scale));
-        TokenArt.DrawCenteredText(this, font, squad.Badge.ToString(), position, fontSize, TokenArt.Paper, outline: 4);
+            int fontSize = Mathf.Max(11, Mathf.RoundToInt(18f * scale));
+            TokenArt.DrawCenteredText(this, font, squad.Badge.ToString(), position, fontSize, TokenArt.Paper, outline: 4);
+        }
 
         DrawSquadBars(squad, position, scale);
         DrawStatusIcons(squad, position, scale);
         DrawHungerMarker(squad, position, font, scale);
+    }
+
+    /// <summary>
+    /// Unit artwork on a team-coloured base plate. The sprite is rotated only
+    /// by mirroring: player squads face east (right), enemy squads face west
+    /// (left), so each side faces the other.
+    /// </summary>
+    private void DrawUnitSprite(
+        Squad squad,
+        Vector2 center,
+        float radius,
+        Color team,
+        Texture2D texture,
+        Rect2 source)
+    {
+        // Ground plate + team ring keep the two sides distinguishable even
+        // though both use the same artwork.
+        float plateRadius = radius * 1.04f;
+        DrawCircle(center + new Vector2(0f, 3f), plateRadius + 1.5f, TokenArt.InkShadow);
+        DrawCircle(center, plateRadius, new Color(0.045f, 0.055f, 0.065f, 0.78f));
+        DrawCircle(center, plateRadius - 2.2f, new Color(team.R, team.G, team.B, 0.22f));
+        DrawArc(center, plateRadius, 0f, Mathf.Tau, 28, team, 2.6f, true);
+
+        bool faceEast = squad.Owner != Faction.Enemy;
+        bool mirrored = SourceArtFacesRight ? !faceEast : faceEast;
+        float aspect = source.Size.X / Math.Max(1f, source.Size.Y);
+        float height = radius * 2.25f;
+        float width = height * aspect;
+
+        DrawSetTransform(center, 0f, mirrored ? new Vector2(-1f, 1f) : Vector2.One);
+        var destination = new Rect2(
+            -width * 0.5f,
+            -height * 0.5f - radius * 0.06f,
+            width,
+            height);
+        DrawTextureRectRegion(texture, destination, source);
+        DrawSetTransform(Vector2.Zero, 0f, Vector2.One);
     }
 
     private void DrawStatusLabel(

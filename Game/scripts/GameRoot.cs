@@ -2649,7 +2649,7 @@ public sealed partial class GameRoot : Node2D
         if (_sim is null || _squadView is null) return null;
 
         Squad? best = null;
-        float bestDistance = 24f;
+        float bestDistance = 30f;
         foreach (Squad squad in _sim.Squads)
         {
             if (!squad.IsAlive) continue;
