@@ -75,7 +75,12 @@ public sealed class Simulation
     private readonly Queue<Squad> _clusterQueue = new();
     private readonly List<Shipment> _shipmentOrderCache = new();
     private bool _shipmentOrderDirty = true;
-    private bool _roadsChangedThisStep;
+    private readonly HashSet<HexEdge> _newRoadEdgesThisStep = new();
+    private readonly HashSet<HexEdge> _routeAffectingRoadEdges = new();
+    private readonly List<RoadSegment> _sortedRoadScratch = new();
+    private long _sortedRoadRevision = long.MinValue;
+    private static readonly Faction[] PlayableFactions = { Faction.Player, Faction.Enemy };
+    private static readonly Faction[] AllFactions = { Faction.Player, Faction.Enemy, Faction.Neutral };
 
     /// <summary>Set when a faction captures the enemy capital; the sim then freezes.</summary>
     public Faction? Winner { get; private set; }
@@ -153,7 +158,7 @@ public sealed class Simulation
         _pathfinder = new HexPathfinder(map, balance, Roads);
         Supply = new SupplySystem(map, balance, Roads);
 
-        foreach (Faction faction in new[] { Faction.Player, Faction.Enemy, Faction.Neutral })
+        foreach (Faction faction in AllFactions)
         {
             int timber = faction == Faction.Neutral ? 0 : balance.Economy.StartingTimber;
             _economies.Add(faction, new FactionEconomy(faction, timber));
@@ -613,7 +618,7 @@ public sealed class Simulation
         h.AddInt(Winner is null ? -1 : (int)Winner.Value);
         h.AddULong(Random.State);
 
-        foreach (Faction faction in new[] { Faction.Player, Faction.Enemy, Faction.Neutral })
+        foreach (Faction faction in AllFactions)
         {
             FactionEconomy economy = _economies[faction];
             h.AddInt((int)faction);
@@ -748,7 +753,7 @@ public sealed class Simulation
             h.AddInt(shipment._respawnTicks.Count);
             foreach (int ticks in shipment._respawnTicks) h.AddInt(ticks);
 
-            foreach (ShipmentWagon wagon in shipment._wagons.OrderBy(w => w.Id))
+            foreach (ShipmentWagon wagon in shipment._wagons)
             {
                 h.AddInt(wagon.Id);
                 h.AddInt(wagon.ShipmentId);
@@ -874,7 +879,7 @@ public sealed class Simulation
 
         long perfStart = PerfEnabled ? Stopwatch.GetTimestamp() : 0;
 
-        foreach (Faction faction in new[] { Faction.Player, Faction.Enemy })
+        foreach (Faction faction in PlayableFactions)
         {
             if (_aiControllers.TryGetValue(faction, out AiController? controller))
                 controller.Tick(this);
@@ -1002,14 +1007,16 @@ public sealed class Simulation
 
         if (TickSabotage())
             networkChanged = true;
-        if (_roadsChangedThisStep)
-        {
-            networkChanged = true;
-            _roadsChangedThisStep = false;
-        }
 
-        if (networkChanged)
-            UpdateAllShipmentRoutes();
+        if (_newRoadEdgesThisStep.Count > 0 || _routeAffectingRoadEdges.Count > 0)
+            networkChanged = true; // supply coverage also depends on road state
+
+        if (_newRoadEdgesThisStep.Count > 0)
+            UpdateAllShipmentRoutes(); // new roads can improve any route
+        else if (_routeAffectingRoadEdges.Count > 0)
+            UpdateAffectedShipmentRoutes(_routeAffectingRoadEdges);
+        _newRoadEdgesThisStep.Clear();
+        _routeAffectingRoadEdges.Clear();
 
         foreach (Shipment shipment in ShipmentsInUpdateOrder())
             UpdateShipmentWagons(shipment, ref supplyDirty);
@@ -2788,6 +2795,7 @@ public sealed class Simulation
         project = new RoadProject(_nextRoadProjectId++, owner, items, preview.TotalCost);
         Roads.AddProject(project);
 
+        bool topologyChanged = false;
         foreach (RoadWorkItem item in items)
         {
             bool bridge = IsBridgeEdge(item.Edge);
@@ -2803,6 +2811,8 @@ public sealed class Simulation
                 segment.BuildTicksTotal = item.Ticks;
                 segment.BuildTicksRemaining = item.Ticks;
                 segment.SabotageProgress = 0;
+                topologyChanged = true;
+                _routeAffectingRoadEdges.Add(item.Edge);
             }
             else
             {
@@ -2817,6 +2827,8 @@ public sealed class Simulation
             }
         }
 
+        if (topologyChanged)
+            Roads.TouchTopology();
         MarkCurrentWork(project);
         rejection = RoadRejection.None;
         return true;
@@ -2875,7 +2887,9 @@ public sealed class Simulation
                 segment.IsCurrentWork = false;
                 segment.IsRepair = false;
                 segment.SabotageProgress = 0;
-                Roads.Touch();
+                Roads.TouchTopology();
+                _newRoadEdgesThisStep.Add(item.Edge);
+                _routeAffectingRoadEdges.Add(item.Edge);
                 changed = true;
 
                 project.CurrentIndex++;
@@ -2923,12 +2937,19 @@ public sealed class Simulation
         bool changed = false;
         if (Roads.Segments.Count == 0) return false;
 
-        List<RoadSegment> ordered = Roads.Segments.Values
-            .OrderBy(s => s.Edge.A)
-            .ThenBy(s => s.Edge.B)
-            .ToList();
+        if (_sortedRoadRevision != Roads.Revision)
+        {
+            _sortedRoadScratch.Clear();
+            _sortedRoadScratch.AddRange(Roads.Segments.Values);
+            _sortedRoadScratch.Sort(static (a, b) =>
+            {
+                int byA = a.Edge.A.CompareTo(b.Edge.A);
+                return byA != 0 ? byA : a.Edge.B.CompareTo(b.Edge.B);
+            });
+            _sortedRoadRevision = Roads.Revision;
+        }
 
-        foreach (RoadSegment segment in ordered)
+        foreach (RoadSegment segment in _sortedRoadScratch)
         {
             if (segment.State != RoadSegmentState.Active) continue;
             if (segment.Owner == Faction.Neutral) continue;
@@ -2998,8 +3019,8 @@ public sealed class Simulation
         segment.IsCurrentWork = false;
         segment.IsRepair = false;
         segment.BuildTicksRemaining = 0;
-        Roads.Touch();
-        _roadsChangedThisStep = true;
+        Roads.TouchTopology();
+        _routeAffectingRoadEdges.Add(edge);
 
         Hex at = Map.IsPassable(edge.A) ? edge.A : edge.B;
         Emit(SimEventKind.RoadDestroyed, owner, "road", at);
@@ -3639,6 +3660,46 @@ public sealed class Simulation
             UpdateShipmentRoute(shipment, recomputeWagonLegs: true);
     }
 
+    /// <summary>
+    /// Recomputes only shipments whose current path crosses an edge whose
+    /// topology changed, plus routes that were already blocked. A cut road
+    /// elsewhere cannot invalidate their route, so skipping them avoids a
+    /// full A* sweep for every shipment when roads change hands.
+    /// </summary>
+    private void UpdateAffectedShipmentRoutes(IReadOnlySet<HexEdge> changedEdges)
+    {
+        foreach (Shipment shipment in _shipments)
+        {
+            bool affected = shipment.RouteBlockedCut || shipment.RouteBlockedNoPath;
+            if (!affected)
+            {
+                foreach (HexEdge edge in shipment.CommittedRoadEdges)
+                {
+                    if (!changedEdges.Contains(edge)) continue;
+                    affected = true;
+                    break;
+                }
+            }
+
+            if (!affected)
+            {
+                Hex previous = shipment.SourcePosition;
+                foreach (Hex step in shipment.Path)
+                {
+                    if (changedEdges.Contains(new HexEdge(previous, step)))
+                    {
+                        affected = true;
+                        break;
+                    }
+                    previous = step;
+                }
+            }
+
+            if (affected)
+                UpdateShipmentRoute(shipment, recomputeWagonLegs: true);
+        }
+    }
+
     private void UpdateShipmentRoute(Shipment shipment, bool recomputeWagonLegs)
     {
         if (shipment.CutPolicy == CutPolicy.Detour)
@@ -3870,7 +3931,7 @@ public sealed class Simulation
     {
         bool operational = !shipment.IsPaused && !shipment.IsRouteBlocked;
 
-        foreach (ShipmentWagon wagon in shipment._wagons.OrderBy(w => w.Id))
+        foreach (ShipmentWagon wagon in shipment._wagons)
         {
             // A wagon that already reached the destination finishes unloading
             // even if the route was paused or a road was cut meanwhile.
@@ -5143,7 +5204,11 @@ public sealed class Simulation
     /// unknown building type. The preview field assumes full stock and previews
     /// as unlinked: a new building needs an incoming shipment before it links.
     /// </summary>
-    public BuildPreview? PreviewBuilding(string defKey, Hex target, Faction owner)
+    public BuildPreview? PreviewBuilding(
+        string defKey,
+        Hex target,
+        Faction owner,
+        bool includeField = true)
     {
         if (string.IsNullOrWhiteSpace(defKey)) return null;
         string key = defKey.Trim().ToLowerInvariant();
@@ -5154,7 +5219,9 @@ public sealed class Simulation
         bool linked = false;
         HashSet<Hex> field = new();
 
-        if (Map.IsPassable(target))
+        // AI site scoring only needs legality; field preview requires a
+        // Dijkstra pass per candidate and was a visible strategy-tick spike.
+        if (includeField && Map.IsPassable(target))
         {
             (linked, field) = Supply.Preview(def, target, owner, def.FoodStock);
         }

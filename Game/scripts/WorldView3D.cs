@@ -42,10 +42,20 @@ public sealed partial class WorldView3D : Node3D
     private readonly Dictionary<int, (Node3D Root, Node3D Model)> _extractors = new();
     private readonly Dictionary<int, WagonVisual> _wagons = new();
     private readonly Dictionary<int, WagonVisual> _dropWagons = new();
+    private readonly List<ShipmentWagon> _wagonScratch = new();
+    private readonly HashSet<int> _wagonAliveScratch = new();
+    private readonly List<int> _wagonRemoveScratch = new();
+    private readonly HashSet<Hex> _occupiedScratch = new();
+    private readonly HashSet<int> _aliveBuildingScratch = new();
+    private readonly List<int> _removeBuildingScratch = new();
+    private readonly List<HexEdge> _roadRemoveScratch = new();
     private readonly Dictionary<HexEdge, RoadVisual> _roadVisuals = new();
     private readonly Dictionary<HexEdge, RoadVisual> _staticRoadVisuals = new();
     private HashSet<HexEdge> _focusedEdges = new();
     private string _roadSignature = string.Empty;
+    private long _lastSyncTick = long.MinValue;
+    private long _lastRoadRevision = long.MinValue;
+    private bool _roadFocusDirty = true;
 
     public MapProjection? Projection => _projection;
 
@@ -65,6 +75,10 @@ public sealed partial class WorldView3D : Node3D
         public Node3D? CargoTimber;
         public Node3D? CargoIron;
         public float Heading;
+        public int LastCargo = -1;
+        public int LastCapacity = -1;
+        public int LastFoodCargo = -1;
+        public int LastTimberCargo = -1;
     }
 
     private sealed class RoadVisual
@@ -98,12 +112,28 @@ public sealed partial class WorldView3D : Node3D
 
     public void SetFocusedRoads(HashSet<HexEdge> focusedEdges)
     {
-        _focusedEdges = focusedEdges;
+        if (_focusedEdges.SetEquals(focusedEdges)) return;
+        _focusedEdges.Clear();
+        _focusedEdges.UnionWith(focusedEdges);
+        _roadFocusDirty = true;
+        // Selection/hovering must update while the simulation is paused too.
+        if (_sim is not null && _projection is not null)
+            SyncRoads();
     }
 
     public override void _Process(double delta)
     {
-        SyncView();
+        if (_sim is null || _projection is null || _map is null) return;
+
+        // Buildings, extractors, terrain occupancy and roads only change on
+        // simulation ticks (10 Hz). Reprojecting them every render frame was
+        // wasted work; wagons still interpolate every frame.
+        if (_sim.TickCount != _lastSyncTick)
+        {
+            _lastSyncTick = _sim.TickCount;
+            SyncView();
+        }
+        SyncWagons();
     }
 
     // ------------------------------------------------------------ environment
@@ -302,6 +332,10 @@ public sealed partial class WorldView3D : Node3D
                 Name = "Terrain_" + model,
                 Multimesh = multiMesh,
                 MaterialOverride = TerrainMaterial(model),
+                // Terrain contains thousands of props in a handful of
+                // MultiMeshes; shadow-casting them was the dominant GPU cost
+                // for very little readable benefit at this camera distance.
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             };
             AddChild(layer);
             _terrainLayers[model] = layer;
@@ -417,22 +451,21 @@ public sealed partial class WorldView3D : Node3D
     {
         if (_sim is null || _projection is null || _map is null) return;
 
-        var occupied = new HashSet<Hex>();
+        _occupiedScratch.Clear();
         foreach (Building building in _sim.Buildings)
-            occupied.Add(building.Position);
+            _occupiedScratch.Add(building.Position);
         foreach (Extractor extractor in _sim.Extractors)
-            occupied.Add(extractor.Position);
+            _occupiedScratch.Add(extractor.Position);
 
-        string signature = OccupancySignature(occupied);
+        string signature = OccupancySignature(_occupiedScratch);
         if (signature != _occupancySignature)
         {
             _occupancySignature = signature;
-            RebuildTerrain(occupied);
+            RebuildTerrain(_occupiedScratch);
         }
 
         SyncBuildings();
         SyncExtractors();
-        SyncWagons();
         SyncRoads();
     }
 
@@ -450,7 +483,8 @@ public sealed partial class WorldView3D : Node3D
     {
         if (_sim is null || _projection is null) return;
 
-        var alive = new HashSet<int>();
+        HashSet<int> alive = _aliveBuildingScratch;
+        alive.Clear();
         foreach (Building building in _sim.Buildings)
         {
             alive.Add(building.Id);
@@ -469,7 +503,11 @@ public sealed partial class WorldView3D : Node3D
             UpdateBuildingVisual(visual, building);
         }
 
-        foreach (int id in _buildings.Keys.Where(id => !alive.Contains(id)).ToList())
+        _removeBuildingScratch.Clear();
+        foreach (int id in _buildings.Keys)
+            if (!alive.Contains(id))
+                _removeBuildingScratch.Add(id);
+        foreach (int id in _removeBuildingScratch)
         {
             RemoveChild(_buildings[id].Root);
             _buildings[id].Root.QueueFree();
@@ -662,12 +700,17 @@ public sealed partial class WorldView3D : Node3D
     {
         if (_sim is null || _projection is null) return;
 
-        List<ShipmentWagon> allWagons = _sim.EnumerateWagons().ToList();
-        var alive = new HashSet<int>();
+        // Reuse a flat wagon list instead of allocating an iterator/ToList and
+        // an O(n²) stack scan every render frame.
+        _wagonScratch.Clear();
+        foreach (Shipment shipment in _sim.Shipments)
+            foreach (ShipmentWagon wagon in shipment.Wagons)
+                _wagonScratch.Add(wagon);
 
-        foreach (ShipmentWagon wagon in allWagons)
+        _wagonAliveScratch.Clear();
+        foreach (ShipmentWagon wagon in _wagonScratch)
         {
-            alive.Add(wagon.Id);
+            _wagonAliveScratch.Add(wagon.Id);
             if (!_wagons.TryGetValue(wagon.Id, out WagonVisual? visual))
             {
                 visual = CreateWagonVisual(wagon.Owner, wagon.CargoType, isDropWagon: false);
@@ -689,7 +732,7 @@ public sealed partial class WorldView3D : Node3D
             }
 
             int count = 0, index = 0;
-            foreach (ShipmentWagon other in allWagons)
+            foreach (ShipmentWagon other in _wagonScratch)
             {
                 if (other.Position != wagon.Position) continue;
                 if (other.Id < wagon.Id) index++;
@@ -703,17 +746,21 @@ public sealed partial class WorldView3D : Node3D
             UpdateWagonCargo(visual, wagon.CargoType, wagon.Cargo, wagon.Capacity);
         }
 
-        foreach (int id in _wagons.Keys.Where(id => !alive.Contains(id)).ToList())
+        _wagonRemoveScratch.Clear();
+        foreach (int id in _wagons.Keys)
+            if (!_wagonAliveScratch.Contains(id))
+                _wagonRemoveScratch.Add(id);
+        foreach (int id in _wagonRemoveScratch)
         {
             RemoveChild(_wagons[id].Root);
             _wagons[id].Root.QueueFree();
             _wagons.Remove(id);
         }
 
-        var aliveDrops = new HashSet<int>();
+        _wagonAliveScratch.Clear();
         foreach (DropWagon wagon in _sim.DropWagons)
         {
-            aliveDrops.Add(wagon.Id);
+            _wagonAliveScratch.Add(wagon.Id);
             if (!_dropWagons.TryGetValue(wagon.Id, out WagonVisual? visual))
             {
                 visual = CreateWagonVisual(wagon.Owner, ResourceType.Food, isDropWagon: true);
@@ -737,10 +784,14 @@ public sealed partial class WorldView3D : Node3D
                 xz += new Vector2(0.24f, 0.22f);
 
             PlaceWagonVisual(visual, xz, y + 0.02f, direction, moving);
-            UpdateDropWagonCargo(visual, wagon.FoodCargo / 40f, wagon.TimberCargo / 30f);
+            UpdateDropWagonCargo(visual, wagon.FoodCargo, wagon.TimberCargo);
         }
 
-        foreach (int id in _dropWagons.Keys.Where(id => !aliveDrops.Contains(id)).ToList())
+        _wagonRemoveScratch.Clear();
+        foreach (int id in _dropWagons.Keys)
+            if (!_wagonAliveScratch.Contains(id))
+                _wagonRemoveScratch.Add(id);
+        foreach (int id in _wagonRemoveScratch)
         {
             RemoveChild(_dropWagons[id].Root);
             _dropWagons[id].Root.QueueFree();
@@ -820,6 +871,9 @@ public sealed partial class WorldView3D : Node3D
 
     private static void UpdateWagonCargo(WagonVisual visual, ResourceType cargoType, int cargo, int capacity)
     {
+        if (visual.LastCargo == cargo && visual.LastCapacity == capacity) return;
+        visual.LastCargo = cargo;
+        visual.LastCapacity = capacity;
         float fraction = capacity <= 0 ? 0f : Mathf.Clamp((float)cargo / capacity, 0f, 1f);
         if (visual.CargoFood is not null)
             ScaleCargo(visual.CargoFood, cargoType == ResourceType.Food ? fraction : 0f);
@@ -829,10 +883,13 @@ public sealed partial class WorldView3D : Node3D
             ScaleCargo(visual.CargoIron, cargoType == ResourceType.Iron ? fraction : 0f);
     }
 
-    private static void UpdateDropWagonCargo(WagonVisual visual, float foodFraction, float timberFraction)
+    private static void UpdateDropWagonCargo(WagonVisual visual, int foodCargo, int timberCargo)
     {
-        if (visual.CargoFood is not null) ScaleCargo(visual.CargoFood, foodFraction);
-        if (visual.CargoTimber is not null) ScaleCargo(visual.CargoTimber, timberFraction);
+        if (visual.LastFoodCargo == foodCargo && visual.LastTimberCargo == timberCargo) return;
+        visual.LastFoodCargo = foodCargo;
+        visual.LastTimberCargo = timberCargo;
+        if (visual.CargoFood is not null) ScaleCargo(visual.CargoFood, foodCargo / 40f);
+        if (visual.CargoTimber is not null) ScaleCargo(visual.CargoTimber, timberCargo / 30f);
     }
 
     private static void ScaleCargo(Node3D cargo, float fraction)
@@ -934,30 +991,43 @@ public sealed partial class WorldView3D : Node3D
     {
         if (_sim is null) return;
 
-        var active = new SortedDictionary<HexEdge, (Faction Owner, bool Bridge)>(HexEdgeComparer.Instance);
-        foreach (RoadSegment segment in _sim.Roads.Segments.Values)
-        {
-            if (segment.State != RoadSegmentState.Active) continue;
-            active[segment.Edge] = (segment.Owner, segment.Kind == RoadKind.Bridge);
-        }
+        bool topologyDirty = _lastRoadRevision != _sim.Roads.Revision;
+        if (!topologyDirty && !_roadFocusDirty) return;
+        _lastRoadRevision = _sim.Roads.Revision;
 
-        string signature = RoadSignature(active);
-        if (signature == _roadSignature) return;
-        _roadSignature = signature;
-
-        foreach (HexEdge edge in _roadVisuals.Keys.Where(e => !active.ContainsKey(e)).ToList())
+        if (topologyDirty)
         {
-            RemoveChild(_roadVisuals[edge].Root);
-            _roadVisuals[edge].Root.QueueFree();
-            _roadVisuals.Remove(edge);
-        }
+            var active = new SortedDictionary<HexEdge, (Faction Owner, bool Bridge)>(HexEdgeComparer.Instance);
+            foreach (RoadSegment segment in _sim.Roads.Segments.Values)
+            {
+                if (segment.State != RoadSegmentState.Active) continue;
+                active[segment.Edge] = (segment.Owner, segment.Kind == RoadKind.Bridge);
+            }
 
-        foreach ((HexEdge edge, (Faction owner, bool bridge)) in active)
-        {
-            if (_roadVisuals.ContainsKey(edge)) continue;
-            RoadVisual? visual = CreateRoadVisual(edge, owner, bridge, isStatic: false);
-            if (visual is not null)
-                _roadVisuals[edge] = visual;
+            string signature = RoadSignature(active);
+            if (signature != _roadSignature)
+            {
+                _roadSignature = signature;
+
+                _roadRemoveScratch.Clear();
+                foreach (HexEdge edge in _roadVisuals.Keys)
+                    if (!active.ContainsKey(edge))
+                        _roadRemoveScratch.Add(edge);
+                foreach (HexEdge edge in _roadRemoveScratch)
+                {
+                    RemoveChild(_roadVisuals[edge].Root);
+                    _roadVisuals[edge].Root.QueueFree();
+                    _roadVisuals.Remove(edge);
+                }
+
+                foreach ((HexEdge edge, (Faction owner, bool bridge)) in active)
+                {
+                    if (_roadVisuals.ContainsKey(edge)) continue;
+                    RoadVisual? visual = CreateRoadVisual(edge, owner, bridge, isStatic: false);
+                    if (visual is not null)
+                        _roadVisuals[edge] = visual;
+                }
+            }
         }
 
         float focusedAlpha = _sim.Balance.View.FocusedRoadAlphaPermille / 1000f;
@@ -966,6 +1036,7 @@ public sealed partial class WorldView3D : Node3D
             ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, unfocusedAlpha);
         foreach ((HexEdge edge, RoadVisual visual) in _staticRoadVisuals)
             ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, Mathf.Max(unfocusedAlpha, 0.62f));
+        _roadFocusDirty = false;
     }
 
     private string RoadSignature(SortedDictionary<HexEdge, (Faction Owner, bool Bridge)> active)

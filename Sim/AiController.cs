@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 
 namespace BreadAndPowder.Sim;
@@ -27,6 +28,10 @@ public sealed class AiController
     public int FailedCommands { get; private set; }
     public int PathCacheCount => _pathCache.Count;
     public IReadOnlyList<AiTaskScore> LastTasks => _lastTasks;
+    /// <summary>Debug-only timing of strategy phases (index 0-5).</summary>
+    public double[] PhaseMaxMs { get; } = new double[6];
+    public double[] PhaseTotalMs { get; } = new double[6];
+    public long[] PhaseSamples { get; } = new long[6];
 
     private readonly SimRandom _random;
     private long _nextStrategyTick;
@@ -157,6 +162,8 @@ public sealed class AiController
         simMaxOps = rules.MaxOpsPerTick;
         AiProfileWeights weights = rules.Profile(Profile);
         Metrics metrics = _pendingMetrics;
+        int measuredPhase = _strategyPhase;
+        long phaseStart = Stopwatch.GetTimestamp();
 
         switch (_strategyPhase)
         {
@@ -187,6 +194,14 @@ public sealed class AiController
                 PublishSnapshot();
                 _strategyPhase = -1;
                 break;
+        }
+
+        if (measuredPhase >= 0 && measuredPhase < PhaseMaxMs.Length)
+        {
+            double ms = (Stopwatch.GetTimestamp() - phaseStart) * 1000.0 / Stopwatch.Frequency;
+            PhaseTotalMs[measuredPhase] += ms;
+            PhaseSamples[measuredPhase]++;
+            if (ms > PhaseMaxMs[measuredPhase]) PhaseMaxMs[measuredPhase] = ms;
         }
     }
 
@@ -372,6 +387,7 @@ public sealed class AiController
             if (!TrySpend(15)) return;
 
             Building? bestDest = null;
+            PathResult? bestPath = null;
             int bestCost = int.MaxValue;
             foreach (Building dest in sim.Buildings)
             {
@@ -382,22 +398,21 @@ public sealed class AiController
                 if (path.Cost < bestCost || (path.Cost == bestCost && bestDest is not null && dest.Id < bestDest.Id))
                 {
                     bestCost = path.Cost;
+                    bestPath = path;
                     bestDest = dest;
                 }
             }
-            if (bestDest is null) continue;
+            if (bestDest is null || bestPath is null) continue;
+            if (sim.FreeWagons(Owner) < 1) continue;
 
             if (!TrySpend(25)) return;
-            ShipmentPreview? preview = sim.PreviewShipment(
-                Owner, RouteEndpoint.FromExtractor(extractor.Id), bestDest.Id,
-                Array.Empty<Hex>(), 1);
-            if (preview is null || !preview.Legal) continue;
+            int travelTicks = sim.EstimateWagonTravelTicks(extractor.Position, bestPath.Path);
 
             int bufferPermille = extractor.Def.BufferCapacity <= 0
                 ? 0
                 : extractor.Buffer * 1000 / extractor.Def.BufferCapacity;
             int score = weights.Shipment * (600 + bufferPermille / 2) / 1000 -
-                        preview.TravelTicks / 10 + Jitter(sim);
+                        travelTicks / 10 + Jitter(sim);
             _plans.Add(new AiTaskPlan
             {
                 Kind = AiTaskKind.Shipment,
@@ -422,6 +437,7 @@ public sealed class AiController
             if (!TrySpend(15)) return;
 
             Building? bestSource = null;
+            PathResult? bestPath = null;
             int bestCost = int.MaxValue;
             foreach (Building source in sim.Buildings)
             {
@@ -436,26 +452,25 @@ public sealed class AiController
                 if (path.Cost < bestCost || (path.Cost == bestCost && bestSource is not null && source.Id < bestSource.Id))
                 {
                     bestCost = path.Cost;
+                    bestPath = path;
                     bestSource = source;
                 }
             }
-            if (bestSource is null) continue;
+            if (bestSource is null || bestPath is null) continue;
 
             int wagons = dest.Def.FoodStock > 0 && dest.FoodStock * 5 < dest.Def.FoodStock &&
                          sim.FreeWagons(Owner) >= 2
                 ? 2
                 : 1;
+            if (sim.FreeWagons(Owner) < wagons) continue;
             if (!TrySpend(25)) return;
-            ShipmentPreview? preview = sim.PreviewShipment(
-                Owner, RouteEndpoint.FromBuilding(bestSource.Id), dest.Id,
-                Array.Empty<Hex>(), wagons);
-            if (preview is null || !preview.Legal) continue;
+            int travelTicks = sim.EstimateWagonTravelTicks(bestSource.Position, bestPath.Path);
 
             int deficit = dest.Def.FoodStock <= 0
                 ? 0
                 : 1000 - dest.FoodStock * 1000 / dest.Def.FoodStock;
             int score = weights.Shipment * (600 + deficit / 2) / 1000 -
-                        preview.TravelTicks / 10 + Jitter(sim);
+                        travelTicks / 10 + Jitter(sim);
             _plans.Add(new AiTaskPlan
             {
                 Kind = AiTaskKind.Shipment,
@@ -762,7 +777,7 @@ public sealed class AiController
         for (int i = 0; i < previews; i++)
         {
             if (!TrySpend(10)) break;
-            BuildPreview? preview = sim.PreviewBuilding(key, candidates[i].Hex, Owner);
+            BuildPreview? preview = sim.PreviewBuilding(key, candidates[i].Hex, Owner, includeField: false);
             if (preview is null || !preview.Legal) continue;
             bestHex = candidates[i].Hex;
             bestScore = candidates[i].Score;
@@ -1671,7 +1686,7 @@ public sealed class AiController
         }
 
         var key = new PathKey(
-            from, to, wagon, sim.Roads.Revision,
+            from, to, wagon, sim.Roads.TopologyRevision,
             banned.HasValue,
             banned?.A ?? default,
             banned?.B ?? default);

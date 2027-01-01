@@ -43,7 +43,8 @@ public sealed partial class RoadView : Node2D
     public void SetFocus(HashSet<HexEdge> focusedEdges)
     {
         if (_focusedEdges.SetEquals(focusedEdges)) return;
-        _focusedEdges = focusedEdges;
+        _focusedEdges.Clear();
+        _focusedEdges.UnionWith(focusedEdges);
         QueueRedraw();
     }
 

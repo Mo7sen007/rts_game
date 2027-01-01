@@ -174,6 +174,8 @@ public sealed class RoadNetwork
     private readonly List<RoadProject> _projects = new();
 
     public long Revision { get; private set; }
+    /// <summary>Bumped only when active road topology changes (built/destroyed), not on ownership changes.</summary>
+    public long TopologyRevision { get; private set; }
     public IReadOnlyDictionary<HexEdge, RoadSegment> Segments => _segments;
     public IReadOnlyList<RoadProject> Projects => _projects;
 
@@ -201,4 +203,11 @@ public sealed class RoadNetwork
     internal void AddProject(RoadProject project) => _projects.Add(project);
 
     internal void Touch() => Revision++;
+
+    /// <summary>Marks a change that affects paths and supply reach (not just ownership).</summary>
+    internal void TouchTopology()
+    {
+        Revision++;
+        TopologyRevision++;
+    }
 }

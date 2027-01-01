@@ -22,6 +22,9 @@ public sealed partial class CombatView : Node2D
     private int _lastViewRev = -1;
     private MapProjection? _projection;
     private double _pulse;
+    private readonly List<(Battle Battle, Rect2 Rect)> _bannerLayoutScratch = new();
+    private long _layoutTick = -1;
+    private int _layoutViewRev = -1;
 
     public void Initialize(Simulation sim, MapProjection projection)
     {
@@ -77,20 +80,26 @@ public sealed partial class CombatView : Node2D
     /// <summary>Banner rects, shifted upward when two fights are close together.</summary>
     private List<(Battle Battle, Rect2 Rect)> LayoutBanners()
     {
-        var result = new List<(Battle Battle, Rect2 Rect)>();
-        if (_sim is null) return result;
+        if (_sim is null || _projection is null) return _bannerLayoutScratch;
+        if (_sim.TickCount == _layoutTick &&
+            _projection.ViewRevision == _layoutViewRev)
+            return _bannerLayoutScratch;
+
+        _layoutTick = _sim.TickCount;
+        _layoutViewRev = _projection.ViewRevision;
+        _bannerLayoutScratch.Clear();
 
         foreach (Battle battle in _sim.Battles)
         {
             if (battle.ParticipantIds.Count == 0) continue;
             Rect2 rect = BannerRect(Centroid(battle));
             int guard = 0;
-            while (guard++ < 8 && result.Exists(other => other.Rect.Intersects(rect)))
+            while (guard++ < 8 && _bannerLayoutScratch.Exists(other => other.Rect.Intersects(rect)))
                 rect.Position -= new Vector2(0f, BannerHeight + 6f);
-            result.Add((battle, rect));
+            _bannerLayoutScratch.Add((battle, rect));
         }
 
-        return result;
+        return _bannerLayoutScratch;
     }
 
     public Vector2 Centroid(Battle battle)

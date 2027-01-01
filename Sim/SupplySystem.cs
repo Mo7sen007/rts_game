@@ -38,8 +38,33 @@ public sealed class SupplySystem
     private readonly Dictionary<Hex, SupplyCellState> _overlayPlayer = new();
     private readonly Dictionary<Hex, SupplyCellState> _overlayEnemy = new();
     private readonly Dictionary<int, HeldField> _heldFields = new();
+    private readonly Dictionary<int, FieldCache> _fieldCache = new();
 
     private readonly record struct HeldField(int Capacity, int Bands);
+
+    /// <summary>
+    /// Last full/effective fields for one building. Most recomputes are caused
+    /// by ordinary stock changes; unless the held band, building definition,
+    /// position or road network changed, the previous Dijkstra results remain
+    /// valid and can be reused directly.
+    /// </summary>
+    private sealed class FieldCache
+    {
+        public string DefKey = string.Empty;
+        public int Reach;
+        public int Capacity = -1;
+        public Hex Position;
+        public long RoadRevision = long.MinValue;
+        public HashSet<Hex> Full = Empty;
+        public HashSet<Hex> Effective = Empty;
+        public int EffectiveStock = -1;
+        public bool Linked;
+        public Faction Owner;
+    }
+
+    /// <summary>Number of field Dijkstra passes actually computed (debug/perf use).</summary>
+    public long FieldsComputed { get; private set; }
+    private int _lastBuildingCount = -1;
 
     /// <summary>Player display overlay: effective coverage plus lost full coverage.</summary>
     public IReadOnlyDictionary<Hex, SupplyCellState> Overlay => _overlayPlayer;
@@ -77,27 +102,89 @@ public sealed class SupplySystem
 
     public void Recompute(IReadOnlyList<Building> buildings)
     {
-        _overlayPlayer.Clear();
-        _overlayEnemy.Clear();
+        bool overlayDirty = buildings.Count != _lastBuildingCount;
+        _lastBuildingCount = buildings.Count;
+        long roadRevision = _roads?.TopologyRevision ?? -1;
 
+        // Update per-building caches and note whether the displayed overlay
+        // can possibly differ. Most calls are meals or small deliveries that
+        // stay inside the same held band, and should not repaint the map.
         foreach (Building building in buildings)
         {
             if (!building.IsComplete)
             {
-                _heldFields.Remove(building.Id);
+                bool hadState = _heldFields.Remove(building.Id);
+                hadState |= _fieldCache.Remove(building.Id);
+                if (hadState) overlayDirty = true;
                 building.SetSupply(false, Empty, Empty);
                 continue;
             }
 
-            HashSet<Hex> full = ComputeField(building.Def, building.Position, building.Def.FoodStock);
             int heldBands = HeldBands(building);
             int heldStock = heldBands <= 0
                 ? 0
                 : System.Math.Min(building.Def.FoodStock, heldBands * BandSize(building.Def));
-            HashSet<Hex> effective = heldStock <= 0
-                ? Empty
-                : ComputeField(building.Def, building.Position, heldStock);
-            building.SetSupply(building.IsLinked, effective, full);
+
+            if (!_fieldCache.TryGetValue(building.Id, out FieldCache? cache))
+            {
+                cache = new FieldCache();
+                _fieldCache[building.Id] = cache;
+                overlayDirty = true;
+            }
+
+            bool geometryChanged =
+                cache.DefKey != building.Def.Key ||
+                cache.Reach != building.Def.Reach ||
+                cache.Capacity != building.Def.FoodStock ||
+                cache.Position != building.Position ||
+                cache.RoadRevision != roadRevision;
+            bool supplyChanged = geometryChanged;
+            if (geometryChanged)
+            {
+                cache.DefKey = building.Def.Key;
+                cache.Reach = building.Def.Reach;
+                cache.Capacity = building.Def.FoodStock;
+                cache.Position = building.Position;
+                cache.RoadRevision = roadRevision;
+                cache.Full = ComputeField(building.Def, building.Position, building.Def.FoodStock);
+                cache.Effective = Empty;
+                cache.EffectiveStock = -1;
+                FieldsComputed++;
+                overlayDirty = true;
+            }
+
+            if (cache.EffectiveStock != heldStock)
+            {
+                cache.Effective = heldStock <= 0
+                    ? Empty
+                    : ComputeField(building.Def, building.Position, heldStock);
+                cache.EffectiveStock = heldStock;
+                FieldsComputed++;
+                overlayDirty = true;
+                supplyChanged = true;
+            }
+
+            if (cache.Linked != building.IsLinked || cache.Owner != building.Owner)
+            {
+                cache.Linked = building.IsLinked;
+                cache.Owner = building.Owner;
+                overlayDirty = true;
+                supplyChanged = true;
+            }
+
+            if (supplyChanged)
+                building.SetSupply(building.IsLinked, cache.Effective, cache.Full);
+        }
+
+        if (!overlayDirty) return;
+
+        _overlayPlayer.Clear();
+        _overlayEnemy.Clear();
+        foreach (Building building in buildings)
+        {
+            if (!building.IsComplete ||
+                !_fieldCache.TryGetValue(building.Id, out FieldCache? cache))
+                continue;
 
             Dictionary<Hex, SupplyCellState>? overlay = building.Owner switch
             {
@@ -107,9 +194,9 @@ public sealed class SupplySystem
             };
             if (overlay is null) continue;
 
-            foreach (Hex hex in full)
+            foreach (Hex hex in cache.Full)
             {
-                SupplyCellState desired = effective.Contains(hex)
+                SupplyCellState desired = cache.Effective.Contains(hex)
                     ? (building.IsLinked ? SupplyCellState.Linked : SupplyCellState.Unlinked)
                     : SupplyCellState.Lost;
                 if (!overlay.TryGetValue(hex, out SupplyCellState current) ||

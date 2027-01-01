@@ -53,7 +53,8 @@ public sealed partial class ShipmentView : Node2D
     {
         if (_hoveredShipmentId == hoveredShipmentId && _focused.SetEquals(focusedShipmentIds)) return;
         _hoveredShipmentId = hoveredShipmentId;
-        _focused = focusedShipmentIds;
+        _focused.Clear();
+        _focused.UnionWith(focusedShipmentIds);
         QueueRedraw();
     }
 

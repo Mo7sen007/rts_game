@@ -145,6 +145,26 @@ public sealed class SupplyCoverageTests
         Assert.Equal(39, supply.EffectiveStock(drop, 40));
     }
 
+    [Fact]
+    public void Recompute_ReusesCachedFieldsWithinTheSameHeldBand()
+    {
+        var sim = TestData.MakeSimulation(GrassRow(26));
+        Building town = sim.Buildings.Single(b => b.Def.Key == "town");
+        sim.Supply.Recompute(sim.Buildings);
+        long settled = sim.Supply.FieldsComputed;
+
+        // Repeated unchanged recomputes should not run Dijkstra again.
+        sim.Supply.Recompute(sim.Buildings);
+        town.ConsumeFood(1); // same held band
+        sim.Supply.Recompute(sim.Buildings);
+        Assert.Equal(settled, sim.Supply.FieldsComputed);
+
+        // Crossing a band must invalidate and recompute the effective field.
+        town.ConsumeFood(town.FoodStock - 10);
+        sim.Supply.Recompute(sim.Buildings);
+        Assert.True(sim.Supply.FieldsComputed > settled);
+    }
+
     // ----------------------------------------------------------- full vs effective coverage
 
     [Fact]

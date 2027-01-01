@@ -76,6 +76,20 @@ public sealed partial class GameRoot : Node2D
     private HexEdge? _hoveredRoadEdge;
     private bool _battleHoverShown;
     private int _hoveredSquadId;
+    private Vector2 _lastHoverScreen = new(-100000f, -100000f);
+    private long _lastHoverTick = -1;
+    private int _lastHoverViewRev = -1;
+    private Vector2 _lastSquadHoverScreen = new(-100000f, -100000f);
+    private long _lastSquadHoverTick = -1;
+    private int _lastSquadHoverViewRev = -1;
+    private Vector2 _lastRouteHoverScreen = new(-100000f, -100000f);
+    private long _lastRouteHoverTick = -1;
+    private int _lastRouteHoverViewRev = -1;
+    private readonly HashSet<int> _focusedShipmentsScratch = new();
+    private readonly HashSet<HexEdge> _focusedRoadsScratch = new();
+    private (long Tick, int SelectedShipment, int HoveredShipment, int SelectedBuilding,
+        int EditingShipment, HexEdge? HoveredRoad, bool GuardMode, HexEdge? GuardEdge) _lastFocusKey;
+    private bool _hasFocusKey;
     private bool _rangesVisible = true;
     private bool _autoSlowEnabled;
     private double _autoSlowRemaining;
@@ -1191,6 +1205,13 @@ public sealed partial class GameRoot : Node2D
         }
 
         Vector2 mouse = GetViewport().GetMousePosition();
+        if (mouse == _lastRouteHoverScreen &&
+            _sim.TickCount == _lastRouteHoverTick &&
+            _projection.ViewRevision == _lastRouteHoverViewRev)
+            return;
+        _lastRouteHoverScreen = mouse;
+        _lastRouteHoverTick = _sim.TickCount;
+        _lastRouteHoverViewRev = _projection.ViewRevision;
         _hoveredShipmentId = PickShipmentAt(mouse);
         _hoveredRoadEdge = NearestRoadEdge(mouse, _projection.ScreenHexRadius * 0.62f);
     }
@@ -1203,7 +1224,17 @@ public sealed partial class GameRoot : Node2D
     {
         if (_sim is null) return;
 
-        var focusedShipments = new HashSet<int>();
+        var key = (_sim.TickCount, _selectedShipmentId, _hoveredShipmentId,
+            _selectedBuildingId, _draft?.EditingShipmentId ?? 0,
+            _hoveredRoadEdge, _guardMode, _guardHoverEdge);
+        if (_hasFocusKey && key == _lastFocusKey) return;
+        _hasFocusKey = true;
+        _lastFocusKey = key;
+
+        HashSet<int> focusedShipments = _focusedShipmentsScratch;
+        HashSet<HexEdge> focusedRoads = _focusedRoadsScratch;
+        focusedShipments.Clear();
+        focusedRoads.Clear();
         if (_selectedShipmentId > 0) focusedShipments.Add(_selectedShipmentId);
         if (_hoveredShipmentId > 0) focusedShipments.Add(_hoveredShipmentId);
         if (_draft is { EditingShipmentId: > 0 }) focusedShipments.Add(_draft.EditingShipmentId);
@@ -1219,7 +1250,6 @@ public sealed partial class GameRoot : Node2D
             }
         }
 
-        var focusedRoads = new HashSet<HexEdge>();
         foreach (int id in focusedShipments)
         {
             Shipment? shipment = _sim.GetShipment(id);
@@ -1506,10 +1536,27 @@ public sealed partial class GameRoot : Node2D
 
         long now = System.GC.GetAllocatedBytesForCurrentThread();
         long samples = Math.Max(1, _sim.PerfSamples);
+        string phaseText = string.Empty;
+        if (_sim.AiControllerFor(_enemyFaction) is { } ai)
+        {
+            var phases = new System.Text.StringBuilder();
+            for (int i = 0; i < ai.PhaseMaxMs.Length; i++)
+            {
+                if (ai.PhaseSamples[i] <= 0) continue;
+                if (phases.Length > 0) phases.Append(' ');
+                phases.Append(i).Append(':')
+                    .Append((ai.PhaseTotalMs[i] / ai.PhaseSamples[i]).ToString("0.00"))
+                    .Append('/')
+                    .Append(ai.PhaseMaxMs[i].ToString("0.0"));
+            }
+            if (phases.Length > 0)
+                phaseText = $" · ai phases avg/max [{phases}]";
+        }
+
         GD.Print(
             $"Perf: ai {_sim.PerfAiMs / samples:0.000}ms avg (max {_sim.PerfAiMaxMs:0.0}ms) combat {_sim.PerfCombatMs / samples:0.000}ms " +
             $"battles {_sim.PerfBattlesMs / samples:0.000}ms supply {_sim.PerfSupplyMs / samples:0.000}ms per tick " +
-            $"(samples {samples}) · alloc {(now - _perfAllocBytes) / 1024} KiB/2s");
+            $"(samples {samples}) · alloc {(now - _perfAllocBytes) / 1024} KiB/2s{phaseText}");
         _perfAllocBytes = now;
     }
 
@@ -1593,6 +1640,14 @@ public sealed partial class GameRoot : Node2D
         if (_debugHoverLock is not null) return;
 
         Vector2 mouse = GetViewport().GetMousePosition();
+        if (mouse == _lastHoverScreen &&
+            _sim.TickCount == _lastHoverTick &&
+            _projection.ViewRevision == _lastHoverViewRev)
+            return;
+        _lastHoverScreen = mouse;
+        _lastHoverTick = _sim.TickCount;
+        _lastHoverViewRev = _projection.ViewRevision;
+
         Hex coord = _projection.ScreenToHex(mouse);
         Hex? hovered = _sim.Map.Contains(coord) ? coord : null;
 
@@ -1620,7 +1675,18 @@ public sealed partial class GameRoot : Node2D
 
         int id = 0;
         if (!IsAnyModal && !IsPointerOverHud())
-            id = PickSquadAt(GetViewport().GetMousePosition())?.Id ?? 0;
+        {
+            Vector2 mouse = GetViewport().GetMousePosition();
+            if (mouse == _lastSquadHoverScreen &&
+                _sim.TickCount == _lastSquadHoverTick &&
+                _projection is not null &&
+                _projection.ViewRevision == _lastSquadHoverViewRev)
+                return;
+            _lastSquadHoverScreen = mouse;
+            _lastSquadHoverTick = _sim.TickCount;
+            _lastSquadHoverViewRev = _projection?.ViewRevision ?? -1;
+            id = PickSquadAt(mouse)?.Id ?? 0;
+        }
 
         if (id == _hoveredSquadId) return;
         _hoveredSquadId = id;
@@ -5477,9 +5543,13 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        Building? capture = _sim.Buildings
-            .OrderBy(b => b.Id)
-            .FirstOrDefault(b => b.CaptureProgressTicks > 0);
+        Building? capture = null;
+        foreach (Building building in _sim.Buildings)
+        {
+            if (building.CaptureProgressTicks <= 0) continue;
+            if (capture is null || building.Id < capture.Id)
+                capture = building;
+        }
         if (capture is null)
         {
             _hud.SetCapture(string.Empty, 0f, TokenArt.Gold);
