@@ -62,8 +62,24 @@ git branch -M main
 git push -u origin main
 ```
 
-3. Add repo secrets if you want CI builds later (`DOTNET_TOKEN`, etc.). CI is
-   not configured yet.
+3. CI/CD release pipeline is pre-configured at
+   `.github/workflows/release.yml`. It runs on every `v*` tag and:
+
+   - builds and runs the .NET test suite,
+   - publishes a self-contained **Linux x64** relay server tarball,
+   - exports the Godot game client for **Linux x64** and **Windows x64**,
+   - creates a GitHub Release with all three artifacts attached.
+
+   No extra secrets are needed — `GITHUB_TOKEN` is provided automatically.
+   To cut a release, just push a tag:
+
+   ```bash
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+   The Windows server setup guide is at `server/setup-windows.md`; the Linux
+   systemd unit is at `server/bread-relay.service`.
 
 ## License
 
