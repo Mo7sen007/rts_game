@@ -2862,7 +2862,7 @@ public sealed partial class GameRoot : Node2D
                 SquadCardLine(squad, includeName: false),
                 "Guard road",
                 "Patrols this road stretch. R orders a retreat.");
-            _hud.SetRetreatAvailable(!squad.IsRouting);
+            _hud.SetRetreatAvailable(!squad.IsRouting && !squad.IsRetreating);
             return;
         }
 
@@ -2872,7 +2872,7 @@ public sealed partial class GameRoot : Node2D
             string.Join("\n", lines),
             "Guard road",
             "Selected squads patrol the chosen stretch together. R retreats.");
-        _hud.SetRetreatAvailable(selected.Any(squad => !squad.IsRouting));
+        _hud.SetRetreatAvailable(selected.Any(squad => !squad.IsRouting && !squad.IsRetreating));
     }
 
     private ShipmentCardModel BuildShipmentCard(Shipment shipment)
