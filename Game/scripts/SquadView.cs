@@ -34,6 +34,16 @@ public sealed partial class SquadView : Node2D
     /// <summary>Sprite height as a multiple of the on-screen hex height.</summary>
     private const float UnitSpriteHexHeightFactor = 1.35f;
 
+    /// <summary>
+    /// Minimum sprite height in screen pixels so units stay readable at the
+    /// far (zoomed-out) view without zooming in.
+    /// </summary>
+    private const float MinimumUnitSpriteHeight = 64f;
+
+    /// <summary>Sprite height at the default fit zoom, used to scale UI chrome.</summary>
+    private const float ReferenceSpriteHeight =
+        ReferenceHexRadius * 2f * HexPitchSquash * UnitSpriteHexHeightFactor;
+
     /// <summary>Team base plate radius as a multiple of the on-screen hex radius.</summary>
     private const float UnitPlateHexRadiusFactor = 0.95f;
 
@@ -388,27 +398,35 @@ public sealed partial class SquadView : Node2D
         bool selected = _selected.Contains(squad.Id);
         float share = SharedScale(squad);
 
-        // Unit art and its UI scale with the projected hex size so the squad
-        // stays slightly larger than its hex at every zoom level.
+        // Unit art scales with the projected hex size, with a minimum pixel
+        // size so squads stay readable at the far zoomed-out view too.
         float hexRadius = _projection?.ScreenHexRadius ?? ReferenceHexRadius;
-        float ui = Mathf.Max(0.35f, hexRadius * share / ReferenceHexRadius);
-        float radius = hexRadius * UnitPlateHexRadiusFactor * share;
+        float hexHeight = hexRadius * 2f * HexPitchSquash;
+        float spriteHeight = Mathf.Max(
+            hexHeight * UnitSpriteHexHeightFactor,
+            MinimumUnitSpriteHeight) * share;
+        float ui = Mathf.Max(0.35f, spriteHeight / ReferenceSpriteHeight);
 
         bool hasSprite = _unitTextures.TryGetValue(squad.Type, out Texture2D? texture);
         Rect2 source = default;
         if (hasSprite)
             hasSprite = _unitSourceRects.TryGetValue(squad.Type, out source);
 
-        float halfW = radius;
-        float halfH = radius;
+        float halfW;
+        float halfH;
         if (hasSprite)
         {
             float aspect = source.Size.X / Math.Max(1f, source.Size.Y);
-            float spriteHeight = hexRadius * 2f * HexPitchSquash * UnitSpriteHexHeightFactor * share;
             halfH = spriteHeight * 0.5f;
             halfW = halfH * aspect;
         }
+        else
+        {
+            halfH = Mathf.Max(hexRadius * UnitPlateHexRadiusFactor, MinimumUnitSpriteHeight * 0.38f) * share;
+            halfW = halfH;
+        }
 
+        float radius = Mathf.Max(hexRadius * UnitPlateHexRadiusFactor * share, Mathf.Min(halfW, halfH) * 0.92f);
         float ringRadius = Mathf.Max(halfW, halfH) + 4f * ui;
 
         if (selected)
