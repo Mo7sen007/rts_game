@@ -39,7 +39,7 @@ public sealed partial class WorldView3D : Node3D
     private string _occupancySignature = string.Empty;
 
     private readonly Dictionary<int, BuildingVisual> _buildings = new();
-    private readonly Dictionary<int, (Node3D Root, Node3D Model)> _extractors = new();
+    private readonly Dictionary<int, (Node3D Root, Node3D Model, MeshInstance3D Halo, Faction Owner)> _extractors = new();
     private readonly Dictionary<int, WagonVisual> _wagons = new();
     private readonly Dictionary<int, WagonVisual> _dropWagons = new();
     private readonly List<ShipmentWagon> _wagonScratch = new();
@@ -663,8 +663,15 @@ public sealed partial class WorldView3D : Node3D
 
         foreach (Extractor extractor in _sim.Extractors)
         {
-            if (_extractors.TryGetValue(extractor.Id, out (Node3D Root, Node3D Model) existing))
+            if (_extractors.TryGetValue(extractor.Id, out (Node3D Root, Node3D Model, MeshInstance3D Halo, Faction Owner) existing))
             {
+                if (existing.Owner != extractor.Owner)
+                {
+                    // Capture flips ownership: recolour the ground halo to match.
+                    existing.Halo.MaterialOverride = HaloMat(extractor.Owner);
+                    existing = (existing.Root, existing.Model, existing.Halo, extractor.Owner);
+                    _extractors[extractor.Id] = existing;
+                }
                 float progress = extractor.IsComplete ? 1f : extractor.ConstructionProgress;
                 float scale = 0.55f + 0.45f * progress;
                 existing.Model.Scale = new Vector3(scale, scale * 0.8f + 0.2f * progress, scale);
@@ -678,7 +685,7 @@ public sealed partial class WorldView3D : Node3D
                 Position = new Vector3(xz.X, _projection.GroundHeight(extractor.Position), xz.Y),
             };
             AddChild(root);
-            AddMesh(root,
+            MeshInstance3D halo = AddMesh(root,
                 new CylinderMesh { TopRadius = 0.54f, BottomRadius = 0.56f, Height = 0.02f, RadialSegments = 24 },
                 HaloMat(extractor.Owner), new Vector3(0f, 0.012f, 0f));
             string modelName = extractor.Def.Key switch
@@ -690,7 +697,7 @@ public sealed partial class WorldView3D : Node3D
             Node instance = Scene(modelName).Instantiate();
             TintModel(instance, ExtractorTint(extractor.Def.Key));
             root.AddChild(instance);
-            _extractors[extractor.Id] = (root, (Node3D)instance);
+            _extractors[extractor.Id] = (root, (Node3D)instance, halo, extractor.Owner);
         }
     }
 

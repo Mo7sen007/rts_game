@@ -769,6 +769,8 @@ public sealed class Simulation
             h.AddInt(extractor.ConstructionRemainingTicks);
             h.AddInt(extractor.RemainingReserve);
             h.AddInt(extractor.ProductionAccumulator);
+            h.AddInt(extractor.CaptureProgressTicks);
+            h.AddInt((int)extractor.CapturingFaction);
         }
 
         foreach (Squad squad in _squads)
@@ -2213,11 +2215,27 @@ public sealed class Simulation
 
     // ------------------------------------------------------------ capture
 
+    private bool TryGetUncontestedAttacker(
+        Faction owner, Hex position, out Faction attacker)
+    {
+        attacker = Faction.Neutral;
+        foreach (Squad squad in _squads)
+        {
+            if (!squad.IsAlive || squad.Position != position) continue;
+            if (squad.IsRouting || squad.IsRetreating) continue;
+            if (squad.Owner == owner)
+                return false; // a defender on the hex blocks/resets capture
+            if (squad.Owner != Faction.Neutral)
+                attacker = squad.Owner;
+        }
+        return attacker != Faction.Neutral;
+    }
+
     /// <summary>
-    /// Captures buildings by occupation. An enemy squad alone on a building
-    /// hex for <see cref="AiRules.CaptureTicks"/> flips its ownership. Any
-    /// defending squad on the hex, or the attacker leaving, resets progress.
-    /// Capturing a capital wins the match.
+    /// Captures buildings and extractors by occupation. An enemy squad alone
+    /// on the structure hex for <see cref="AiRules.CaptureTicks"/> flips its
+    /// ownership. Any defending squad on the hex, or the attacker leaving,
+    /// resets progress. Capturing a capital wins the match.
     /// </summary>
     private bool TickCapture()
     {
@@ -2234,22 +2252,7 @@ public sealed class Simulation
                 continue;
             }
 
-            Faction? attacker = null;
-            bool defenderPresent = false;
-            foreach (Squad squad in _squads)
-            {
-                if (!squad.IsAlive || squad.Position != building.Position) continue;
-                if (squad.IsRouting || squad.IsRetreating) continue;
-                if (squad.Owner == building.Owner)
-                {
-                    defenderPresent = true;
-                    break;
-                }
-                if (squad.Owner != Faction.Neutral)
-                    attacker = squad.Owner;
-            }
-
-            if (defenderPresent || attacker is null)
+            if (!TryGetUncontestedAttacker(building.Owner, building.Position, out Faction attacker))
             {
                 if (building.CaptureProgressTicks > 0)
                     building.ResetCaptureProgress();
@@ -2259,7 +2262,7 @@ public sealed class Simulation
             if (building.CapturingFaction != attacker)
                 building.ResetCaptureProgress();
 
-            Faction capturer = attacker.Value;
+            Faction capturer = attacker;
             building.SetCapturing(capturer);
             building.AdvanceCapture(captureTicks);
             if (building.CaptureProgressTicks < captureTicks) continue;
@@ -2280,6 +2283,50 @@ public sealed class Simulation
                 Winner = capturer;
                 Emit(SimEventKind.MatchWon, capturer, "Victory", position);
                 return true;
+            }
+        }
+
+        foreach (Extractor extractor in _extractors.ToList())
+        {
+            if (!extractor.IsComplete)
+            {
+                extractor.ResetCaptureProgress();
+                continue;
+            }
+
+            if (!TryGetUncontestedAttacker(extractor.Owner, extractor.Position, out Faction attacker))
+            {
+                if (extractor.CaptureProgressTicks > 0)
+                    extractor.ResetCaptureProgress();
+                continue;
+            }
+
+            if (extractor.CapturingFaction != attacker)
+                extractor.ResetCaptureProgress();
+
+            Faction capturer = attacker;
+            extractor.SetCapturing(capturer);
+            extractor.AdvanceCapture(captureTicks);
+            if (extractor.CaptureProgressTicks < captureTicks) continue;
+
+            Faction oldOwner = extractor.Owner;
+            string name = extractor.Def.Name;
+            Hex position = extractor.Position;
+            extractor.CaptureBy(capturer);
+            changed = true;
+
+            Emit(SimEventKind.BuildingCaptured, capturer, name, position);
+            if (oldOwner == Faction.Player)
+                AddAlert(AlertKind.BuildingCaptured, $"{name} was captured!", position);
+
+            // The previous owner may no longer haul from a captured extractor.
+            foreach (Shipment shipment in _shipments)
+            {
+                if (shipment.Owner == capturer) continue;
+                if (!shipment.Source.IsExtractor || shipment.Source.ExtractorId != extractor.Id)
+                    continue;
+                shipment.RouteBlockedNoPath = true;
+                shipment.RouteBlockedCut = false;
             }
         }
         return changed;

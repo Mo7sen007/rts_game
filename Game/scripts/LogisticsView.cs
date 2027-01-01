@@ -88,6 +88,18 @@ public sealed partial class LogisticsView : Node2D
             DrawExtractorGhost(_extractorGhost);
     }
 
+    public static Vector2 ExtractorBadgeScreen(MapProjection projection, Extractor extractor) =>
+        projection.HexToScreen(extractor.Position, 0.12f) + new Vector2(0f, -25f);
+
+    /// <summary>Click score over the extractor model column (tile base to badge).</summary>
+    public static float PickScore(MapProjection projection, Extractor extractor, Vector2 screen)
+    {
+        Vector2 baseCenter = projection.HexToScreen(extractor.Position, 0.10f);
+        Vector2 badge = ExtractorBadgeScreen(projection, extractor);
+        float radius = Mathf.Max(24f, projection.ScreenHexRadius * 0.55f);
+        return BuildingView.SegmentDistance(screen, baseCenter, badge) / radius;
+    }
+
     private bool ExtractorNeedsRoute(Extractor extractor)
     {
         if (_sim is null) return false;
@@ -100,7 +112,7 @@ public sealed partial class LogisticsView : Node2D
         if (_projection is null) return;
 
         Vector2 center = _projection.HexToScreen(extractor.Position, 0.12f);
-        Vector2 badge = center + new Vector2(0f, -25f);
+        Vector2 badge = ExtractorBadgeScreen(_projection, extractor);
 
         if (!extractor.IsComplete)
         {
@@ -116,6 +128,18 @@ public sealed partial class LogisticsView : Node2D
         }
 
         DrawExtractorBadge(badge, extractor, dimmed: false);
+
+        if (extractor.CaptureProgressTicks > 0 && _sim is not null)
+        {
+            int captureTicks = Mathf.Max(1, _sim.Balance.Ai.CaptureTicks);
+            float fraction = Mathf.Clamp((float)extractor.CaptureProgressTicks / captureTicks, 0f, 1f);
+            Color capturer = TokenArt.Team(extractor.CapturingFaction);
+            DrawArc(badge, 14.5f, 0f, Mathf.Tau, 26,
+                new Color(capturer.R, capturer.G, capturer.B, 0.24f), 2f, true);
+            DrawArc(badge, 14.5f, -Mathf.Pi * 0.5f,
+                -Mathf.Pi * 0.5f + Mathf.Tau * fraction, 26, capturer, 3.2f, true);
+        }
+
         TokenArt.DrawBar(
             this,
             new Vector2(center.X - 17f, center.Y + 26f),

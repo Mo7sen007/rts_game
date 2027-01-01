@@ -107,4 +107,117 @@ public sealed class CaptureTests
         sim.Step();
         Assert.Equal(0, capital.CaptureProgressTicks);
     }
+
+    [Fact]
+    public void Capture_EnemyFarmChangesOwnerAfterSixtySeconds()
+    {
+        var sim = TestData.MakeSimulation(
+            new[] { new string('G', 8) },
+            typedSquads: new[] { ("Blue", 3, 0, "pikeman") },
+            sites: new[] { new TestSite("farm", "enemy", "Enemy Farm", 5, 0) });
+
+        Squad attacker = sim.Squads.Single(s => s.Owner == Faction.Player);
+        Extractor farm = sim.Extractors.Single(e => e.Def.Key == "farm");
+        Assert.Equal(Faction.Enemy, farm.Owner);
+        Assert.True(farm.IsComplete);
+
+        Assert.True(sim.IssueGroupMove(new[] { attacker.Id }, farm.Position, Faction.Player));
+        StepUntil(sim, () => attacker.Position == farm.Position, 100);
+        Assert.True(farm.CaptureProgressTicks > 0);
+        Assert.Equal(Faction.Player, farm.CapturingFaction);
+
+        for (int i = 0; i < sim.Balance.Ai.CaptureTicks; i++)
+            sim.Step();
+
+        Assert.Equal(Faction.Player, farm.Owner);
+        Assert.Equal(0, farm.CaptureProgressTicks);
+        Assert.Contains(sim.Events, e => e.Kind == SimEventKind.BuildingCaptured && e.Position == farm.Position);
+    }
+
+    [Fact]
+    public void Capture_EnemyLoggingPostChangesOwnerAfterSixtySeconds()
+    {
+        var sim = TestData.MakeSimulation(
+            new[] { "GGGFFGG" },
+            typedSquads: new[] { ("Blue", 0, 0, "pikeman") },
+            sites: new[] { new TestSite("lumber", "enemy", "Enemy Pines", 4, 0) });
+
+        Squad attacker = sim.Squads.Single(s => s.Owner == Faction.Player);
+        Extractor post = sim.Extractors.Single(e => e.Def.Key == "lumber");
+        Assert.Equal(Faction.Enemy, post.Owner);
+        Assert.True(post.IsComplete);
+
+        Assert.True(sim.IssueGroupMove(new[] { attacker.Id }, post.Position, Faction.Player));
+        StepUntil(sim, () => attacker.Position == post.Position, 100);
+        Assert.True(post.CaptureProgressTicks > 0);
+
+        for (int i = 0; i < sim.Balance.Ai.CaptureTicks; i++)
+            sim.Step();
+
+        Assert.Equal(Faction.Player, post.Owner);
+        Assert.Equal(ResourceType.Timber, post.Def.Resource);
+        Assert.Equal(0, post.CaptureProgressTicks);
+    }
+
+    [Fact]
+    public void Capture_EnemyIronMineChangesOwnerAfterSixtySeconds()
+    {
+        var sim = TestData.MakeSimulation(
+            new[] { new string('G', 10) },
+            typedSquads: new[] { ("Blue", 2, 0, "pikeman") },
+            sites: new[] { new TestSite("iron", "neutral", "Enemy Vein", 6, 0, 10000) });
+
+        Assert.True(sim.TryPlaceExtractor("iron", H(6, 0), Faction.Enemy,
+            out Extractor? mine, out BuildRejection rejection), rejection.ToString());
+        Assert.NotNull(mine);
+        StepUntil(sim, () => mine!.IsComplete, 1000);
+        Assert.Equal(Faction.Enemy, mine!.Owner);
+
+        Squad attacker = sim.Squads.Single(s => s.Owner == Faction.Player);
+        Assert.True(sim.IssueGroupMove(new[] { attacker.Id }, mine.Position, Faction.Player));
+        StepUntil(sim, () => attacker.Position == mine.Position, 100);
+        Assert.True(mine.CaptureProgressTicks > 0);
+
+        for (int i = 0; i < sim.Balance.Ai.CaptureTicks; i++)
+            sim.Step();
+
+        Assert.Equal(Faction.Player, mine.Owner);
+        Assert.True(mine.RemainingReserve > 9000, $"reserve {mine.RemainingReserve}");
+        Assert.Equal(0, mine.CaptureProgressTicks);
+    }
+
+    [Fact]
+    public void Capture_ExtractorDefenderOnHexBlocksProgressUntilRemoved()
+    {
+        var sim = TestData.MakeSimulation(
+            new[] { new string('G', 10) },
+            typedSquads: new[] { ("Blue", 2, 0, "pikeman") },
+            typedEnemySquads: new[] { ("Red", 8, 0, "pikeman") },
+            sites: new[] { new TestSite("farm", "enemy", "Enemy Farm", 5, 0) });
+
+        Extractor farm = sim.Extractors.Single(e => e.Def.Key == "farm");
+        Squad attacker = sim.Squads.Single(s => s.Owner == Faction.Player);
+        Squad defender = sim.Squads.Single(s => s.Owner == Faction.Enemy);
+
+        Assert.True(sim.IssueGroupMove(new[] { defender.Id }, farm.Position,
+            Faction.Enemy, SquadMoveMode.Move));
+        StepUntil(sim, () => defender.Position == farm.Position, 100);
+
+        // The defender fights the attacker off the hex: no capture progress.
+        Assert.True(sim.IssueGroupMove(new[] { attacker.Id }, farm.Position,
+            Faction.Player, SquadMoveMode.Move));
+        for (int i = 0; i < 40; i++) sim.Step();
+        Assert.Equal(0, farm.CaptureProgressTicks);
+        Assert.Equal(Faction.Enemy, farm.Owner);
+
+        // With the defender gone, the attacker can take the hex and progress.
+        defender.SetHealth(0);
+        sim.Step();
+        Assert.True(sim.IssueGroupMove(new[] { attacker.Id }, farm.Position,
+            Faction.Player, SquadMoveMode.Move));
+        StepUntil(sim, () => attacker.Position == farm.Position, 100);
+        for (int i = 0; i < 20; i++) sim.Step();
+        Assert.True(farm.CaptureProgressTicks > 0);
+        Assert.Equal(Faction.Player, farm.CapturingFaction);
+    }
 }

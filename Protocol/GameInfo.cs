@@ -3,7 +3,7 @@ namespace BreadAndPowder.Protocol;
 public static class GameInfo
 {
     /// <summary>Bumped whenever protocol, command/replay or simulation behaviour changes.</summary>
-    public const string Version = "0.6.2";
+    public const string Version = "0.6.3";
 
     public const int ReplayHashIntervalTicks = 50;
     public const int DefaultCommandDelayTicks = 3;

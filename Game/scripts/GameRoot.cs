@@ -2014,6 +2014,15 @@ public sealed partial class GameRoot : Node2D
             }
         }
 
+        if (extractor is not null && extractor.CaptureProgressTicks > 0)
+        {
+            double left = Math.Max(0,
+                (_sim.Balance.Ai.CaptureTicks - extractor.CaptureProgressTicks) /
+                (double)_sim.Balance.TicksPerSecond);
+            details.Append($"\nBeing captured by {OwnerLabel(extractor.CapturingFaction)}" +
+                           $"  ·  {left:0.0}s left");
+        }
+
         if (site is not null && building is null && extractor is null)
         {
             details.Append($"\n{OwnerLabel(site.Owner)} {KindLabel(site.Kind)} — {site.Name}");
@@ -2894,6 +2903,26 @@ public sealed partial class GameRoot : Node2D
         return best;
     }
 
+    /// <summary>Enemy extractor (farm / logging post / iron mine) under the cursor, for capture orders.</summary>
+    private Extractor? PickEnemyExtractorAt(Vector2 screen)
+    {
+        if (_sim is null || _projection is null) return null;
+
+        Extractor? best = null;
+        float bestScore = 1f;
+        foreach (Extractor extractor in _sim.Extractors)
+        {
+            if (extractor.Owner == _localFaction || !extractor.IsComplete) continue;
+            float score = LogisticsView.PickScore(_projection, extractor, screen);
+            if (score <= 1f && score < bestScore)
+            {
+                bestScore = score;
+                best = extractor;
+            }
+        }
+        return best;
+    }
+
     /// <summary>Enemy squad token under the cursor, for right-click focus orders.</summary>
     private Squad? PickEnemySquadAt(Vector2 screen) => PickSquadAt(screen, _enemyFaction);
 
@@ -3143,6 +3172,31 @@ public sealed partial class GameRoot : Node2D
             string captureNoun = captureAccepted == 1 ? "squad" : "squads";
             ShowNotice($"Capture order · {captureAccepted} {captureNoun} moving onto " +
                        $"{buildingTarget.Def.Name}. Hold the hex for 60 s.", ConfirmColor, 1.8);
+            RefreshSelectionPanel();
+            return;
+        }
+
+        Extractor? extractorTarget = PickEnemyExtractorAt(GetViewport().GetMousePosition());
+        if (extractorTarget is not null)
+        {
+            // Extractors have no HP/siege mode: plain and Ctrl+right-click both
+            // send the capture occupation order (instead of a plain ground move).
+            GameCommand captureCommand = Commands.GroupMove(
+                _localFaction, _selectedIds, extractorTarget.Position, SquadMoveMode.AttackMove);
+            int captureAccepted = _sim.PreviewAcceptedCount(captureCommand);
+            if (captureAccepted == 0)
+            {
+                ShowNotice("No squad could move onto that extractor.", NoticeColor, 1.8);
+                return;
+            }
+            Submit(captureCommand);
+            string captureNoun = captureAccepted == 1 ? "squad" : "squads";
+            string captureName = extractorTarget.Def.Resource == ResourceType.Timber
+                ? "Logging post"
+                : extractorTarget.Def.Name;
+            double captureSeconds = _sim.Balance.Ai.CaptureTicks / (double)_sim.Balance.TicksPerSecond;
+            ShowNotice($"Capture order · {captureAccepted} {captureNoun} moving onto " +
+                       $"{captureName}. Hold the hex for {captureSeconds:0}s.", ConfirmColor, 1.8);
             RefreshSelectionPanel();
             return;
         }
@@ -5582,24 +5636,55 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        Building? capture = null;
+        Building? captureBuilding = null;
         foreach (Building building in _sim.Buildings)
         {
             if (building.CaptureProgressTicks <= 0) continue;
-            if (capture is null || building.Id < capture.Id)
-                capture = building;
+            if (captureBuilding is null || building.Id < captureBuilding.Id)
+                captureBuilding = building;
         }
-        if (capture is null)
+
+        Extractor? captureExtractor = null;
+        foreach (Extractor extractor in _sim.Extractors)
+        {
+            if (extractor.CaptureProgressTicks <= 0) continue;
+            if (captureExtractor is null || extractor.Id < captureExtractor.Id)
+                captureExtractor = extractor;
+        }
+
+        if (captureBuilding is null && captureExtractor is null)
         {
             _hud.SetCapture(string.Empty, 0f, TokenArt.Gold);
             return;
         }
 
-        int progress = capture.CaptureProgressTicks;
-        string owner = capture.Owner == _localFaction ? "YOUR" : "ENEMY";
-        string name = $"{owner} {capture.Def.Name.ToUpperInvariant()}";
+        int progress;
+        Faction owner;
+        Faction capturer;
+        string displayName;
+        if (captureBuilding is not null)
+        {
+            progress = captureBuilding.CaptureProgressTicks;
+            owner = captureBuilding.Owner;
+            capturer = captureBuilding.CapturingFaction;
+            displayName = captureBuilding.Def.Name;
+        }
+        else
+        {
+            progress = captureExtractor!.CaptureProgressTicks;
+            owner = captureExtractor.Owner;
+            capturer = captureExtractor.CapturingFaction;
+            displayName = captureExtractor.Def.Resource == ResourceType.Timber
+                ? "Logging post"
+                : captureExtractor.Def.Name;
+        }
+
+        string ownerLabel = owner == _localFaction
+            ? "YOUR"
+            : OwnerLabel(owner).ToUpperInvariant();
+        string name = $"{ownerLabel} {displayName.ToUpperInvariant()}";
         float fraction = (float)progress / _sim.Balance.Ai.CaptureTicks;
-        Color color = capture.CapturingFaction == _localFaction
+        Color color = capturer == _localFaction
             ? TokenArt.Gold
             : TokenArt.Danger;
         _hud.SetCapture(
