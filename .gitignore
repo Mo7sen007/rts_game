@@ -10,6 +10,8 @@ Game/.godot/
 server/publish/
 server/publish-win/
 Game/publish-win/
+Game/build/
+release/
 
 # Large third-party asset packs (kept on disk, not committed)
 Game/assets/

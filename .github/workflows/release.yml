@@ -50,8 +50,7 @@ jobs:
 
       - name: Pack Linux x64 server tarball
         run: |
-          cd ./publish/server-linux-x64
-          tar -czvf ../../server-linux-x64.tar.gz *
+          tar -C ./publish/server-linux-x64 -czvf server-linux-x64.tar.gz .
 
       # ------------------------------------------------------------------
       # Godot 4.8 Mono client exports (Linux x64 + Windows x64)
@@ -66,55 +65,44 @@ jobs:
           curl -fsSL -o godot.zip \
             "https://github.com/godotengine/godot-builds/releases/download/${GODOT_TAG}/Godot_v${GODOT_VER}-stable_mono_linux_x86_64.zip"
           unzip -q godot.zip -d godot-bin
-          chmod +x godot-bin/Godot_v${GODOT_VER}-stable_mono_linux_x86_64
+          GODOT_BIN="$(find godot-bin -type f -name 'Godot_v*_mono_linux.x86_64' | head -n 1)"
+          if [ -z "$GODOT_BIN" ]; then
+            echo "Godot binary not found after unzip:" >&2
+            find godot-bin -maxdepth 3 >&2
+            exit 1
+          fi
+          chmod +x "$GODOT_BIN"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
 
           echo "Downloading Mono export templates..."
           curl -fsSL -o export-templates.tpz \
             "https://github.com/godotengine/godot-builds/releases/download/${GODOT_TAG}/Godot_v${GODOT_VER}-stable_mono_export_templates.tpz"
           mkdir -p /tmp/export-templates
           unzip -q export-templates.tpz -d /tmp/export-templates
-          mkdir -p ~/.local/share/godot/export_templates/${GODOT_TAG}/templates
-          cp -r /tmp/export-templates/* ~/.local/share/godot/export_templates/${GODOT_TAG}/templates/
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.8.stable.mono"
+          mkdir -p "$TEMPLATE_DIR"
+          cp -r /tmp/export-templates/templates/. "$TEMPLATE_DIR"/
           echo "Godot + templates ready."
-
-      - name: Configure Godot export presets (x64 only)
-        run: |
-          mkdir -p Game/.godot
-          cat > Game/.godot/export_presets.cfg <<'EOF'
-          [preset]
-          name="Linux X64"
-          platform="Linux/BSD"
-          export_path="res://build/linux-x64/BreadAndPowder.x86_64"
-          export_with_debug=false
-          custom_features=""
-
-          [preset]
-          name="Windows X64"
-          platform="Windows"
-          export_path="res://build/windows-x64/Game.exe"
-          export_with_debug=false
-          custom_features=""
-          EOF
 
       - name: Export Linux x64 client
         run: |
-          xvfb-run -a ./godot-bin/Godot_v4.8-stable_mono_linux_x86_64 \
+          mkdir -p Game/build/linux-x64
+          xvfb-run -a "$GODOT_BIN" \
             --headless \
             --path Game \
             --export-release "Linux X64" \
-            ./build/linux-x64/BreadAndPowder.x86_64
-          cd ./build/linux-x64
-          tar -czvf ../../game-linux-x64.tar.gz *
+            build/linux-x64/BreadAndPowder.x86_64
+          tar -C Game/build/linux-x64 -czvf game-linux-x64.tar.gz .
 
       - name: Export Windows x64 client
         run: |
-          xvfb-run -a ./godot-bin/Godot_v4.8-stable_mono_linux_x86_64 \
+          mkdir -p Game/build/windows-x64
+          xvfb-run -a "$GODOT_BIN" \
             --headless \
             --path Game \
-            --export-release "Windows X64" \
-            ./build/windows-x64/Game.exe
-          cd ./build/windows-x64
-          zip -r ../../game-windows-x64.zip *
+            --export-release "Windows Desktop" \
+            build/windows-x64/Game.exe
+          (cd Game/build/windows-x64 && zip -r "$GITHUB_WORKSPACE/game-windows-x64.zip" .)
 
       # ------------------------------------------------------------------
       # Create GitHub Release (tags only)
