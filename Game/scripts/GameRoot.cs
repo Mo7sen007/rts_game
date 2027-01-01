@@ -373,6 +373,7 @@ public sealed partial class GameRoot : Node2D
 
         _buildingView = new BuildingView { Name = "BuildingView" };
         _buildingView.Initialize(_sim, _projection);
+        _buildingView.SetLocalFaction(_localFaction);
         AddChild(_buildingView);
 
         _rallyView = new RallyView { Name = "RallyView" };
@@ -381,6 +382,7 @@ public sealed partial class GameRoot : Node2D
 
         _logisticsView = new LogisticsView { Name = "LogisticsView" };
         _logisticsView.Initialize(_sim, _projection);
+        _logisticsView.SetLocalFaction(_localFaction);
         AddChild(_logisticsView);
 
         _shipmentView = new ShipmentView { Name = "ShipmentView" };
@@ -1327,6 +1329,12 @@ public sealed partial class GameRoot : Node2D
                 break;
             case CommandKind.BuildRoad:
                 if (command.Hexes.Length > 0) target = ToHex(command.Hexes[^1]);
+                color = TokenArt.Good;
+                break;
+            case CommandKind.CombineSquads:
+            case CommandKind.SplitSquads:
+                if (command.Ids.Length > 0)
+                    target = _sim.GetSquad(command.Ids[0])?.Position;
                 color = TokenArt.Good;
                 break;
             case CommandKind.Recruit:
@@ -2338,6 +2346,16 @@ public sealed partial class GameRoot : Node2D
                     GetViewport().SetInputAsHandled();
                     return;
 
+                case Key.C:
+                    OrderCombine();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
+                case Key.V:
+                    OrderSplit();
+                    GetViewport().SetInputAsHandled();
+                    return;
+
                 case Key.Home:
                     FitCameraToMap();
                     GetViewport().SetInputAsHandled();
@@ -2679,10 +2697,24 @@ public sealed partial class GameRoot : Node2D
             ? new HashSet<int>(_selectedIds)
             : new HashSet<int>();
 
-        if (additive && next.Contains(pickedSquad!.Id))
-            next.Remove(pickedSquad.Id);
+        // Clicking a merged stack selects every squad on that hex.
+        var stackIds = new HashSet<int>();
+        foreach (Squad other in _sim.Squads)
+        {
+            if (!other.IsAlive || other.Owner != pickedSquad!.Owner) continue;
+            if (other.Position != pickedSquad.Position) continue;
+            stackIds.Add(other.Id);
+        }
+        stackIds.Add(pickedSquad!.Id);
+
+        if (additive && stackIds.All(next.Contains))
+        {
+            foreach (int id in stackIds) next.Remove(id);
+        }
         else
-            next.Add(pickedSquad!.Id);
+        {
+            foreach (int id in stackIds) next.Add(id);
+        }
 
         SetSelection(next);
     }
@@ -2790,6 +2822,54 @@ public sealed partial class GameRoot : Node2D
             issued == 1 ? "Squad retreating." : $"{issued} squads retreating.",
             ConfirmColor,
             1.6);
+        RefreshSelectionPanel();
+    }
+
+    private void OrderCombine()
+    {
+        if (_sim is null) return;
+
+        if (_selectedIds.Count < 2)
+        {
+            ShowNotice("Select at least two squads to combine.", NoticeColor, 1.6);
+            return;
+        }
+
+        GameCommand command = Commands.CombineSquads(_localFaction, _selectedIds);
+        int accepted = _sim.PreviewAcceptedCount(command);
+        if (accepted == 0)
+        {
+            ShowNotice("Those squads are already combined here.", NoticeColor, 1.8);
+            return;
+        }
+
+        Submit(command);
+        ShowNotice($"Combined {accepted} squads into one group.", ConfirmColor, 1.6);
+        _squadView?.QueueRedraw();
+        RefreshSelectionPanel();
+    }
+
+    private void OrderSplit()
+    {
+        if (_sim is null) return;
+
+        if (_selectedIds.Count == 0)
+        {
+            ShowNotice("Select a combined group first.", NoticeColor, 1.6);
+            return;
+        }
+
+        GameCommand command = Commands.SplitSquads(_localFaction, _selectedIds);
+        int accepted = _sim.PreviewAcceptedCount(command);
+        if (accepted == 0)
+        {
+            ShowNotice("Selected squads are not combined.", NoticeColor, 1.6);
+            return;
+        }
+
+        Submit(command);
+        ShowNotice($"Split {accepted} squads.", ConfirmColor, 1.6);
+        _squadView?.QueueRedraw();
         RefreshSelectionPanel();
     }
 
@@ -2962,7 +3042,9 @@ public sealed partial class GameRoot : Node2D
                 squad.Name.ToUpperInvariant(),
                 SquadCardLine(squad, includeName: false),
                 "Guard road",
-                "Patrols this road stretch. R orders a retreat.");
+                squad.IsInGroup
+                    ? "Combined group. V splits them; R retreats."
+                    : "Patrols this road stretch. R retreats; select more squads to combine (C).");
             _hud.SetRetreatAvailable(!squad.IsRouting && !squad.IsRetreating);
             return;
         }
@@ -2972,7 +3054,7 @@ public sealed partial class GameRoot : Node2D
             $"{selected.Count} SQUADS",
             string.Join("\n", lines),
             "Guard road",
-            "Selected squads patrol the chosen stretch together. R retreats.");
+            "Guard road patrols the selected stretch. C combines · V splits · R retreats.");
         _hud.SetRetreatAvailable(selected.Any(squad => !squad.IsRouting && !squad.IsRetreating));
     }
 
@@ -3617,7 +3699,7 @@ public sealed partial class GameRoot : Node2D
                 continue;
             specs.Add(new ToolbarItemSpec(
                 key, (hotkey++).ToString(), def.Name,
-                $"{def.TimberCost} timber · {FormatBuildTime(def)}"));
+                $"{def.TimberCost} timber · {FormatBuildTime(def)}", "Supply"));
         }
 
         string dropName = balance.Buildings.TryGetValue("drop_point", out BuildingDef? dropDef)
@@ -3625,22 +3707,22 @@ public sealed partial class GameRoot : Node2D
             : "Drop point";
         specs.Add(new ToolbarItemSpec(
             "drop_point", (hotkey++).ToString(), dropName,
-            $"{balance.Logistics.DropOffFood} food + {balance.Logistics.DropOffTimber} timber"));
+            $"{balance.Logistics.DropOffFood} food + {balance.Logistics.DropOffTimber} timber", "Supply"));
 
         specs.Add(new ToolbarItemSpec(
             "road", (hotkey++).ToString(), "Road",
-            $"{balance.Road.MinTimberCost}\u2013{balance.Road.MaxTimberCost} timber / edge"));
+            $"{balance.Road.MinTimberCost}\u2013{balance.Road.MaxTimberCost} timber / edge", "Supply"));
 
         specs.Add(new ToolbarItemSpec(
             "route", (hotkey++).ToString(), "Route",
-            $"{balance.Routes.MinWagonsPerRoute}\u2013{balance.Routes.MaxWagonsPerRoute} wagons · pool {balance.Routes.WagonPool}"));
+            $"{balance.Routes.MinWagonsPerRoute}\u2013{balance.Routes.MaxWagonsPerRoute} wagons · pool {balance.Routes.WagonPool}", "Supply"));
 
         if (balance.Buildings.TryGetValue("siege_workshop", out BuildingDef? workshop) &&
             workshop.Buildable)
         {
             specs.Add(new ToolbarItemSpec(
                 "siege_workshop", (hotkey++).ToString(), workshop.Name,
-                $"{workshop.TimberCost} timber · {FormatBuildTime(workshop)} · needs Warehouse"));
+                $"{workshop.TimberCost} timber · {FormatBuildTime(workshop)} · needs Warehouse", "Military"));
         }
 
         foreach (string key in new[] { "farm", "lumber", "iron" })
@@ -3661,7 +3743,7 @@ public sealed partial class GameRoot : Node2D
             };
             specs.Add(new ToolbarItemSpec(
                 key, (hotkey++).ToString(), name,
-                $"{extractorDef.TimberCost} timber · {FormatTicks(extractorDef.BuildTicks)} · {terrain}"));
+                $"{extractorDef.TimberCost} timber · {FormatTicks(extractorDef.BuildTicks)} · {terrain}", "Economy"));
         }
 
         return specs;

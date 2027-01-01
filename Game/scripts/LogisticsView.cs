@@ -6,9 +6,10 @@ using System.Linq;
 namespace BreadAndPowder.Game;
 
 /// <summary>
-/// Screen-space overlay for extractor buffer bars and "needs route" badges,
-/// loot crates, inbound drop markers and the drop-target ghost. Extractors,
-/// wagons and drop wagons themselves are 3D models drawn by WorldView3D.
+/// Screen-space overlay for extractor type badges, buffer bars and a small
+/// needs-route icon on the player's own unlinked extractors, loot crates,
+/// inbound drop markers and the drop-target ghost. Extractors, wagons and drop
+/// wagons themselves are 3D models drawn by WorldView3D.
 /// </summary>
 public sealed partial class LogisticsView : Node2D
 {
@@ -20,6 +21,14 @@ public sealed partial class LogisticsView : Node2D
     private ExtractorPreview? _extractorGhost;
     private IReadOnlyList<int> _dropSources = System.Array.Empty<int>();
     private int _selectedDropSourceId;
+    private Faction _localFaction = Faction.Player;
+
+    public void SetLocalFaction(Faction faction)
+    {
+        if (_localFaction == faction) return;
+        _localFaction = faction;
+        QueueRedraw();
+    }
 
     public void Initialize(Simulation sim, MapProjection projection)
     {
@@ -91,9 +100,11 @@ public sealed partial class LogisticsView : Node2D
         if (_projection is null) return;
 
         Vector2 center = _projection.HexToScreen(extractor.Position, 0.12f);
+        Vector2 badge = center + new Vector2(0f, -25f);
 
         if (!extractor.IsComplete)
         {
+            DrawExtractorBadge(badge, extractor, dimmed: true);
             TokenArt.DrawBar(
                 this,
                 new Vector2(center.X - 17f, center.Y + 26f),
@@ -101,10 +112,10 @@ public sealed partial class LogisticsView : Node2D
                 5f,
                 extractor.ConstructionProgress,
                 TokenArt.Warning);
-            DrawNeedsRouteBadge(new Vector2(center.X, center.Y - 28f), ThemeDB.FallbackFont, "building");
             return;
         }
 
+        DrawExtractorBadge(badge, extractor, dimmed: false);
         TokenArt.DrawBar(
             this,
             new Vector2(center.X - 17f, center.Y + 26f),
@@ -113,25 +124,40 @@ public sealed partial class LogisticsView : Node2D
             (float)extractor.Buffer / extractor.Def.BufferCapacity,
             TokenArt.ResourceColor(extractor.Def.Resource));
 
-        if (ExtractorNeedsRoute(extractor))
-            DrawNeedsRouteBadge(new Vector2(center.X, center.Y - 28f), ThemeDB.FallbackFont);
+        if (extractor.Owner == _localFaction && ExtractorNeedsRoute(extractor))
+        {
+            TokenArt.DrawNeedsRouteIcon(
+                this,
+                badge + new Vector2(11f, -8f),
+                6.8f,
+                TokenArt.Warning);
+        }
     }
 
-    private void DrawNeedsRouteBadge(Vector2 badge, Font font, string text = "needs route")
+    /// <summary>Small team-ringed resource badge so farms, lumber camps and mines read apart.</summary>
+    private void DrawExtractorBadge(Vector2 center, Extractor extractor, bool dimmed)
     {
-        const int fontSize = 11;
-        Vector2 size = font.GetStringSize(text, HorizontalAlignment.Left, -1, fontSize);
-        float width = size.X + 12f;
-        const float height = 17f;
-        var rect = new Rect2(badge.X - width * 0.5f, badge.Y - height * 0.5f, width, height);
-        Vector2[] path = TokenArt.RoundedRectPath(rect, 5f);
-        var fill = new Vector2[path.Length - 1];
-        System.Array.Copy(path, fill, fill.Length);
-        DrawColoredPolygon(fill, new Color(0.10f, 0.08f, 0.05f, 0.93f));
-        DrawPolyline(path, TokenArt.Warning, 1.6f, true);
-        TokenArt.DrawCenteredText(this, font, text, badge, fontSize, Color.FromHtml("ffd9a0"));
-        DrawLine(badge + new Vector2(0f, height * 0.5f), badge + new Vector2(0f, height * 0.5f + 7f),
-            new Color(TokenArt.Warning.R, TokenArt.Warning.G, TokenArt.Warning.B, 0.8f), 1.5f, true);
+        float radius = 10f;
+        Color team = TokenArt.Team(extractor.Owner);
+        DrawCircle(center + new Vector2(0f, 1.4f), radius + 1.2f, TokenArt.InkShadow);
+        DrawCircle(center, radius, TokenArt.Ink);
+        if (dimmed)
+        {
+            TokenArt.DrawDashedCircle(this, center, radius, TokenArt.Warning, 1.8f, 10);
+            TokenArt.DrawResourceIcon(this, extractor.Def.Resource, center, 5.4f,
+                new Color(TokenArt.ResourceIconColor(extractor.Def.Resource).R,
+                    TokenArt.ResourceIconColor(extractor.Def.Resource).G,
+                    TokenArt.ResourceIconColor(extractor.Def.Resource).B, 0.55f));
+            return;
+        }
+
+        DrawArc(center, radius, 0f, Mathf.Tau, 22, team, 2.2f, true);
+        TokenArt.DrawResourceIcon(
+            this,
+            extractor.Def.Resource,
+            center,
+            extractor.Def.Resource == ResourceType.Food ? 5.8f : 5.4f,
+            TokenArt.ResourceIconColor(extractor.Def.Resource));
     }
 
     private void DrawLoot(LootCrate crate)

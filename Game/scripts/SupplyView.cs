@@ -8,21 +8,24 @@ namespace BreadAndPowder.Game;
 /// Supply coverage presentation. The coloured wash is painted directly onto the
 /// 3D terrain by <see cref="WorldView3D"/> (per-hex MultiMesh custom data), so it
 /// follows hills, slopes and the camera instead of floating in screen space.
-/// This overlay adds the crisp marks that sit on top: hatched unlinked cells,
-/// crossed lost cells, the coverage borders and the build-mode field outline.
-/// Tab hides the fields but keeps the build ghost visible.
+/// Normally the overlay stays quiet: a very faint team wash plus a clean
+/// team-coloured border around each coverage area. While building, the field
+/// shows full detail (stronger fills, inner linked border, lost-cell crosses
+/// and the build ghost outline). Tab hides the fields but keeps the ghost.
 /// </summary>
 public sealed partial class SupplyView : Node2D
 {
-    private static readonly Color HatchColor = new(0.98f, 0.74f, 0.38f, 0.66f);
-
     // Blend strengths for the terrain wash; the shader mixes the tile palette
-    // toward the team colour by this amount.
-    private const float LinkedStrength = 0.34f;
-    private const float UnlinkedStrength = 0.14f;
-    private const float LostStrength = 0.05f;
-    private const float GhostLinkedStrength = 0.42f;
-    private const float GhostUnlinkedStrength = 0.20f;
+    // toward the team colour by this amount. Idle fields stay very faint; the
+    // stronger detailed strengths are used only while placing a building.
+    private const float LinkedStrength = 0.10f;
+    private const float UnlinkedStrength = 0.035f;
+    private const float LostStrength = 0.015f;
+    private const float DetailedLinkedStrength = 0.30f;
+    private const float DetailedUnlinkedStrength = 0.12f;
+    private const float DetailedLostStrength = 0.04f;
+    private const float GhostLinkedStrength = 0.40f;
+    private const float GhostUnlinkedStrength = 0.18f;
     private const float GhostIllegalStrength = 0.28f;
 
     private Simulation? _sim;
@@ -89,8 +92,9 @@ public sealed partial class SupplyView : Node2D
 
         if (_showFields && _sim is not null)
         {
-            AddFactionTints(tints, Faction.Player);
-            AddFactionTints(tints, Faction.Enemy);
+            bool detailed = _ghost is not null;
+            AddFactionTints(tints, Faction.Player, detailed);
+            AddFactionTints(tints, Faction.Enemy, detailed);
         }
 
         if (_ghost is not null)
@@ -99,7 +103,7 @@ public sealed partial class SupplyView : Node2D
         _world?.SetSupplyTints(tints);
     }
 
-    private void AddFactionTints(Dictionary<Hex, Color> tints, Faction faction)
+    private void AddFactionTints(Dictionary<Hex, Color> tints, Faction faction, bool detailed)
     {
         IReadOnlyDictionary<Hex, SupplyCellState> overlay = _sim!.Supply.OverlayFor(faction);
         if (overlay.Count == 0) return;
@@ -109,9 +113,9 @@ public sealed partial class SupplyView : Node2D
         {
             float strength = state switch
             {
-                SupplyCellState.Linked => LinkedStrength,
-                SupplyCellState.Unlinked => UnlinkedStrength,
-                SupplyCellState.Lost => LostStrength,
+                SupplyCellState.Linked => detailed ? DetailedLinkedStrength : LinkedStrength,
+                SupplyCellState.Unlinked => detailed ? DetailedUnlinkedStrength : UnlinkedStrength,
+                SupplyCellState.Lost => detailed ? DetailedLostStrength : LostStrength,
                 _ => 0f,
             };
             if (strength > 0f)
@@ -179,15 +183,16 @@ public sealed partial class SupplyView : Node2D
 
         if (_showFields)
         {
-            DrawTeamMarks(Faction.Player);
-            DrawTeamMarks(Faction.Enemy);
+            bool detailed = _ghost is not null;
+            DrawTeamMarks(Faction.Player, detailed);
+            DrawTeamMarks(Faction.Enemy, detailed);
         }
 
         if (_ghost is not null)
             DrawGhostMarks(_ghost);
     }
 
-    private void DrawTeamMarks(Faction faction)
+    private void DrawTeamMarks(Faction faction, bool detailed)
     {
         if (_sim is null || _projection is null) return;
 
@@ -198,22 +203,18 @@ public sealed partial class SupplyView : Node2D
         float lostAlpha = _sim.Balance.View.LostHexMarkAlphaPermille / 1000f;
         var cross = new Color(team.R, team.G, team.B, lostAlpha);
         var linkedBorder = new Color(team.R, team.G, team.B, 0.92f);
-        var fullBorder = new Color(team.R, team.G, team.B, 0.58f);
+        var outerBorder = new Color(team.R, team.G, team.B, detailed ? 0.90f : 0.70f);
 
-        foreach ((Hex hex, SupplyCellState state) in overlay)
+        if (detailed)
         {
-            switch (state)
+            foreach ((Hex hex, SupplyCellState state) in overlay)
             {
-                case SupplyCellState.Unlinked:
-                    DrawHatch(_projection.HexPolygonScreen(hex, 0.06f, 0.10f), HatchColor);
-                    break;
-                case SupplyCellState.Lost:
+                if (state == SupplyCellState.Lost)
                     DrawCross(hex, cross);
-                    break;
             }
         }
 
-        // Soft outer boundary around the full potential coverage (effective + lost).
+        // Clean team-coloured border around the full potential coverage.
         foreach ((Hex hex, SupplyCellState _) in overlay)
         {
             Vector2[] corners = _projection.HexPolygonScreen(hex, 0.06f, 0f);
@@ -221,11 +222,13 @@ public sealed partial class SupplyView : Node2D
             {
                 Hex neighbor = hex + TokenArt.EdgeNeighborDirections[i];
                 if (overlay.ContainsKey(neighbor)) continue;
-                DrawLine(corners[i], corners[(i + 1) % 6], fullBorder, 2.2f, true);
+                DrawLine(corners[i], corners[(i + 1) % 6], outerBorder, detailed ? 2.6f : 2.2f, true);
             }
         }
 
-        // Strong border around the effective linked area.
+        if (!detailed) return;
+
+        // Stronger inner border around the effective linked area (build mode only).
         foreach ((Hex hex, SupplyCellState state) in overlay)
         {
             if (state != SupplyCellState.Linked) continue;
@@ -256,19 +259,6 @@ public sealed partial class SupplyView : Node2D
 
         Color team = TokenArt.Team(preview.Owner);
         Color border = preview.Legal ? team : TokenArt.Danger;
-        bool hatch = !preview.Legal || !preview.Linked;
-        bool outline = !preview.Legal || preview.Linked;
-        var hatchTint = preview.Legal
-            ? HatchColor
-            : new Color(TokenArt.Danger.R, TokenArt.Danger.G, TokenArt.Danger.B, 0.85f);
-
-        if (hatch)
-        {
-            foreach (Hex hex in preview.FieldHexes)
-                DrawHatch(_projection.HexPolygonScreen(hex, 0.06f, 0.10f), hatchTint);
-        }
-
-        if (!outline) return;
 
         var field = new HashSet<Hex>(preview.FieldHexes);
         foreach (Hex hex in field)
@@ -279,34 +269,6 @@ public sealed partial class SupplyView : Node2D
                 Hex neighbor = hex + TokenArt.EdgeNeighborDirections[i];
                 if (field.Contains(neighbor)) continue;
                 DrawLine(corners[i], corners[(i + 1) % 6], border, 2.8f, true);
-            }
-        }
-    }
-
-    private void DrawHatch(Vector2[] polygon, Color color)
-    {
-        float minX = float.MaxValue, maxX = float.MinValue;
-        float minY = float.MaxValue, maxY = float.MinValue;
-        foreach (Vector2 point in polygon)
-        {
-            minX = Mathf.Min(minX, point.X);
-            maxX = Mathf.Max(maxX, point.X);
-            minY = Mathf.Min(minY, point.Y);
-            maxY = Mathf.Max(maxY, point.Y);
-        }
-
-        float height = maxY - minY;
-        if (height < 1f) return;
-        const float spacing = 7f;
-        for (float x = minX - height; x < maxX + spacing; x += spacing)
-        {
-            var line = new[] { new Vector2(x, minY), new Vector2(x + height, maxY) };
-            Godot.Collections.Array<Vector2[]> segments =
-                Geometry2D.IntersectPolylineWithPolygon(line, polygon);
-            foreach (Vector2[] segment in segments)
-            {
-                if (segment.Length >= 2)
-                    DrawLine(segment[0], segment[^1], color, 1.5f, true);
             }
         }
     }

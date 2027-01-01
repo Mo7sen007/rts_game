@@ -47,6 +47,20 @@ public static class Commands
         Ids = Ids(squadIds),
     };
 
+    public static GameCommand CombineSquads(Faction owner, IEnumerable<int> squadIds) => new()
+    {
+        Kind = (int)CommandKind.CombineSquads,
+        Owner = (int)owner,
+        Ids = Ids(squadIds),
+    };
+
+    public static GameCommand SplitSquads(Faction owner, IEnumerable<int> squadIds) => new()
+    {
+        Kind = (int)CommandKind.SplitSquads,
+        Owner = (int)owner,
+        Ids = Ids(squadIds),
+    };
+
     public static GameCommand GuardRoad(Faction owner, IEnumerable<int> squadIds, HexEdge edge) => new()
     {
         Kind = (int)CommandKind.GuardRoad,

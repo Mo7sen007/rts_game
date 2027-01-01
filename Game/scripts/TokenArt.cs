@@ -670,6 +670,314 @@ public static class TokenArt
         }
     }
 
+    /// <summary>
+    /// Large solid symbol drawn inside a squad token: a pike, horse head, bow
+    /// or siege engine. Meant to stay readable as a single white silhouette.
+    /// </summary>
+    public static void DrawUnitSymbol(
+        CanvasItem canvas,
+        Vector2 center,
+        SquadType type,
+        float size,
+        Color color)
+    {
+        switch (type)
+        {
+            case SquadType.Pikeman:
+            {
+                Vector2 butt = center + new Vector2(-size * 0.62f, size * 0.78f);
+                Vector2 tip = center + new Vector2(size * 0.60f, -size * 0.80f);
+                Vector2 dir = (tip - butt).Normalized();
+                Vector2 perp = new(-dir.Y, dir.X);
+                float shaft = MathF.Max(2.2f, size * 0.20f);
+                canvas.DrawLine(butt, tip - dir * size * 0.16f, color, shaft, true);
+
+                Vector2 headBase = tip - dir * size * 0.46f;
+                canvas.DrawColoredPolygon(new[]
+                {
+                    tip,
+                    headBase + perp * size * 0.24f,
+                    headBase - perp * size * 0.24f,
+                }, color);
+                Vector2 guard = tip - dir * size * 0.58f;
+                canvas.DrawLine(
+                    guard - perp * size * 0.24f,
+                    guard + perp * size * 0.24f,
+                    color,
+                    shaft * 0.72f,
+                    true);
+                break;
+            }
+            case SquadType.Cavalry:
+            {
+                // Simple chess-knight horse head facing right.
+                Vector2[] shape =
+                {
+                    new(-0.72f, 0.86f),
+                    new(-0.26f, 0.86f),
+                    new(-0.02f, 0.36f),
+                    new(0.26f, 0.34f),
+                    new(0.78f, 0.34f),
+                    new(0.82f, 0.10f),
+                    new(0.46f, 0.12f),
+                    new(0.28f, -0.06f),
+                    new(0.30f, -0.82f),
+                    new(0.04f, -0.42f),
+                    new(-0.10f, -0.78f),
+                    new(-0.30f, -0.22f),
+                    new(-0.52f, 0.30f),
+                };
+                var points = new Vector2[shape.Length];
+                for (int i = 0; i < shape.Length; i++)
+                    points[i] = center + shape[i] * size;
+                canvas.DrawColoredPolygon(points, color);
+                break;
+            }
+            case SquadType.Archer:
+            {
+                Vector2 bowCenter = center + new Vector2(-size * 0.40f, 0f);
+                float bowRadius = size * 0.78f;
+                float weight = MathF.Max(2.0f, size * 0.19f);
+                canvas.DrawArc(
+                    bowCenter,
+                    bowRadius,
+                    Mathf.DegToRad(-78f),
+                    Mathf.DegToRad(78f),
+                    16,
+                    color,
+                    weight,
+                    true);
+
+                float tipX = bowCenter.X + Mathf.Cos(Mathf.DegToRad(78f)) * bowRadius;
+                float tipY = Mathf.Sin(Mathf.DegToRad(78f)) * bowRadius;
+                canvas.DrawLine(
+                    new Vector2(tipX, bowCenter.Y - tipY),
+                    new Vector2(tipX, bowCenter.Y + tipY),
+                    color,
+                    MathF.Max(1.4f, size * 0.11f),
+                    true);
+
+                // Arrow across the bow, pointing right.
+                Vector2 arrowTail = center + new Vector2(-size * 0.58f, 0f);
+                Vector2 arrowTip = center + new Vector2(size * 0.92f, 0f);
+                canvas.DrawLine(arrowTail, arrowTip - new Vector2(size * 0.18f, 0f),
+                    color, MathF.Max(1.8f, size * 0.15f), true);
+                canvas.DrawColoredPolygon(new[]
+                {
+                    arrowTip,
+                    arrowTip + new Vector2(-size * 0.38f, -size * 0.22f),
+                    arrowTip + new Vector2(-size * 0.38f, size * 0.22f),
+                }, color);
+                break;
+            }
+            case SquadType.Catapult:
+            {
+                float weight = MathF.Max(2.2f, size * 0.20f);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.78f, size * 0.62f),
+                    center + new Vector2(0f, -size * 0.28f),
+                    color, weight, true);
+                canvas.DrawLine(
+                    center + new Vector2(size * 0.78f, size * 0.62f),
+                    center + new Vector2(0f, -size * 0.28f),
+                    color, weight, true);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.86f, size * 0.62f),
+                    center + new Vector2(size * 0.86f, size * 0.62f),
+                    color, weight, true);
+                canvas.DrawLine(
+                    center + new Vector2(0f, size * 0.32f),
+                    center + new Vector2(size * 0.56f, -size * 0.72f),
+                    color, weight, true);
+                canvas.DrawCircle(
+                    center + new Vector2(size * 0.66f, -size * 0.82f),
+                    size * 0.28f,
+                    color);
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Compact monochrome icon for toolbar buttons and building badges.
+    /// Keys match balance/tool keys plus town and camp.
+    /// </summary>
+    public static void DrawToolIcon(
+        CanvasItem canvas,
+        string key,
+        Vector2 center,
+        float size,
+        Color color)
+    {
+        float weight = MathF.Max(1.5f, size * 0.16f);
+        switch (key)
+        {
+            case "town":
+            {
+                // Keep / town hall silhouette.
+                canvas.DrawColoredPolygon(new[]
+                {
+                    center + new Vector2(-size * 0.86f, -size * 0.08f),
+                    center + new Vector2(0f, -size * 0.88f),
+                    center + new Vector2(size * 0.86f, -size * 0.08f),
+                }, color);
+                canvas.DrawRect(new Rect2(center + new Vector2(-size * 0.58f, -size * 0.02f),
+                    new Vector2(size * 1.16f, size * 0.86f)), color);
+                canvas.DrawRect(new Rect2(center + new Vector2(-size * 0.16f, size * 0.28f),
+                    new Vector2(size * 0.32f, size * 0.56f)), Ink);
+                break;
+            }
+            case "warehouse":
+            {
+                // Barn/warehouse: roof plus body with door.
+                canvas.DrawColoredPolygon(new[]
+                {
+                    center + new Vector2(-size * 0.88f, -size * 0.06f),
+                    center + new Vector2(0f, -size * 0.86f),
+                    center + new Vector2(size * 0.88f, -size * 0.06f),
+                }, color);
+                canvas.DrawRect(new Rect2(center + new Vector2(-size * 0.68f, -size * 0.04f),
+                    new Vector2(size * 1.36f, size * 0.82f)), color);
+                canvas.DrawRect(new Rect2(center + new Vector2(-size * 0.26f, size * 0.24f),
+                    new Vector2(size * 0.52f, size * 0.54f)), Ink);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.26f, size * 0.24f),
+                    center + new Vector2(size * 0.26f, size * 0.78f), Ink, weight * 0.7f, true);
+                canvas.DrawLine(
+                    center + new Vector2(size * 0.26f, size * 0.24f),
+                    center + new Vector2(-size * 0.26f, size * 0.78f), Ink, weight * 0.7f, true);
+                break;
+            }
+            case "depot":
+            {
+                // Stacked crates.
+                DrawRoundedSquare(canvas, center + new Vector2(-size * 0.34f, size * 0.32f),
+                    size * 0.44f, size * 0.14f, new Color(0, 0, 0, 0), color, weight);
+                DrawRoundedSquare(canvas, center + new Vector2(size * 0.34f, size * 0.32f),
+                    size * 0.44f, size * 0.14f, new Color(0, 0, 0, 0), color, weight);
+                DrawRoundedSquare(canvas, center + new Vector2(0f, -size * 0.34f),
+                    size * 0.44f, size * 0.14f, new Color(0, 0, 0, 0), color, weight);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.72f, size * 0.32f),
+                    center + new Vector2(size * 0.04f, size * 0.32f), color, weight * 0.65f, true);
+                canvas.DrawLine(
+                    center + new Vector2(size * 0.40f, -size * 0.34f),
+                    center + new Vector2(size * 0.72f, -size * 0.34f), color, weight * 0.65f, true);
+                break;
+            }
+            case "camp":
+            {
+                // Tent.
+                canvas.DrawColoredPolygon(new[]
+                {
+                    center + new Vector2(0f, -size * 0.88f),
+                    center + new Vector2(size * 0.92f, size * 0.72f),
+                    center + new Vector2(-size * 0.92f, size * 0.72f),
+                }, color);
+                canvas.DrawColoredPolygon(new[]
+                {
+                    center + new Vector2(0f, -size * 0.05f),
+                    center + new Vector2(size * 0.28f, size * 0.72f),
+                    center + new Vector2(-size * 0.28f, size * 0.72f),
+                }, Ink);
+                canvas.DrawLine(
+                    center + new Vector2(0f, -size * 0.88f),
+                    center + new Vector2(0f, -size * 1.04f), color, weight, true);
+                break;
+            }
+            case "drop_point":
+            {
+                // Crate with inward chevron.
+                DrawRoundedSquare(canvas, center + new Vector2(0f, -size * 0.10f),
+                    size * 0.72f, size * 0.20f, new Color(0, 0, 0, 0), color, weight);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.62f, -size * 0.34f),
+                    center + new Vector2(size * 0.62f, -size * 0.34f),
+                    color, weight * 0.75f, true);
+                canvas.DrawLine(
+                    center + new Vector2(-size * 0.34f, size * 0.62f),
+                    center + new Vector2(0f, size * 0.84f),
+                    color, weight * 0.85f, true);
+                canvas.DrawLine(
+                    center + new Vector2(size * 0.34f, size * 0.62f),
+                    center + new Vector2(0f, size * 0.84f),
+                    color, weight * 0.85f, true);
+                break;
+            }
+            case "road":
+            {
+                Vector2 a = center + new Vector2(-size * 0.70f, size * 0.78f);
+                Vector2 b = center + new Vector2(size * 0.70f, -size * 0.78f);
+                Vector2 dir = (b - a).Normalized();
+                Vector2 perp = new(-dir.Y, dir.X);
+                float halfWidth = size * 0.36f;
+                canvas.DrawLine(a + perp * halfWidth, b + perp * halfWidth, color, weight * 0.8f, true);
+                canvas.DrawLine(a - perp * halfWidth, b - perp * halfWidth, color, weight * 0.8f, true);
+                for (int i = 0; i < 3; i++)
+                {
+                    Vector2 p = a.Lerp(b, 0.22f + i * 0.28f);
+                    canvas.DrawLine(p - dir * size * 0.13f, p + dir * size * 0.13f,
+                        color, weight * 0.9f, true);
+                }
+                break;
+            }
+            case "route":
+            {
+                Vector2 a = center + new Vector2(-size * 0.62f, size * 0.50f);
+                Vector2 b = center + new Vector2(size * 0.62f, -size * 0.50f);
+                Vector2 dir = (b - a).Normalized();
+                Vector2 perp = new(-dir.Y, dir.X);
+                canvas.DrawLine(a, b - dir * size * 0.22f, color, weight * 0.9f, true);
+                canvas.DrawColoredPolygon(new[]
+                {
+                    b + dir * size * 0.22f,
+                    b - dir * size * 0.20f + perp * size * 0.24f,
+                    b - dir * size * 0.20f - perp * size * 0.24f,
+                }, color);
+                canvas.DrawCircle(a, size * 0.30f, color);
+                canvas.DrawCircle(a, size * 0.13f, Ink);
+                break;
+            }
+            case "siege_workshop":
+                DrawUnitTypeIcon(canvas, center, SquadType.Catapult, color, size * 0.86f);
+                break;
+            case "farm":
+                DrawFoodIcon(canvas, center, size * 0.78f, color);
+                break;
+            case "lumber":
+                DrawTimberIcon(canvas, center, size * 0.74f, color);
+                break;
+            case "iron":
+                DrawIronIcon(canvas, center, size * 0.78f, color);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Small "needs route" warning icon: a broken route link in a warning
+    /// ring, used on the player's own unlinked buildings and extractors.
+    /// </summary>
+    public static void DrawNeedsRouteIcon(CanvasItem canvas, Vector2 center, float size, Color color)
+    {
+        canvas.DrawCircle(center + new Vector2(0f, size * 0.10f), size, InkShadow);
+        canvas.DrawCircle(center, size, new Color(0.07f, 0.065f, 0.055f, 0.95f));
+        canvas.DrawArc(center, size, 0f, Mathf.Tau, 18, color,
+            MathF.Max(1.4f, size * 0.24f), true);
+
+        float r = size * 0.52f;
+        float weight = MathF.Max(1.2f, size * 0.17f);
+        Vector2 left = center + new Vector2(-r, 0f);
+        Vector2 right = center + new Vector2(r, 0f);
+        canvas.DrawCircle(left, size * 0.19f, color);
+        canvas.DrawCircle(right, size * 0.19f, color);
+        canvas.DrawLine(center + new Vector2(-r * 0.45f, 0f),
+            center + new Vector2(-r * 0.10f, 0f), color, weight, true);
+        canvas.DrawLine(center + new Vector2(r * 0.10f, 0f),
+            center + new Vector2(r * 0.45f, 0f), color, weight, true);
+        canvas.DrawLine(center + new Vector2(-r * 0.62f, -r * 0.62f),
+            center + new Vector2(r * 0.62f, r * 0.62f), color, weight, true);
+    }
+
     /// <summary>Slowed: two downward chevrons.</summary>
     public static void DrawSlowIcon(CanvasItem canvas, Vector2 center, float size, Color color)
     {

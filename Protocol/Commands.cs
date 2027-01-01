@@ -25,6 +25,8 @@ public enum CommandKind
     PauseShipment = 16,
     DeleteShipment = 17,
     DropRequest = 18,
+    CombineSquads = 19,
+    SplitSquads = 20,
 }
 
 /// <summary>Plain axial coordinate used on the wire; the sim's Hex is internal.</summary>
@@ -58,6 +60,8 @@ public readonly record struct HexDto(int Q, int R)
 /// - PauseShipment: Values = [shipment id, paused]
 /// - DeleteShipment: Values = [shipment id]
 /// - DropRequest: Values = [source building id], Hexes = [target]
+/// - CombineSquads: Ids = squad ids to combine into one moving group
+/// - SplitSquads: Ids = squad ids whose combined groups should be split
 /// </summary>
 public sealed class GameCommand
 {

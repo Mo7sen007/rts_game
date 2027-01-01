@@ -533,6 +533,48 @@ public sealed partial class WorldView3D : Node3D
         return material;
     }
 
+
+    /// <summary>Distinct tint per building/extractor type so the 3D models read apart at a glance.</summary>
+    private static Color BuildingTint(string key) => key switch
+    {
+        "town" => new Color(1.00f, 0.95f, 0.86f),
+        "warehouse" => new Color(1.00f, 0.88f, 0.52f),
+        "depot" => new Color(0.58f, 0.80f, 1.00f),
+        "camp" => new Color(1.00f, 0.56f, 0.48f),
+        "siege_workshop" => new Color(0.78f, 0.68f, 1.00f),
+        _ => Colors.White,
+    };
+
+    private static Color ExtractorTint(string key) => key switch
+    {
+        "farm" => new Color(0.70f, 1.00f, 0.55f),
+        "lumber" => new Color(0.98f, 0.70f, 0.42f),
+        "iron" => new Color(0.56f, 0.78f, 1.00f),
+        _ => Colors.White,
+    };
+
+    /// <summary>Multiplies a model's materials by a tint, preserving its palette texture.</summary>
+    private static void TintModel(Node node, Color tint)
+    {
+        if (node is MeshInstance3D mesh && mesh.Mesh is not null)
+        {
+            int surfaces = mesh.Mesh.GetSurfaceCount();
+            for (int i = 0; i < surfaces; i++)
+            {
+                Material? active = mesh.GetActiveMaterial(i);
+                if (active is StandardMaterial3D standard)
+                {
+                    var duplicate = (StandardMaterial3D)standard.Duplicate();
+                    duplicate.AlbedoColor = tint;
+                    mesh.SetSurfaceOverrideMaterial(i, duplicate);
+                }
+            }
+        }
+
+        foreach (Node child in node.GetChildren())
+            TintModel(child, tint);
+    }
+
     private void UpdateBuildingVisual(BuildingVisual visual, Building building)
     {
         if (visual.IsDropPoint || visual.ModelHolder is null) return;
@@ -555,6 +597,7 @@ public sealed partial class WorldView3D : Node3D
                 visual.ModelInstance.QueueFree();
             }
             Node instance = Scene(modelName).Instantiate();
+            TintModel(instance, BuildingTint(building.Def.Key));
             visual.ModelHolder.AddChild(instance);
             visual.ModelName = modelName;
             visual.ModelInstance = instance;
@@ -605,6 +648,7 @@ public sealed partial class WorldView3D : Node3D
                 _ => "dirt-lumber",
             };
             Node instance = Scene(modelName).Instantiate();
+            TintModel(instance, ExtractorTint(extractor.Def.Key));
             root.AddChild(instance);
             _extractors[extractor.Id] = (root, (Node3D)instance);
         }
@@ -718,45 +762,56 @@ public sealed partial class WorldView3D : Node3D
         var root = new Node3D { Name = isDropWagon ? "DropWagon" : "Wagon" };
         AddChild(root);
         Color team = TokenArt.Team(owner);
-        Color wood = team.Darkened(0.3f);
+        Color wood = team.Darkened(0.38f);
+        float bedWidth = isDropWagon ? 0.48f : 0.40f;
+        float bedLength = isDropWagon ? 0.60f : 0.54f;
 
-        float bedWidth = isDropWagon ? 0.38f : 0.30f;
-        AddMesh(root, new BoxMesh { Size = new Vector3(0.50f, 0.11f, bedWidth) }, ColorMat(wood), new Vector3(0f, 0.26f, 0f));
-        AddMesh(root, new BoxMesh { Size = new Vector3(0.54f, 0.03f, bedWidth + 0.04f) },
-            ColorMat(isDropWagon ? TokenArt.Gold : team), new Vector3(0f, 0.33f, 0f));
+        // Dark undercarriage/outline keeps wagons readable on top of the road.
+        AddMesh(root, new BoxMesh { Size = new Vector3(bedLength + 0.10f, 0.12f, bedWidth + 0.10f) },
+            ColorMat(TokenArt.Ink), new Vector3(0f, 0.22f, 0f));
+        AddMesh(root, new BoxMesh { Size = new Vector3(bedLength, 0.16f, bedWidth) },
+            ColorMat(wood), new Vector3(0f, 0.31f, 0f));
+        AddMesh(root, new BoxMesh { Size = new Vector3(bedLength + 0.05f, 0.05f, bedWidth + 0.05f) },
+            ColorMat(isDropWagon ? TokenArt.Gold : team.Lightened(0.12f)),
+            new Vector3(0f, 0.41f, 0f));
 
-        foreach (float wx in new[] { -0.16f, 0.16f })
-        foreach (float wz in new[] { -(bedWidth * 0.5f - 0.01f), bedWidth * 0.5f - 0.01f })
+        foreach (float wx in new[] { -0.18f, 0.18f })
+        foreach (float wz in new[] { -(bedWidth * 0.5f + 0.02f), bedWidth * 0.5f + 0.02f })
         {
             AddMesh(root,
-                new CylinderMesh { TopRadius = 0.085f, BottomRadius = 0.085f, Height = 0.06f, RadialSegments = 12 },
+                new CylinderMesh { TopRadius = 0.115f, BottomRadius = 0.115f, Height = 0.08f, RadialSegments = 12 },
                 ColorMat(TokenArt.Ink),
-                new Vector3(wx, 0.10f, wz),
+                new Vector3(wx, 0.115f, wz),
+                new Vector3(90f, 0f, 0f));
+            AddMesh(root,
+                new CylinderMesh { TopRadius = 0.045f, BottomRadius = 0.045f, Height = 0.095f, RadialSegments = 10 },
+                ColorMat(team),
+                new Vector3(wx, 0.115f, wz),
                 new Vector3(90f, 0f, 0f));
         }
 
         var visual = new WagonVisual { Root = root };
         if (isDropWagon)
         {
-            visual.CargoFood = AddMesh(root, new BoxMesh { Size = new Vector3(0.26f, 0.14f, 0.14f) },
-                ColorMat(TokenArt.FoodColor), new Vector3(0f, 0.40f, -0.085f));
-            visual.CargoTimber = AddMesh(root, new BoxMesh { Size = new Vector3(0.26f, 0.14f, 0.14f) },
-                ColorMat(TokenArt.TimberColor), new Vector3(0f, 0.40f, 0.085f));
+            visual.CargoFood = AddMesh(root, new BoxMesh { Size = new Vector3(0.34f, 0.18f, 0.17f) },
+                ColorMat(TokenArt.FoodColor), new Vector3(0f, 0.50f, -0.10f));
+            visual.CargoTimber = AddMesh(root, new BoxMesh { Size = new Vector3(0.34f, 0.18f, 0.17f) },
+                ColorMat(TokenArt.TimberColor), new Vector3(0f, 0.50f, 0.10f));
         }
         else if (cargoType == ResourceType.Food)
         {
-            visual.CargoFood = AddMesh(root, new BoxMesh { Size = new Vector3(0.30f, 0.15f, 0.24f) },
-                ColorMat(TokenArt.FoodColor), new Vector3(0f, 0.41f, 0f));
+            visual.CargoFood = AddMesh(root, new BoxMesh { Size = new Vector3(0.38f, 0.19f, 0.30f) },
+                ColorMat(TokenArt.FoodColor), new Vector3(0f, 0.52f, 0f));
         }
         else if (cargoType == ResourceType.Timber)
         {
-            visual.CargoTimber = AddMesh(root, new BoxMesh { Size = new Vector3(0.30f, 0.15f, 0.24f) },
-                ColorMat(TokenArt.TimberColor), new Vector3(0f, 0.41f, 0f));
+            visual.CargoTimber = AddMesh(root, new BoxMesh { Size = new Vector3(0.38f, 0.19f, 0.30f) },
+                ColorMat(TokenArt.TimberColor), new Vector3(0f, 0.52f, 0f));
         }
         else
         {
-            visual.CargoIron = AddMesh(root, new BoxMesh { Size = new Vector3(0.30f, 0.15f, 0.24f) },
-                ColorMat(TokenArt.IronColor), new Vector3(0f, 0.41f, 0f));
+            visual.CargoIron = AddMesh(root, new BoxMesh { Size = new Vector3(0.38f, 0.19f, 0.30f) },
+                ColorMat(TokenArt.IronColor), new Vector3(0f, 0.52f, 0f));
         }
         return visual;
     }
@@ -827,18 +882,21 @@ public sealed partial class WorldView3D : Node3D
         AddChild(root);
         var visual = new RoadVisual { Root = root, Owner = owner, IsStatic = isStatic };
 
-        Color center = isBridge ? Color.FromHtml("9c7a4d") : Color.FromHtml("c8ad74");
+        Color center = isBridge ? Color.FromHtml("b08a5a") : Color.FromHtml("dcc188");
+        Color outline = Color.FromHtml("17130f");
         Color rim = owner switch
         {
             Faction.Player => TokenArt.PlayerTeam,
             Faction.Enemy => TokenArt.EnemyTeam,
-            _ => Color.FromHtml("5d4b30"),
+            _ => Color.FromHtml("6b5636"),
         };
 
-        float extend = length + 0.07f;
-        AddRibbonBox(root, visual, new Vector3(0f, 0f, 0f), extend, 0.035f, 0.13f, center);
-        AddRibbonBox(root, visual, new Vector3(0f, 0f, 0.085f), extend, 0.03f, 0.032f, rim);
-        AddRibbonBox(root, visual, new Vector3(0f, 0f, -0.085f), extend, 0.03f, 0.032f, rim);
+        float extend = length + 0.11f;
+        // Thick ribbon: dark outline base, team-coloured curbs, bright road deck.
+        AddRibbonBox(root, visual, new Vector3(0f, 0.010f, 0f), extend, 0.045f, 0.37f, outline);
+        AddRibbonBox(root, visual, new Vector3(0f, 0.038f, 0.120f), extend, 0.040f, 0.050f, rim);
+        AddRibbonBox(root, visual, new Vector3(0f, 0.038f, -0.120f), extend, 0.040f, 0.050f, rim);
+        AddRibbonBox(root, visual, new Vector3(0f, 0.050f, 0f), extend, 0.040f, 0.195f, center);
         return visual;
     }
 
@@ -903,12 +961,14 @@ public sealed partial class WorldView3D : Node3D
                 _roadVisuals[edge] = visual;
         }
 
-        float focusedAlpha = _sim.Balance.View.FocusedRoadAlphaPermille / 1000f;
-        float unfocusedAlpha = _sim.Balance.View.UnfocusedRoadAlphaPermille / 1000f;
+        // Roads are the core logistics mechanic, so keep them bold even when
+        // no route/road is focused (the balance value stays the minimum).
+        float focusedAlpha = Mathf.Max(0.94f, _sim.Balance.View.FocusedRoadAlphaPermille / 1000f);
+        float unfocusedAlpha = Mathf.Max(0.82f, _sim.Balance.View.UnfocusedRoadAlphaPermille / 1000f);
         foreach ((HexEdge edge, RoadVisual visual) in _roadVisuals)
             ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, unfocusedAlpha);
         foreach ((HexEdge edge, RoadVisual visual) in _staticRoadVisuals)
-            ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, Mathf.Max(unfocusedAlpha, 0.62f));
+            ApplyRoadFocus(visual, _focusedEdges.Contains(edge), focusedAlpha, Mathf.Max(unfocusedAlpha, 0.78f));
     }
 
     private string RoadSignature(SortedDictionary<HexEdge, (Faction Owner, bool Bridge)> active)
@@ -927,10 +987,7 @@ public sealed partial class WorldView3D : Node3D
 
     private static void ApplyRoadFocus(RoadVisual visual, bool focused, float focusedAlpha, float unfocusedAlpha)
     {
-        float alpha = focused ? focusedAlpha : unfocusedAlpha;
-        if (!focused && !visual.IsStatic && visual.Owner == Faction.Enemy)
-            alpha *= 0.8f;
-        alpha = Mathf.Clamp(alpha, 0f, 1f);
+        float alpha = Mathf.Clamp(focused ? focusedAlpha : unfocusedAlpha, 0f, 1f);
         foreach ((StandardMaterial3D material, Color baseColor) in visual.Materials)
             material.AlbedoColor = new Color(baseColor.R, baseColor.G, baseColor.B, alpha);
     }

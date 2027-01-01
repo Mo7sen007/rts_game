@@ -105,6 +105,10 @@ public sealed class Squad
     /// <summary>True while this squad patrols a guarded stretch of road.</summary>
     public bool IsGuarding => _guardTargets.Count > 0;
 
+    /// <summary>Shared group identifier for combined squads; 0 means independent.</summary>
+    public int GroupId { get; private set; }
+    public bool IsInGroup => GroupId > 0;
+
     public bool IsOutOfFood => CarriedFood <= 0 && !IsSupported;
     public bool IsStarving => IsOutOfFood && TicksWithoutFood >= HungryTicks;
     public bool IsHungry => IsOutOfFood && !IsStarving;
@@ -197,6 +201,8 @@ public sealed class Squad
         GuardIndex = 0;
     }
 
+    internal void SetGroupId(int groupId) => GroupId = Math.Max(0, groupId);
+
     /// <summary>Returns true when this tick is a meal tick (every 10 s).</summary>
     internal bool TickEatCounter(int eatEveryTicks)
     {
@@ -286,6 +292,7 @@ public sealed class Squad
 
     internal void BeginRout(int buildingId)
     {
+        GroupId = 0;
         IsRouting = true;
         RoutBuildingId = buildingId;
         RoutArmed = false;
@@ -307,6 +314,7 @@ public sealed class Squad
 
     internal void BeginRetreat()
     {
+        GroupId = 0;
         IsRetreating = true;
         FocusTargetId = 0;
         FocusBuildingId = 0;

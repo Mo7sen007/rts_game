@@ -6,7 +6,8 @@ using System.Collections.Generic;
 namespace BreadAndPowder.Game;
 
 /// <summary>One slot of the bottom toolbar, built from balance data.</summary>
-public sealed record ToolbarItemSpec(string Key, string Hotkey, string Name, string CostText);
+public sealed record ToolbarItemSpec(
+    string Key, string Hotkey, string Name, string CostText, string Group = "Supply");
 
 /// <summary>Content of the selection card when a building is selected.</summary>
 public sealed record BuildingCardModel(
@@ -226,11 +227,12 @@ public sealed partial class Hud : CanvasLayer
     private sealed class ToolbarItem
     {
         public string Key = string.Empty;
+        public string Name = string.Empty;
+        public string HotkeyText = string.Empty;
+        public string CostText = string.Empty;
         public Button Button = null!;
+        public ToolIcon Icon = null!;
         public Label Hotkey = null!;
-        public Label Name = null!;
-        public Label Cost = null!;
-        public Label Reason = null!;
         public StyleBoxFlat NormalStyle = null!;
         public StyleBoxFlat HoverStyle = null!;
         public StyleBoxFlat ActiveStyle = null!;
@@ -239,6 +241,7 @@ public sealed partial class Hud : CanvasLayer
         public bool Active;
         public string ReasonText = string.Empty;
         public bool ReasonIsWarning;
+        public string TooltipCache = string.Empty;
     }
 
     public override void _Ready()
@@ -599,23 +602,71 @@ public sealed partial class Hud : CanvasLayer
         }
         _toolbarItems.Clear();
 
+        // Compact icon buttons grouped into Supply / Economy / Military.
+        string[] groupOrder = { "Supply", "Economy", "Military" };
+        var groupRows = new Dictionary<string, HBoxContainer>();
+        bool firstGroup = true;
+        foreach (string group in groupOrder)
+        {
+            bool hasAny = false;
+            foreach (ToolbarItemSpec spec in specs)
+                if (spec.Group == group) { hasAny = true; break; }
+            if (!hasAny) continue;
+
+            if (!firstGroup)
+            {
+                var separator = new ColorRect
+                {
+                    Color = new Color(1f, 1f, 1f, 0.14f),
+                    CustomMinimumSize = new Vector2(1f, 38f),
+                    SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+                    MouseFilter = Control.MouseFilterEnum.Ignore,
+                };
+                _toolbarRow.AddChild(separator);
+            }
+            firstGroup = false;
+
+            var column = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+            column.AddThemeConstantOverride("separation", 1);
+            _toolbarRow.AddChild(column);
+
+            Label caption = MakeLabel(group.ToUpperInvariant(), 9, Muted);
+            caption.HorizontalAlignment = HorizontalAlignment.Center;
+            column.AddChild(caption);
+
+            var row = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+            row.AddThemeConstantOverride("separation", 4);
+            column.AddChild(row);
+            groupRows[group] = row;
+        }
+
         for (int i = 0; i < specs.Count; i++)
         {
-            ToolbarItem item = MakeToolbarItem(i, specs[i]);
+            ToolbarItemSpec spec = specs[i];
+            ToolbarItem item = MakeToolbarItem(i, spec);
             _toolbarItems.Add(item);
-            _toolbarRow.AddChild(item.Button);
+            if (groupRows.TryGetValue(spec.Group, out HBoxContainer? row))
+                row.AddChild(item.Button);
+            else
+                _toolbarRow.AddChild(item.Button);
         }
     }
 
     private ToolbarItem MakeToolbarItem(int index, ToolbarItemSpec spec)
     {
-        var item = new ToolbarItem { Key = spec.Key };
+        var item = new ToolbarItem
+        {
+            Key = spec.Key,
+            Name = spec.Name,
+            HotkeyText = spec.Hotkey,
+            CostText = spec.CostText,
+        };
 
         var button = new Button
         {
             FocusMode = Control.FocusModeEnum.None,
             MouseFilter = Control.MouseFilterEnum.Stop,
-            CustomMinimumSize = new Vector2(176, 62),
+            CustomMinimumSize = new Vector2(46, 38),
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
         };
         item.Button = button;
@@ -629,42 +680,34 @@ public sealed partial class Hud : CanvasLayer
         button.AddThemeStyleboxOverride("focus", new StyleBoxEmpty());
         button.Pressed += () => ToolbarSelected?.Invoke(index);
 
-        var content = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        content.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-        content.OffsetLeft = 10;
-        content.OffsetRight = -10;
-        content.OffsetTop = 5;
-        content.OffsetBottom = -5;
-        content.AddThemeConstantOverride("separation", 0);
-        button.AddChild(content);
+        item.Icon = new ToolIcon { ToolKey = spec.Key };
+        item.Icon.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        item.Icon.OffsetLeft = 4;
+        item.Icon.OffsetRight = -4;
+        item.Icon.OffsetTop = 3;
+        item.Icon.OffsetBottom = -2;
+        button.AddChild(item.Icon);
 
-        var top = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        top.AddThemeConstantOverride("separation", 6);
-        content.AddChild(top);
+        item.Hotkey = MakeLabel(spec.Hotkey, 9, Accent);
+        item.Hotkey.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
+        item.Hotkey.OffsetLeft = 5;
+        item.Hotkey.OffsetTop = 1;
+        item.Hotkey.OffsetRight = 16;
+        item.Hotkey.OffsetBottom = 14;
+        button.AddChild(item.Hotkey);
 
-        var badge = new PanelContainer
-        {
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
-        };
-        badge.AddThemeStyleboxOverride(
-            "panel",
-            Box(new Color(1f, 1f, 1f, 0.05f), new Color(1f, 1f, 1f, 0.22f), 1, 4, 5, 0));
-        item.Hotkey = MakeLabel(spec.Hotkey, 11, Accent);
-        badge.AddChild(item.Hotkey);
-        top.AddChild(badge);
-
-        item.Name = MakeLabel(spec.Name, 13, Parchment);
-        top.AddChild(item.Name);
-
-        item.Cost = MakeLabel(spec.CostText, 11, Muted);
-        content.AddChild(item.Cost);
-
-        item.Reason = MakeLabel(string.Empty, 11, WarningText);
-        item.Reason.ClipText = true;
-        content.AddChild(item.Reason);
-
+        UpdateToolbarTooltip(item);
         return item;
+    }
+
+    private static void UpdateToolbarTooltip(ToolbarItem item)
+    {
+        string text = $"{item.Name}  [{item.HotkeyText}]\n{item.CostText}";
+        if (!string.IsNullOrEmpty(item.ReasonText))
+            text += "\n" + item.ReasonText;
+        if (item.TooltipCache == text) return;
+        item.TooltipCache = text;
+        item.Button.TooltipText = text;
     }
 
     public void SetActiveTool(string? key)
@@ -702,13 +745,10 @@ public sealed partial class Hud : CanvasLayer
         item.Button.AddThemeStyleboxOverride("pressed", hovered);
         item.Button.AddThemeStyleboxOverride("hover_pressed", hovered);
 
-        item.Name.AddThemeColorOverride("font_color", active ? Accent : enabled ? Parchment : Dim);
-        item.Cost.AddThemeColorOverride("font_color", active ? Accent : enabled ? Body : Dim);
+        item.Icon.Enabled = enabled;
+        item.Icon.Active = active;
         item.Hotkey.AddThemeColorOverride("font_color", enabled || active ? Accent : Dim);
-
-        item.Reason.Text = reasonText;
-        Color reasonColor = reasonIsWarning ? WarningText : Dim;
-        item.Reason.AddThemeColorOverride("font_color", reasonColor);
+        UpdateToolbarTooltip(item);
     }
 
     // ---------------------------------------------------------------- tooltip
@@ -1452,7 +1492,7 @@ public sealed partial class Hud : CanvasLayer
             ("Set rally point", "Town card button, then click a passable hex"),
             ("R", "Retreat selected squads to the nearest friendly building"),
             ("Battle banner", "Hover it to see why one side is winning"),
-            ("1 \u2013 9", "Toolbar: Warehouse, Depot, Drop point, Road, Route, Siege Workshop, Farm, Logging post, Iron Mine"),
+            ("1 \u2013 9", "Toolbar: Supply (Warehouse, Depot, Drop point, Road, Route), Economy (Farm, Logging post, Iron Mine), Military (Siege Workshop)"),
             ("Farm (7)", "Place on grass; produces food and needs a shipment route"),
             ("Logging post (8)", "Place on forest; produces timber and needs a shipment route"),
             ("Iron Mine (9)", "Build on a neutral iron vein in a contested region; iron is hauled by wagons"),
@@ -1469,6 +1509,7 @@ public sealed partial class Hud : CanvasLayer
             ("Space", "Pause or resume (orders work while paused)"),
             ("- / =", "Speed down / up (1\u00d7 2\u00d7 3\u00d7, resumes if paused)"),
             ("Tab", "Show or hide the supply fields"),
+            ("C / V", "Combine selected squads into one moving group / split them apart"),
             ("H / F3", "Toggle this help / the debug overlay"),
         };
 
@@ -1482,10 +1523,11 @@ public sealed partial class Hud : CanvasLayer
 
         vbox.AddChild(new HSeparator());
         vbox.AddChild(MakeLabel(
-            "The bottom toolbar shows each tool's cost and hotkey; greyed items say why they\n" +
-            "cannot be used. Shipments link buildings only while an incoming route from a town\n" +
-            "or warehouse is unblocked. Buildings and extractors without any route show\n" +
-            "\"needs route\". Press G to jump to the latest alert.",
+            "Hover a bottom-toolbar icon for its cost and hotkey; greyed icons explain why\n" +
+            "they cannot be used. Shipments link buildings only while an incoming route from a town\n" +
+            "or warehouse is unblocked. Your own unconnected buildings show a small route icon.\n" +
+            "C combines selected squads into one moving group, V splits them apart.\n" +
+            "Press G to jump to the latest alert.",
             11, Muted));
     }
 

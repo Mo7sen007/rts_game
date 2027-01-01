@@ -6,9 +6,10 @@ namespace BreadAndPowder.Game;
 
 /// <summary>
 /// Draws compact screen-space building markers above the 3D building models:
-/// a team-ringed letter badge, stock bars, construction/upgrade progress, the
-/// drop-point gold ring and crate pip, the linked status dot and the
-/// "needs route" badge. Also draws the build-mode ghost.
+/// a team-ringed badge with a distinct type glyph and accent colour, stock
+/// bars, construction/upgrade progress, the drop-point gold ring and crate
+/// pip, the linked status dot and a small needs-route warning icon on the
+/// player's own unconnected buildings. Also draws the build-mode ghost.
 /// </summary>
 public sealed partial class BuildingView : Node2D
 {
@@ -21,6 +22,14 @@ public sealed partial class BuildingView : Node2D
     private MapProjection? _projection;
     private BuildPreview? _ghost;
     private int _selectedBuildingId;
+    private Faction _localFaction = Faction.Player;
+
+    public void SetLocalFaction(Faction faction)
+    {
+        if (_localFaction == faction) return;
+        _localFaction = faction;
+        QueueRedraw();
+    }
 
     public void Initialize(Simulation sim, MapProjection projection)
     {
@@ -124,8 +133,9 @@ public sealed partial class BuildingView : Node2D
         bool isTown = building.Def.Key == "town";
         bool isDropPoint = building.Def.Key == "drop_point";
         bool complete = building.IsComplete;
-        float radius = isTown ? 13f : 11f;
+        float radius = isTown ? 14f : 12f;
         bool selected = building.Id == _selectedBuildingId;
+        Color accent = AccentFor(building.Def.Key);
 
         if (selected)
         {
@@ -144,8 +154,8 @@ public sealed partial class BuildingView : Node2D
         {
             DrawCircle(anchor, radius, new Color(0.06f, 0.075f, 0.08f, 0.86f));
             TokenArt.DrawDashedCircle(this, anchor, radius + 1.5f, TokenArt.Warning, 2f, 10);
-            TokenArt.DrawCenteredText(this, font, building.Def.Letter.ToString(), anchor,
-                isTown ? 15 : 13, new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.66f));
+            TokenArt.DrawToolIcon(this, building.Def.Key, anchor, radius * 0.62f,
+                new Color(accent.R, accent.G, accent.B, 0.72f));
             TokenArt.DrawBar(this,
                 new Vector2(anchor.X - BarWidth * 0.5f, anchor.Y + radius + 6f),
                 BarWidth, 5f, Progress(building), TokenArt.Warning);
@@ -154,9 +164,8 @@ public sealed partial class BuildingView : Node2D
 
         DrawCircle(anchor + new Vector2(1f, 2f), radius + 1f, new Color(0f, 0f, 0f, 0.35f));
         DrawCircle(anchor, radius, TokenArt.Ink);
-        DrawArc(anchor, radius, 0f, Mathf.Tau, 26, team, 2.4f, true);
-        TokenArt.DrawCenteredText(this, font, building.Def.Letter.ToString(), anchor,
-            isTown ? 15 : 13, TokenArt.Paper);
+        DrawArc(anchor, radius, 0f, Mathf.Tau, 26, team, 2.6f, true);
+        TokenArt.DrawToolIcon(this, building.Def.Key, anchor, radius * 0.68f, accent);
 
         float barTop = anchor.Y + radius + 6f;
         DrawStockBar(anchor, building, barTop);
@@ -246,13 +255,34 @@ public sealed partial class BuildingView : Node2D
                     BarWidth, 4f, (float)building.UpgradeProgress, TokenArt.Gold);
             }
 
-            if (building.Def.Key != "siege_workshop")
+            bool needsRoute = building.Owner == _localFaction &&
+                              building.Def.Key is "warehouse" or "depot" or "camp" &&
+                              !building.HasIncomingRoute;
+            if (building.Def.Key != "siege_workshop" && !needsRoute)
                 DrawStatusDot(anchor, radius, building.IsLinked);
-        }
 
-        if (building.Def.Key is "warehouse" or "depot" or "camp" && !building.HasIncomingRoute)
-            DrawNeedsRouteBadge(anchor, radius, font);
+            if (needsRoute)
+            {
+                Vector2 corner = anchor + new Vector2(radius * 0.86f, -radius * 0.86f);
+                TokenArt.DrawNeedsRouteIcon(this, corner, 7.4f, TokenArt.Warning);
+            }
+        }
     }
+
+    /// <summary>Distinct accent colour per building type so farms, camps, depots read apart.</summary>
+    private static Color AccentFor(string key) => key switch
+    {
+        "town" => TokenArt.Gold,
+        "warehouse" => Color.FromHtml("ffd77a"),
+        "depot" => Color.FromHtml("f0b56b"),
+        "camp" => Color.FromHtml("e88a5a"),
+        "siege_workshop" => Color.FromHtml("9fc7f0"),
+        "drop_point" => TokenArt.Gold,
+        "farm" => Color.FromHtml("a8e07a"),
+        "lumber" => Color.FromHtml("d9b377"),
+        "iron" => TokenArt.IronIconColor,
+        _ => TokenArt.Paper,
+    };
 
     private DropWagon? WaitingDropWagon(Building building)
     {
@@ -263,30 +293,6 @@ public sealed partial class BuildingView : Node2D
                 return wagon;
         }
         return null;
-    }
-
-    /// <summary>Completed supply buildings without any incoming shipment show this badge.</summary>
-    private void DrawNeedsRouteBadge(Vector2 anchor, float radius, Font font)
-    {
-        const string text = "needs route";
-        const int fontSize = 11;
-        Vector2 size = font.GetStringSize(text, HorizontalAlignment.Left, -1, fontSize);
-        float width = size.X + 14f;
-        const float height = 18f;
-        Vector2 badge = new(anchor.X, anchor.Y - radius - 17f);
-        var rect = new Rect2(badge.X - width * 0.5f, badge.Y - height * 0.5f, width, height);
-        Vector2[] path = TokenArt.RoundedRectPath(rect, 5f);
-        var fill = new Vector2[path.Length - 1];
-        Array.Copy(path, fill, fill.Length);
-        DrawColoredPolygon(fill, new Color(0.10f, 0.08f, 0.05f, 0.93f));
-        DrawPolyline(path, TokenArt.Warning, 1.8f, true);
-        TokenArt.DrawCenteredText(this, font, text, badge, fontSize, Color.FromHtml("ffd9a0"));
-        DrawLine(
-            badge + new Vector2(0f, height * 0.5f),
-            anchor + new Vector2(0f, -radius - 2f),
-            new Color(TokenArt.Warning.R, TokenArt.Warning.G, TokenArt.Warning.B, 0.8f),
-            1.6f,
-            true);
     }
 
     private void DrawGhost(BuildPreview preview, Font font)
@@ -311,8 +317,8 @@ public sealed partial class BuildingView : Node2D
             new Color(0f, 0f, 0f, 0.35f), new Color(0, 0, 0, 0), 0f);
         TokenArt.DrawRoundedSquare(this, center, half, 5f,
             new Color(0.06f, 0.075f, 0.08f, 0.68f), color, 3.2f);
-        TokenArt.DrawCenteredText(this, font, preview.Def.Letter.ToString(), center, 17,
-            new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.88f));
+        TokenArt.DrawToolIcon(this, preview.Def.Key, center, half * 0.64f,
+            new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.92f));
 
         if (!preview.Legal)
         {

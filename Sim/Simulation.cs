@@ -62,6 +62,7 @@ public sealed class Simulation
     private readonly Dictionary<long, List<GameCommand>> _scheduledCommands = new();
     private readonly Dictionary<int, int> _nextCommandSequence = new();
     private readonly List<GameCommand> _appliedCommands = new();
+    private readonly Dictionary<int, bool> _groupHoldScratch = new();
 
     // Reused hot-path buffers (cleared per use; the sim is single-threaded).
     private readonly List<Squad> _aliveScratch = new();
@@ -555,6 +556,12 @@ public sealed class Simulation
                     command.Values.Length > 0 ? command.Values[0] : 0,
                     out _, out _);
                 return;
+            case CommandKind.CombineSquads:
+                IssueCombineSquads(command.Ids, owner);
+                return;
+            case CommandKind.SplitSquads:
+                IssueSplitSquads(command.Ids, owner);
+                return;
         }
     }
 
@@ -667,6 +674,7 @@ public sealed class Simulation
             h.AddInt(squad.Id);
             h.AddInt((int)squad.Owner);
             h.AddInt((int)squad.Type);
+            h.AddInt(squad.GroupId);
             AddHex(h, squad.Position);
             AddPath(h, squad.Path);
             h.AddInt(squad.StepProgress);
@@ -898,6 +906,18 @@ public sealed class Simulation
         int stillTicksCap = Math.Max(
             Balance.Combat.ArcherStillTicksBeforeShot, Balance.Combat.BraceStillTicks);
 
+        // Decide combined-group Attack-move holds before any squad advances,
+        // so every member holds or advances on the same tick.
+        _groupHoldScratch.Clear();
+        foreach (Squad squad in _squads)
+        {
+            if (!squad.IsAlive || squad.GroupId <= 0 || !squad.IsMoving ||
+                squad.MoveMode != SquadMoveMode.AttackMove)
+                continue;
+            if (_groupHoldScratch.ContainsKey(squad.GroupId)) continue;
+            _groupHoldScratch[squad.GroupId] = GroupShouldHoldForCombat(squad);
+        }
+
         foreach (Squad squad in _squads)
         {
             if (!squad.IsAlive) continue;
@@ -911,8 +931,16 @@ public sealed class Simulation
 
             // Attack-move units hold position while an enemy is in their
             // range and resume toward the target once the fight is clear.
+            // Combined groups hold as a formation when any member can engage,
+            // while each member still attacks with its own range and rules.
             if (squad.IsMoving && squad.MoveMode == SquadMoveMode.AttackMove)
-                squad.SetHoldingForCombat(EnemyInEngagementRange(squad));
+            {
+                bool hold = squad.GroupId > 0 &&
+                            _groupHoldScratch.TryGetValue(squad.GroupId, out bool groupHold)
+                    ? groupHold
+                    : GroupShouldHoldForCombat(squad);
+                squad.SetHoldingForCombat(hold);
+            }
 
             // Guarding squads stop patrolling to fight enemies in range or an
             // attacker they are engaging; they resume the patrol afterwards.
@@ -920,7 +948,7 @@ public sealed class Simulation
                 (squad.EngageTargetId > 0 || EnemyInEngagementRange(squad));
             if (squad.IsGuarding && guardEngaged && !squad.IsChasingCombatTarget &&
                 squad.IsMoving && squad.MoveMode == SquadMoveMode.Idle)
-                squad.ClearPath();
+                ClearGroupPaths(squad);
 
             bool advanced = false;
             if (squad.IsMoving && !squad.HoldingForCombat)
@@ -1117,8 +1145,30 @@ public sealed class Simulation
 
     private bool AdvanceSquad(Squad squad)
     {
-        int speed = GetSquadSpeed(squad);
+        int speed = GetGroupAwareSpeed(squad);
         return squad.Advance(SquadProgressCost, (_, _) => speed);
+    }
+
+    /// <summary>
+    /// Speed used for movement. Combined group members are capped to their
+    /// slowest active member each tick so a slowed, hungry or slower squad
+    /// never tears the group apart.
+    /// </summary>
+    private int GetGroupAwareSpeed(Squad squad)
+    {
+        int speed = GetSquadSpeed(squad);
+        if (squad.GroupId > 0)
+        {
+            foreach (Squad other in _squads)
+            {
+                if (other.Id == squad.Id || !other.IsAlive ||
+                    other.GroupId != squad.GroupId)
+                    continue;
+                if (other.IsRouting || other.IsRetreating) continue;
+                speed = Math.Min(speed, GetSquadSpeed(other));
+            }
+        }
+        return Math.Max(1, speed);
     }
 
     /// <summary>An enemy squad close enough to stop an attack-move and fight.</summary>
@@ -1228,18 +1278,33 @@ public sealed class Simulation
                 else if (BuildingInRange(squad, focusedBuilding))
                 {
                     buildingTarget = focusedBuilding;
-                    if (squad.IsMoving) squad.ClearPath();
+                    if (GroupAnyMoving(squad)) ClearGroupPaths(squad);
+                }
+                else if (GroupInBuildingRange(squad, focusedBuilding))
+                {
+                    // A group mate (for example a catapult) is in range; hold
+                    // the whole combined formation.
+                    if (GroupAnyMoving(squad)) ClearGroupPaths(squad);
+                    chasing = true;
                 }
                 else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
                 {
                     // Chase a focused building; retry at most once a second so an
                     // unreachable target cannot trigger A* every tick.
                     squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
-                    PathResult? chase = _pathfinder.FindPath(squad.Position, focusedBuilding.Position);
-                    if (chase is not null)
+                    if (squad.GroupId > 0)
                     {
-                        squad.SetChasePath(chase.Path, SquadProgressCost);
-                        chasing = true;
+                        if (StartGroupChasePath(squad, focusedBuilding.Position))
+                            chasing = true;
+                    }
+                    else
+                    {
+                        PathResult? chase = _pathfinder.FindPath(squad.Position, focusedBuilding.Position);
+                        if (chase is not null)
+                        {
+                            squad.SetChasePath(chase.Path, SquadProgressCost);
+                            chasing = true;
+                        }
                     }
                 }
             }
@@ -1260,18 +1325,37 @@ public sealed class Simulation
                     {
                         target = focused;
                         // Stop at attack range instead of walking into melee.
-                        if (squad.IsMoving) squad.ClearPath();
+                        if (GroupAnyMoving(squad)) ClearGroupPaths(squad);
+                    }
+                    else if (GroupInSquadRange(squad, focused.Position))
+                    {
+                        // A combined group's ranged member is already in range;
+                        // hold the formation so the group stays together.
+                        if (GroupAnyMoving(squad)) ClearGroupPaths(squad);
+                        chasing = true;
                     }
                     else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
                     {
                         // Chase a focused target that has moved out of range.
                         squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
-                        PathResult? chase = _pathfinder.FindPath(squad.Position, focused.Position);
-                        if (chase is not null)
+                        if (squad.GroupId > 0)
                         {
-                            squad.SetChasePath(chase.Path, SquadProgressCost);
-                            chasing = true;
+                            if (StartGroupChasePath(squad, focused.Position))
+                                chasing = true;
                         }
+                        else
+                        {
+                            PathResult? chase = _pathfinder.FindPath(squad.Position, focused.Position);
+                            if (chase is not null)
+                            {
+                                squad.SetChasePath(chase.Path, SquadProgressCost);
+                                chasing = true;
+                            }
+                        }
+                    }
+                    else if (squad.IsMoving)
+                    {
+                        chasing = true;
                     }
                 }
 
@@ -1299,16 +1383,29 @@ public sealed class Simulation
                             if (engagedDistance <= range)
                             {
                                 target = engaged;
-                                if (squad.IsMoving) squad.ClearPath();
+                                if (GroupAnyMoving(squad)) ClearGroupPaths(squad);
+                            }
+                            else if (GroupInSquadRange(squad, engaged.Position))
+                            {
+                                if (GroupAnyMoving(squad)) ClearGroupPaths(squad);
+                                chasing = true;
                             }
                             else if (!squad.IsMoving && TickCount >= squad.NextFocusPathTick)
                             {
                                 squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
-                                PathResult? chase = _pathfinder.FindPath(squad.Position, engaged.Position);
-                                if (chase is not null)
+                                if (squad.GroupId > 0)
                                 {
-                                    squad.SetChasePath(chase.Path, SquadProgressCost);
-                                    chasing = true;
+                                    if (StartGroupChasePath(squad, engaged.Position))
+                                        chasing = true;
+                                }
+                                else
+                                {
+                                    PathResult? chase = _pathfinder.FindPath(squad.Position, engaged.Position);
+                                    if (chase is not null)
+                                    {
+                                        squad.SetChasePath(chase.Path, SquadProgressCost);
+                                        chasing = true;
+                                    }
                                 }
                             }
                             else if (squad.IsMoving)
@@ -1431,7 +1528,7 @@ public sealed class Simulation
             // active combat chase is not cleared by every hit.
             if (target.IsAlive && !target.IsRouting && !target.IsRetreating)
             {
-                bool wasChasing = target.IsChasingCombatTarget;
+                bool wasChasing = GroupAnyChasing(target);
                 bool alreadyEngagingAttacker =
                     target.EngageTargetId == attacker.Id ||
                     target.FocusTargetId == attacker.Id ||
@@ -1441,7 +1538,7 @@ public sealed class Simulation
                 {
                     Squad? focused = GetSquad(target.FocusTargetId);
                     if (focused is null || !focused.IsAlive ||
-                        target.Position.DistanceTo(focused.Position) > target.Def.Range)
+                        !GroupInSquadRange(target, focused.Position))
                     {
                         target.ClearFocusTarget();
                         droppedFocus = true;
@@ -1451,21 +1548,20 @@ public sealed class Simulation
 
                 if (droppedFocus)
                 {
-                    target.ClearPath(); // redirect the old focus chase
+                    ClearGroupPaths(target); // redirect the old focus chase
                 }
                 else if (!alreadyEngagingAttacker && !wasChasing)
                 {
-                    bool outOfReach =
-                        target.Position.DistanceTo(attacker.Position) > target.Def.Range;
+                    bool outOfReach = !GroupInSquadRange(target, attacker.Position);
                     bool mustStop = target.MoveMode == SquadMoveMode.Move ||
                                     outOfReach ||
                                     target.IsGuarding;
                     if (mustStop)
-                        target.ClearPath();
+                        ClearGroupPaths(target);
                 }
                 else if (target.IsGuarding && !wasChasing)
                 {
-                    target.ClearPath(); // stop a guard patrol; chase paths stay
+                    ClearGroupPaths(target); // stop a guard patrol; chase paths stay
                 }
             }
 
@@ -2162,36 +2258,41 @@ public sealed class Simulation
             target.Owner == owner || target.Owner == Faction.Neutral)
             return false;
 
+        List<Squad> selected = ExpandSquadGroups(squadIds, owner);
+        if (selected.Count == 0) return false;
+
         int issued = 0;
-        foreach (int id in squadIds.Distinct())
+        foreach (List<Squad> unit in BuildOrderUnits(selected))
         {
-            Squad? squad = GetSquad(id);
-            if (squad is null ||
-                squad.Owner != owner ||
-                !squad.IsAlive ||
-                squad.IsRouting ||
-                squad.IsRetreating)
-                continue;
-
-            squad.SetFocusTarget(target.Id);
-            squad.ClearEngageTarget();
-            squad.ClearGuardOrder();
-            squad.IsHeadingToSupply = false;
-
-            if (squad.Position.DistanceTo(target.Position) <= squad.Def.Range)
+            bool anyInRange = false;
+            foreach (Squad member in unit)
             {
-                squad.ClearPath();
-            }
-            else
-            {
-                PathResult? path = _pathfinder.FindPath(squad.Position, target.Position);
-                if (path is not null)
-                    squad.SetPath(path.Path, SquadProgressCost);
+                if (member.Position.DistanceTo(target.Position) <= member.Def.Range)
+                {
+                    anyInRange = true;
+                    break;
+                }
             }
 
-            issued++;
+            foreach (Squad member in unit)
+            {
+                member.SetFocusTarget(target.Id);
+                member.ClearEngageTarget();
+                member.ClearGuardOrder();
+                member.IsHeadingToSupply = false;
+                if (anyInRange)
+                {
+                    member.ClearPath();
+                }
+                else
+                {
+                    PathResult? path = _pathfinder.FindPath(member.Position, target.Position);
+                    if (path is not null)
+                        member.SetPath(path.Path, SquadProgressCost);
+                }
+                issued++;
+            }
         }
-
         return issued > 0;
     }
 
@@ -2209,36 +2310,41 @@ public sealed class Simulation
             target.Owner == Faction.Neutral)
             return false;
 
+        List<Squad> selected = ExpandSquadGroups(squadIds, owner);
+        if (selected.Count == 0) return false;
+
         int issued = 0;
-        foreach (int id in squadIds.Distinct())
+        foreach (List<Squad> unit in BuildOrderUnits(selected))
         {
-            Squad? squad = GetSquad(id);
-            if (squad is null ||
-                squad.Owner != owner ||
-                !squad.IsAlive ||
-                squad.IsRouting ||
-                squad.IsRetreating)
-                continue;
-
-            squad.SetFocusBuilding(target.Id);
-            squad.ClearEngageTarget();
-            squad.ClearGuardOrder();
-            squad.IsHeadingToSupply = false;
-
-            if (BuildingInRange(squad, target))
+            bool anyInRange = false;
+            foreach (Squad member in unit)
             {
-                squad.ClearPath();
-            }
-            else
-            {
-                PathResult? path = _pathfinder.FindPath(squad.Position, target.Position);
-                if (path is not null)
-                    squad.SetPath(path.Path, SquadProgressCost);
+                if (BuildingInRange(member, target))
+                {
+                    anyInRange = true;
+                    break;
+                }
             }
 
-            issued++;
+            foreach (Squad member in unit)
+            {
+                member.SetFocusBuilding(target.Id);
+                member.ClearEngageTarget();
+                member.ClearGuardOrder();
+                member.IsHeadingToSupply = false;
+                if (anyInRange)
+                {
+                    member.ClearPath();
+                }
+                else
+                {
+                    PathResult? path = _pathfinder.FindPath(member.Position, target.Position);
+                    if (path is not null)
+                        member.SetPath(path.Path, SquadProgressCost);
+                }
+                issued++;
+            }
         }
-
         return issued > 0;
     }
 
@@ -2249,16 +2355,8 @@ public sealed class Simulation
     internal int IssueRetreat(IEnumerable<int> squadIds, Faction owner)
     {
         int issued = 0;
-        foreach (int id in squadIds.Distinct())
+        foreach (Squad squad in ExpandSquadGroups(squadIds, owner))
         {
-            Squad? squad = GetSquad(id);
-            if (squad is null ||
-                squad.Owner != owner ||
-                !squad.IsAlive ||
-                squad.IsRouting ||
-                squad.IsRetreating)
-                continue;
-
             Building? destination = FindFriendlyFallback(squad, out PathResult? path);
             if (destination is null || path is null) continue;
 
@@ -2308,12 +2406,8 @@ public sealed class Simulation
             case CommandKind.Retreat:
             {
                 int count = 0;
-                foreach (int id in command.Ids.Distinct())
+                foreach (Squad squad in ExpandSquadGroups(command.Ids, owner))
                 {
-                    Squad? squad = GetSquad(id);
-                    if (squad is null || squad.Owner != owner || !squad.IsAlive ||
-                        squad.IsRouting || squad.IsRetreating)
-                        continue;
                     if (FindFriendlyFallback(squad, out _) is not null) count++;
                 }
                 return count;
@@ -2326,23 +2420,17 @@ public sealed class Simulation
                 if (!Map.IsPassable(a) && (!Map.IsPassable(b) || b == a)) return 0;
                 return CountControllable(command.Ids, owner);
             }
+            case CommandKind.CombineSquads:
+                return PlanCombine(command.Ids, owner).Count;
+            case CommandKind.SplitSquads:
+                return PreviewSplitCount(command.Ids, owner);
             default:
                 return 0;
         }
     }
 
-    private int CountControllable(IEnumerable<int> squadIds, Faction owner)
-    {
-        int count = 0;
-        foreach (int id in squadIds.Distinct())
-        {
-            Squad? squad = GetSquad(id);
-            if (squad is null || squad.Owner != owner || !squad.IsAlive) continue;
-            if (squad.IsRouting || squad.IsRetreating) continue;
-            count++;
-        }
-        return count;
-    }
+    private int CountControllable(IEnumerable<int> squadIds, Faction owner) =>
+        ExpandSquadGroups(squadIds, owner).Count;
 
     // ------------------------------------------------------------ recruiting
 
@@ -2949,28 +3037,22 @@ public sealed class Simulation
         if (targets.Count == 0) return false;
         targets.Sort();
 
-        var squads = new List<Squad>();
-        var seen = new HashSet<int>();
-        foreach (int id in squadIds)
-        {
-            if (!seen.Add(id)) continue;
-            Squad? squad = GetSquad(id);
-            if (squad is null || !squad.IsAlive || squad.Owner != owner ||
-                squad.IsRouting || squad.IsRetreating)
-                continue;
-            squads.Add(squad);
-        }
-        if (squads.Count == 0) return false;
+        List<Squad> selected = ExpandSquadGroups(squadIds, owner);
+        if (selected.Count == 0) return false;
 
-        for (int i = 0; i < squads.Count; i++)
+        var units = BuildOrderUnits(selected);
+        for (int i = 0; i < units.Count; i++)
         {
-            Squad squad = squads[i];
-            squad.ClearPath();
-            squad.ClearFocusTarget();
-            squad.ClearEngageTarget();
-            squad.ClearFocusBuilding();
-            squad.SetGuardOrder(targets, i % targets.Count);
-            ContinueGuardPatrol(squad);
+            int startIndex = i % targets.Count;
+            foreach (Squad squad in units[i])
+            {
+                squad.ClearPath();
+                squad.ClearFocusTarget();
+                squad.ClearEngageTarget();
+                squad.ClearFocusBuilding();
+                squad.SetGuardOrder(targets, startIndex);
+                ContinueGuardPatrol(squad);
+            }
         }
         return true;
     }
@@ -4648,6 +4730,281 @@ public sealed class Simulation
 
     // ------------------------------------------------------------ squad orders
 
+    /// <summary>
+    /// Expands selected squad ids to include every controllable member of any
+    /// combined group they belong to. Ungrouped squads remain single units.
+    /// </summary>
+    private List<Squad> ExpandSquadGroups(IEnumerable<int> squadIds, Faction owner)
+    {
+        var result = new List<Squad>();
+        var seenSquad = new HashSet<int>();
+        var seenGroup = new HashSet<int>();
+        foreach (int id in squadIds.Distinct())
+        {
+            Squad? squad = GetSquad(id);
+            if (squad is null || squad.Owner != owner || !squad.IsAlive) continue;
+            if (squad.IsRouting || squad.IsRetreating) continue;
+            if (squad.GroupId > 0)
+            {
+                if (!seenGroup.Add(squad.GroupId)) continue;
+                foreach (Squad member in _squads)
+                {
+                    if (!member.IsAlive || member.Owner != owner ||
+                        member.GroupId != squad.GroupId)
+                        continue;
+                    if (member.IsRouting || member.IsRetreating) continue;
+                    if (seenSquad.Add(member.Id)) result.Add(member);
+                }
+            }
+            else if (seenSquad.Add(squad.Id))
+            {
+                result.Add(squad);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Groups a selection into combined-group units and single squads.</summary>
+    private static List<List<Squad>> BuildOrderUnits(IEnumerable<Squad> squads)
+    {
+        var units = new List<List<Squad>>();
+        var byGroup = new Dictionary<int, int>();
+        foreach (Squad squad in squads)
+        {
+            if (squad.GroupId > 0)
+            {
+                if (byGroup.TryGetValue(squad.GroupId, out int index))
+                {
+                    units[index].Add(squad);
+                    continue;
+                }
+                byGroup[squad.GroupId] = units.Count;
+                units.Add(new List<Squad> { squad });
+            }
+            else
+            {
+                units.Add(new List<Squad> { squad });
+            }
+        }
+        return units;
+    }
+
+    private IEnumerable<Squad> GroupMembersAlive(Squad squad)
+    {
+        if (squad.GroupId <= 0)
+        {
+            yield return squad;
+            yield break;
+        }
+
+        foreach (Squad other in _squads)
+        {
+            if (!other.IsAlive || other.GroupId != squad.GroupId) continue;
+            if (other.IsRouting || other.IsRetreating) continue;
+            yield return other;
+        }
+    }
+
+    private bool GroupAnyMoving(Squad squad)
+    {
+        foreach (Squad member in GroupMembersAlive(squad))
+            if (member.IsMoving) return true;
+        return false;
+    }
+
+    private bool GroupAnyChasing(Squad squad)
+    {
+        foreach (Squad member in GroupMembersAlive(squad))
+            if (member.IsChasingCombatTarget) return true;
+        return false;
+    }
+
+    /// <summary>True when any member of the squad's group can reach the hex.</summary>
+    private bool GroupInSquadRange(Squad squad, Hex position)
+    {
+        foreach (Squad member in GroupMembersAlive(squad))
+        {
+            if (member.Position.DistanceTo(position) <= member.Def.Range)
+                return true;
+        }
+        return false;
+    }
+
+    private bool GroupInBuildingRange(Squad squad, Building building)
+    {
+        foreach (Squad member in GroupMembersAlive(squad))
+        {
+            if (BuildingInRange(member, building)) return true;
+        }
+        return false;
+    }
+
+    private void ClearGroupPaths(Squad squad)
+    {
+        foreach (Squad member in GroupMembersAlive(squad))
+            member.ClearPath();
+    }
+
+    private bool StartGroupChasePath(Squad squad, Hex target)
+    {
+        bool any = false;
+        foreach (Squad member in GroupMembersAlive(squad))
+        {
+            PathResult? path = _pathfinder.FindPath(member.Position, target);
+            if (path is null) continue;
+            member.SetChasePath(path.Path, SquadProgressCost);
+            any = true;
+        }
+        return any;
+    }
+
+    /// <summary>
+    /// Combined groups hold formation for Attack-move once any member's range
+    /// covers an enemy; each member still fights with its own type rules.
+    /// </summary>
+    private bool GroupShouldHoldForCombat(Squad squad)
+    {
+        if (squad.GroupId <= 0)
+            return EnemyInEngagementRange(squad);
+
+        foreach (Squad member in GroupMembersAlive(squad))
+        {
+            if (!member.IsMoving || member.MoveMode != SquadMoveMode.AttackMove)
+                continue;
+            if (EnemyInEngagementRange(member)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Plans combining the selected squads into one moving group at the most
+    /// common selected hex (ties: lowest squad id). Squads already elsewhere
+    /// get a path to that anchor. Returns empty when nothing would change.
+    /// </summary>
+    private List<(Squad Squad, PathResult? Path)> PlanCombine(
+        IEnumerable<int> squadIds, Faction owner)
+    {
+        var result = new List<(Squad Squad, PathResult? Path)>();
+        List<Squad> selected = ExpandSquadGroups(squadIds, owner);
+        if (selected.Count < 2) return result;
+
+        Hex anchor = selected
+            .GroupBy(s => s.Position)
+            .OrderByDescending(g => g.Count())
+            .ThenBy(g => g.Min(s => s.Id))
+            .First()
+            .Key;
+
+        var paths = new Dictionary<int, PathResult>();
+        var included = new List<Squad>();
+        foreach (Squad squad in selected)
+        {
+            if (squad.Position == anchor)
+            {
+                included.Add(squad);
+                continue;
+            }
+            PathResult? path = _pathfinder.FindPath(squad.Position, anchor);
+            if (path is null) continue;
+            paths[squad.Id] = path;
+            included.Add(squad);
+        }
+        if (included.Count < 2) return result;
+
+        int? existingGroup = included[0].GroupId > 0 ? included[0].GroupId : null;
+        if (existingGroup is not null &&
+            included.All(s => s.GroupId == existingGroup) &&
+            included.All(s => s.Position == anchor))
+            return result;
+
+        foreach (Squad squad in included)
+        {
+            PathResult? path = paths.TryGetValue(squad.Id, out PathResult? found)
+                ? found
+                : null;
+            result.Add((squad, path));
+        }
+        return result;
+    }
+
+    internal int IssueCombineSquads(IEnumerable<int> squadIds, Faction owner)
+    {
+        List<(Squad Squad, PathResult? Path)> plan = PlanCombine(squadIds, owner);
+        if (plan.Count == 0) return 0;
+
+        int groupId = plan.Min(entry => entry.Squad.Id);
+        int pace = int.MaxValue;
+        foreach ((Squad squad, PathResult? _) in plan)
+            pace = Math.Min(pace, GetSquadSpeedRaw(squad));
+        pace = Math.Max(1, pace);
+
+        foreach ((Squad squad, PathResult? path) in plan)
+        {
+            squad.SetGroupId(groupId);
+            squad.ClearGuardOrder();
+            squad.ClearFocusTarget();
+            squad.ClearEngageTarget();
+            squad.ClearFocusBuilding();
+            if (path is not null)
+            {
+                squad.SetPath(path.Path, SquadProgressCost);
+                squad.IsHeadingToSupply = IsHeadingToSupply(squad);
+                squad.BeginMoveOrder(SquadMoveMode.AttackMove, pace);
+            }
+            else
+            {
+                squad.ClearPath();
+            }
+        }
+        return plan.Count;
+    }
+
+    internal int IssueSplitSquads(IEnumerable<int> squadIds, Faction owner)
+    {
+        var groups = new HashSet<int>();
+        foreach (int id in squadIds.Distinct())
+        {
+            Squad? squad = GetSquad(id);
+            if (squad is null || squad.Owner != owner || !squad.IsAlive) continue;
+            if (squad.GroupId > 0) groups.Add(squad.GroupId);
+        }
+        if (groups.Count == 0) return 0;
+
+        int count = 0;
+        foreach (Squad squad in _squads)
+        {
+            if (!squad.IsAlive || squad.Owner != owner || squad.GroupId == 0 ||
+                !groups.Contains(squad.GroupId))
+                continue;
+            squad.SetGroupId(0);
+            if (!squad.IsRouting && !squad.IsRetreating)
+                squad.ClearPath();
+            count++;
+        }
+        return count;
+    }
+
+    private int PreviewSplitCount(IEnumerable<int> squadIds, Faction owner)
+    {
+        var groups = new HashSet<int>();
+        foreach (int id in squadIds.Distinct())
+        {
+            Squad? squad = GetSquad(id);
+            if (squad is null || squad.Owner != owner || !squad.IsAlive) continue;
+            if (squad.GroupId > 0) groups.Add(squad.GroupId);
+        }
+        if (groups.Count == 0) return 0;
+
+        int count = 0;
+        foreach (Squad squad in _squads)
+        {
+            if (squad.IsAlive && squad.Owner == owner && squad.GroupId > 0 &&
+                groups.Contains(squad.GroupId))
+                count++;
+        }
+        return count;
+    }
+
     internal bool IssueMoveOrder(int squadId, Hex target) =>
         IssueGroupMove(new[] { squadId }, target, Faction.Player, SquadMoveMode.Move);
 
@@ -4718,32 +5075,25 @@ public sealed class Simulation
         if (!Map.IsPassable(target))
             return result;
 
-        var selected = new List<Squad>();
-        var selectedIds = new HashSet<int>();
-        foreach (int id in squadIds)
-        {
-            if (!selectedIds.Add(id)) continue;
-            Squad? squad = GetSquad(id);
-            if (squad is null || squad.Owner != owner || !squad.IsAlive) continue;
-            if (squad.IsRouting || squad.IsRetreating) continue;
-            selected.Add(squad);
-        }
-
+        List<Squad> selected = ExpandSquadGroups(squadIds, owner);
         if (selected.Count == 0)
             return result;
 
-        List<Squad> ordered = selected
-            .OrderBy(s => s.Position.DistanceTo(target))
-            .ThenBy(s => s.Id)
+        // A combined group is one order unit: every member gets the same
+        // destination slot so the group moves and stays on one hex.
+        List<List<Squad>> units = BuildOrderUnits(selected)
+            .OrderBy(u => u.Min(s => s.Position.DistanceTo(target)))
+            .ThenBy(u => u.Min(s => s.Id))
             .ToList();
 
-        int radius = ordered.Count <= 6 ? 1 : 2;
+        int radius = units.Count <= 6 ? 1 : 2;
         List<Hex> candidates = BuildCandidates(target, radius);
         var used = new HashSet<Hex>();
 
-        for (int i = 0; i < ordered.Count; i++)
+        for (int i = 0; i < units.Count; i++)
         {
-            Squad squad = ordered[i];
+            List<Squad> unit = units[i];
+            Squad anchor = unit[0];
 
             IEnumerable<Hex> attempts;
             if (i == 0)
@@ -4755,7 +5105,7 @@ public sealed class Simulation
             {
                 attempts = candidates
                     .Where(c => !used.Contains(c))
-                    .OrderBy(c => squad.Position.DistanceTo(c))
+                    .OrderBy(c => anchor.Position.DistanceTo(c))
                     .ThenBy(c => c.DistanceTo(target))
                     .ThenBy(c => c.Q)
                     .ThenBy(c => c.R);
@@ -4765,12 +5115,22 @@ public sealed class Simulation
             {
                 if (used.Contains(candidate)) continue;
 
-                // Squads may share hexes (the view spreads them), so a slot
-                // held by another squad or the enemy must not drop the order.
-                PathResult? path = _pathfinder.FindPath(squad.Position, candidate);
-                if (path is null) continue;
+                var paths = new List<(Squad Squad, PathResult Path)>(unit.Count);
+                bool allReachable = true;
+                foreach (Squad squad in unit)
+                {
+                    PathResult? path = _pathfinder.FindPath(squad.Position, candidate);
+                    if (path is null)
+                    {
+                        allReachable = false;
+                        break;
+                    }
+                    paths.Add((squad, path));
+                }
+                if (!allReachable) continue;
 
-                result.Add(new GroupMovePlan(squad, path, candidate));
+                foreach ((Squad squad, PathResult path) in paths)
+                    result.Add(new GroupMovePlan(squad, path, candidate));
                 used.Add(candidate);
                 break;
             }
