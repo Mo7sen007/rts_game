@@ -277,16 +277,29 @@ if [[ -z "$MAIN_PID" || "$MAIN_PID" == "0" ]]; then
 fi
 
 if command -v ss >/dev/null 2>&1; then
-  LISTEN_LINES="$(sudo ss -ltnpH 2>/dev/null | awk -v p=":$PORT" 'substr($4, length($4)-length(p)+1) == p { print }' || true)"
-  LISTENER_COUNT="$(printf '%s\n' "$LISTEN_LINES" | grep -c . || true)"
-  if [[ "$LISTENER_COUNT" -ne 1 ]]; then
-    echo "Expected exactly one TCP listener on port $PORT, found $LISTENER_COUNT." >&2
+  LISTENER_OK=0
+  LISTENER_COUNT=0
+  LISTEN_LINES=""
+  # systemd can report "active" before the process has bound its socket, so
+  # poll briefly instead of failing on the first check.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    LISTEN_LINES="$(sudo ss -ltnpH 2>/dev/null | awk -v p=":$PORT" 'substr($4, length($4)-length(p)+1) == p { print }' || true)"
+    LISTENER_COUNT="$(printf '%s\n' "$LISTEN_LINES" | grep -c . || true)"
+    if [[ "$LISTENER_COUNT" -eq 1 ]] && \
+       printf '%s\n' "$LISTEN_LINES" | grep -Eq "pid=${MAIN_PID}([^0-9]|$)"; then
+      LISTENER_OK=1
+      break
+    fi
+    sleep 0.5
+  done
+  if [[ "$LISTENER_OK" -ne 1 ]]; then
+    if [[ "$LISTENER_COUNT" -ne 1 ]]; then
+      echo "Expected exactly one TCP listener on port $PORT, found $LISTENER_COUNT." >&2
+    else
+      echo "TCP port $PORT is not owned by service PID $MAIN_PID." >&2
+    fi
+    printf '%s\n' "$LISTEN_LINES" >&2 || true
     sudo ss -ltnp 2>/dev/null | grep -E "[:.]$PORT([^0-9]|$)" >&2 || true
-    exit 1
-  fi
-  if ! printf '%s\n' "$LISTEN_LINES" | grep -Eq "pid=${MAIN_PID}([^0-9]|$)"; then
-    echo "TCP port $PORT is not owned by service PID $MAIN_PID." >&2
-    printf '%s\n' "$LISTEN_LINES" >&2
     exit 1
   fi
 else
