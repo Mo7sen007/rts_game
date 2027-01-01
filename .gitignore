@@ -5,3 +5,6 @@ Game/.godot/
 **/bin/
 **/obj/
 *.user
+
+# Relay publish output
+server/publish/

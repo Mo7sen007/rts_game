@@ -2,9 +2,8 @@
 
 A logistics-first RTS prototype in Godot 4.8 (.NET) and C#.
 
-**Current stage: online PvP Stage 2 — relay server and two local clients.**
-Stage 3 (lobby, reconnect, VPS deployment) is not started yet. Milestone 6
-Stage 3 Step 3 (headless runner/report) also remains pending.
+**Current stage: online PvP Stage 3 complete — menu, lobby, reconnect, rematch.**
+Milestone 6 Stage 3 Step 3 (headless runner/report) remains pending.
 
 Milestone 6 Stage 1 added three unit types, seeded combat, counters, terrain
 defence, supply/hunger modifiers, routs, retreats, supply healing, auto-attacks,
@@ -210,7 +209,7 @@ can use them without referencing the simulation.
 - The simulation remains integer-based; the only floats are presentation
   getters and the optional perf counters.
 
-## Online play (PvP Stage 2, env-driven)
+## Online play (PvP Stage 3: menu, lobby, reconnect, rematch)
 
 Deterministic lockstep over a dumb TCP relay: clients send only commands, the
 server stamps each with owner, sequence and a future tick (default delay
@@ -221,7 +220,22 @@ and broadcasts `Desync` (both clients then save a diagnostic with the seed,
 command log and both hashes). There is no anti-cheat and the server never
 runs the simulation.
 
-Try it on one machine (three terminals):
+The game starts with a menu (**Single Player / Host / Join**). Enter your
+name and the server address, pick a map, then Host prints a 4-character room
+code. In the lobby both players see names, sides (West/East, pickable) and
+the map (host can change it before the match starts); press **Ready** on both
+sides to start. The HUD shows ping, client/server tick and remaining pauses.
+
+Server-side rules: each player gets **3 pauses of up to 60 s** (either player
+can resume); a disconnect pauses the match for **90 s** - a returning player
+rebuilds from the server's command log and resumes, after which they forfeit.
+After a match ends, **Restart** requests a rematch; when both players agree
+the room resets to the lobby with a fresh seed. `F9` surrenders from the menu
+flow too. See `server/README.md` for the Azure B1 (x86_64) deployment:
+`./server/publish.sh` builds a self-contained binary, plus a systemd unit
+and NSG/`ufw` firewall steps for TCP 5055.
+
+The old env-driven flow still works for two clients on one machine:
 
 ```bash
 # 1. Relay (headless; --port/--delay/--max-lead configurable, env BP_PORT etc.)
@@ -506,7 +520,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-209 xUnit tests cover balance loading and validation, hex rules and A* (squad
+217 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, hysteresis, full vs effective coverage, per-faction
 lost/linked precedence, edge-squad support across band changes, drop-point

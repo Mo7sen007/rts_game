@@ -1,0 +1,22 @@
+[Unit]
+Description=Bread & Powder lockstep relay server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bread-relay
+Group=bread-relay
+WorkingDirectory=/opt/bread-relay
+ExecStart=/opt/bread-relay/BreadAndPowder.Server --port 5055 --delay 3
+Restart=on-failure
+RestartSec=2
+# The relay only writes desync diagnostics next to itself.
+ReadWritePaths=/opt/bread-relay/desyncs
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

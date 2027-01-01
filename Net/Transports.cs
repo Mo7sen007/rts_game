@@ -76,7 +76,7 @@ public sealed class TimedLagTransport : IMessageTransport
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
 
-    public bool IsConnected => !_stop.IsCancellationRequested;
+    public bool IsConnected => !_stop.IsCancellationRequested && _inner.IsConnected;
 
     public TimedLagTransport(IMessageTransport inner, int delayMs)
     {

@@ -20,6 +20,15 @@ public static class NetMsg
     public const string Surrender = "surrender";
     public const string MatchEnd = "match_end";
     public const string Error = "error";
+    public const string LobbyState = "lobby_state";
+    public const string Ready = "ready";
+    public const string SidePick = "side_pick";
+    public const string SetMap = "set_map";
+    public const string PauseRequest = "pause_request";
+    public const string PauseState = "pause_state";
+    public const string Reconnect = "reconnect";
+    public const string LogReplay = "log_replay";
+    public const string RematchRequest = "rematch_request";
 }
 
 /// <summary>
@@ -48,6 +57,18 @@ public sealed class NetMessage
     public long ClientTimeMs { get; set; }
     public long ServerTimeMs { get; set; }
     public int WinnerSlot { get; set; } = -1;
+    /// <summary>Lobby: 1 per slot when that player is ready.</summary>
+    public List<int> Ready { get; set; } = new();
+    /// <summary>Pause state: whether the room is paused, and by which slot.</summary>
+    public bool Paused { get; set; }
+    public int PauseSlot { get; set; } = -1;
+    public int PauseSeconds { get; set; }
+    /// <summary>Remaining voluntary pauses per slot (lobby/pause messages).</summary>
+    public List<int> PausesLeft { get; set; } = new();
+    /// <summary>Slot that disconnected (pause_state), or -1.</summary>
+    public int DisconnectedSlot { get; set; } = -1;
+    /// <summary>Lobby state: whether the match has started.</summary>
+    public bool Started { get; set; }
     public List<string> PlayerNames { get; set; } = new();
     public List<GameCommand> Commands { get; set; } = new();
     public GameCommand? Command { get; set; }

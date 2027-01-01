@@ -32,6 +32,10 @@ public sealed class LockstepClientCore
     public Action<NetMessage>? OnDesync { get; set; }
     /// <summary>Called once when the server ends the match (surrender/forfeit).</summary>
     public Action<NetMessage>? OnMatchEnd { get; set; }
+    /// <summary>Called when the room pause state changes.</summary>
+    public Action<NetMessage>? OnPauseState { get; set; }
+    /// <summary>Called for lobby state messages (including rematch resets).</summary>
+    public Action<NetMessage>? OnLobbyState { get; set; }
 
     public int LocalSlot => _localSlot;
     public long ServerTick => _highestTickReceived;
@@ -40,6 +44,10 @@ public sealed class LockstepClientCore
     public bool Desynced { get; private set; }
     public NetMessage? DesyncMessage { get; private set; }
     public NetMessage? MatchEndMessage { get; private set; }
+    public bool Paused { get; private set; }
+    public int PauseSlot { get; private set; } = -1;
+    public int DisconnectedSlot { get; private set; } = -1;
+    public IReadOnlyList<int> PausesLeft { get; private set; } = new[] { 3, 3 };
     public int PingMs { get; private set; } = -1;
     public long LastPingSentMs { get; private set; } = -1;
 
@@ -86,6 +94,27 @@ public sealed class LockstepClientCore
     public void SendSurrender() =>
         _transport.Send(NetMessage.Of(NetMsg.Surrender));
 
+    public void SendReady() =>
+        _transport.Send(NetMessage.Of(NetMsg.Ready));
+
+    public void SendSidePick(int slot)
+    {
+        NetMessage message = NetMessage.Of(NetMsg.SidePick);
+        message.Slot = slot;
+        _transport.Send(message);
+    }
+
+    public void SendPauseRequest(bool paused, int seconds)
+    {
+        NetMessage message = NetMessage.Of(NetMsg.PauseRequest);
+        message.Paused = paused;
+        message.PauseSeconds = seconds;
+        _transport.Send(message);
+    }
+
+    public void SendRematchRequest() =>
+        _transport.Send(NetMessage.Of(NetMsg.RematchRequest));
+
     /// <summary>Processes one inbound message. Returns true if it was handled.</summary>
     public bool Handle(NetMessage message)
     {
@@ -123,10 +152,26 @@ public sealed class LockstepClientCore
                 OnMatchEnd?.Invoke(message);
                 return true;
 
+            case NetMsg.PauseState:
+                Paused = message.Paused;
+                PauseSlot = message.PauseSlot;
+                DisconnectedSlot = message.DisconnectedSlot;
+                if (message.PausesLeft.Count == 2)
+                    PausesLeft = message.PausesLeft;
+                OnPauseState?.Invoke(message);
+                return true;
+
+            case NetMsg.LobbyState:
+                if (message.PausesLeft.Count == 2)
+                    PausesLeft = message.PausesLeft;
+                OnLobbyState?.Invoke(message);
+                return true;
+
             case NetMsg.CommandAccepted:
             case NetMsg.RoomCreated:
             case NetMsg.Welcome:
             case NetMsg.Start:
+            case NetMsg.LogReplay:
                 return true;
 
             case NetMsg.Error:
@@ -149,7 +194,7 @@ public sealed class LockstepClientCore
     public int Pump()
     {
         int steps = 0;
-        while (!Desynced && !_sim.IsFinished)
+        while (!Desynced && !Paused && !_sim.IsFinished)
         {
             long next = _sim.TickCount + 1;
             if (!_bufferedTicks.ContainsKey(next)) break;

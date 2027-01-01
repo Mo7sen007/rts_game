@@ -152,6 +152,35 @@ public sealed partial class GameRoot : Node2D
     private int _netSlot = -1;
     private double _netPingTimer;
     private string? _netMatchResult;
+    private string _netServerHost = "127.0.0.1";
+    private int _netServerPort = 5055;
+    private int _netLagMs;
+    private string _netName = "Player";
+    private string _netRoomCode = string.Empty;
+    private MenuView? _menuView;
+    private bool _lobbyIsHost;
+    private bool _reconnecting;
+    private double _reconnectElapsed;
+    private double _reconnectNextTryAt;
+    private bool _reconnectWaiting;
+    private double _reconnectWaitUntil;
+    private NetMessage? _reconnectStart;
+    private List<GameCommand>? _reconnectLog;
+    private long _reconnectLogTick;
+
+    // Survive scene reloads for rematch (back to lobby) and reconnect rebuilds.
+    private static IMessageTransport? _sharedTransport;
+    private static NetMessage? _pendingStart;
+    private static List<GameCommand>? _pendingLog;
+    private static long _pendingLogTick;
+    private static int _pendingSlot = -1;
+    private static string _pendingRoomCode = string.Empty;
+    private static bool _pendingIsHost;
+    private static string _pendingServerHost = "127.0.0.1";
+    private static int _pendingServerPort = 5055;
+    private static int _pendingLagMs;
+    private static string _pendingName = "Player";
+    private static bool _keepTransport;
 
     public override void _Ready()
     {
@@ -159,7 +188,52 @@ public sealed partial class GameRoot : Node2D
 
         try
         {
-            LoadGame();
+            if (_pendingLog is not null && _pendingStart is not null)
+            {
+                // Reconnect rebuild: adopt the fresh transport, build the world
+                // from the server seed and fast-forward through the command log.
+                _netTransport = _sharedTransport;
+                _sharedTransport = null;
+                _netServerHost = _pendingServerHost;
+                _netServerPort = _pendingServerPort;
+                _netLagMs = _pendingLagMs;
+                _netName = _pendingName;
+                NetMessage start = _pendingStart;
+                var rebuildLog = _pendingLog;
+                long rebuildTick = _pendingLogTick;
+                _pendingStart = null;
+                _pendingLog = null;
+                _keepTransport = false;
+                BuildWorld(start.MapKey, start.Seed, start, (rebuildLog, rebuildTick));
+                return;
+            }
+
+            if (_sharedTransport is not null)
+            {
+                // Rematch: back in the lobby on the same connection.
+                _netTransport = _sharedTransport;
+                _sharedTransport = null;
+                _netSlot = _pendingSlot;
+                _netRoomCode = _pendingRoomCode;
+                _lobbyIsHost = _pendingIsHost;
+                _netServerHost = _pendingServerHost;
+                _netServerPort = _pendingServerPort;
+                _netLagMs = _pendingLagMs;
+                _netName = _pendingName;
+                _keepTransport = false;
+                InitMenu();
+                _menuView?.ShowLobbyWaiting($"Room {_netRoomCode} - rematch lobby");
+                return;
+            }
+
+            string roleEnv = (OS.GetEnvironment("BP_NET_ROLE") ?? string.Empty).Trim().ToLowerInvariant();
+            if (roleEnv.Length > 0 || OS.GetEnvironment("BP_SKIP_MENU") == "1")
+            {
+                LoadGameLegacy();
+                return;
+            }
+
+            InitMenu();
         }
         catch (Exception ex)
         {
@@ -171,16 +245,47 @@ public sealed partial class GameRoot : Node2D
         }
     }
 
-    private void LoadGame()
+    /// <summary>Env-driven entry (BP_NET_ROLE / BP_SKIP_MENU), used by smoke tests.</summary>
+    private void LoadGameLegacy()
+    {
+        string mapKey = EnvMapKey();
+        _netRole = (OS.GetEnvironment("BP_NET_ROLE") ?? string.Empty).Trim().ToLowerInvariant();
+        if (_netRole is not ("host" or "join"))
+        {
+            if (_netRole!.Length > 0)
+                throw new InvalidOperationException("BP_NET_ROLE must be 'host' or 'join'.");
+            _netRole = null;
+        }
+
+        if (_netRole is null)
+        {
+            BuildWorld(mapKey, null, null, null);
+            return;
+        }
+
+        NetMessage start = ConnectOnline(mapKey);
+        BuildWorld(start.MapKey, start.Seed, start, null);
+    }
+
+    private static string EnvMapKey()
+    {
+        string mapKey = (OS.GetEnvironment("BP_MAP") ?? string.Empty).Trim().ToLowerInvariant();
+        if (mapKey.Length == 0) mapKey = "iron_marches";
+        if (mapKey.Any(ch => !char.IsLetterOrDigit(ch) && ch != '_' && ch != '-'))
+            throw new InvalidOperationException($"Invalid BP_MAP name '{mapKey}'.");
+        return mapKey;
+    }
+
+    private void BuildWorld(
+        string mapKey,
+        ulong? seed,
+        NetMessage? startMessage,
+        (List<GameCommand> Log, long Tick)? rebuild)
     {
         string balanceJson = FileAccess.GetFileAsString("res://data/balance.json");
         if (string.IsNullOrWhiteSpace(balanceJson))
             throw new InvalidOperationException("Could not read res://data/balance.json.");
 
-        string mapKey = (OS.GetEnvironment("BP_MAP") ?? string.Empty).Trim().ToLowerInvariant();
-        if (mapKey.Length == 0) mapKey = "iron_marches";
-        if (mapKey.Any(ch => !char.IsLetterOrDigit(ch) && ch != '_' && ch != '-'))
-            throw new InvalidOperationException($"Invalid BP_MAP name '{mapKey}'.");
         string mapPath = $"res://data/maps/{mapKey}.json";
         string mapJson = FileAccess.GetFileAsString(mapPath);
         if (string.IsNullOrWhiteSpace(mapJson))
@@ -192,26 +297,15 @@ public sealed partial class GameRoot : Node2D
         _balanceHash = Hashes.Sha256Hex(FileAccess.GetFileAsBytes("res://data/balance.json"));
         _mapHash = Hashes.Sha256Hex(FileAccess.GetFileAsBytes(mapPath));
 
-        // Stage 2 online mode (env-driven until the Stage 3 lobby): connect and
-        // wait for the relay's Start message before creating the simulation, so
-        // both clients share the server-assigned seed, side and command delay.
-        _netRole = (OS.GetEnvironment("BP_NET_ROLE") ?? string.Empty).Trim().ToLowerInvariant();
-        if (_netRole is not ("host" or "join"))
-        {
-            if (_netRole!.Length > 0)
-                throw new InvalidOperationException("BP_NET_ROLE must be 'host' or 'join'.");
-            _netRole = null;
-        }
-        NetMessage? startMessage = _netRole is null
-            ? null
-            : ConnectOnline(balance.Seed, GameInfo.DefaultCommandDelayTicks);
         if (startMessage is not null)
         {
             _netSlot = startMessage.Slot;
             _localFaction = _netSlot == 0 ? Faction.Player : Faction.Enemy;
+            _netRoomCode = startMessage.RoomCode;
+            _netName = PlayerName(startMessage, _netSlot);
         }
 
-        _sim = new Simulation(balance, map, startMessage?.Seed);
+        _sim = new Simulation(balance, map, seed ?? startMessage?.Seed);
         if (startMessage is null && OS.GetEnvironment("BP_NO_AI") != "1")
         {
             AiProfile profile = (OS.GetEnvironment("BP_AI_PROFILE") ?? string.Empty)
@@ -308,6 +402,20 @@ public sealed partial class GameRoot : Node2D
         _orderMarkerView.Initialize(_projection);
         AddChild(_orderMarkerView);
 
+        if (rebuild is { } reconciliation)
+        {
+            // Reconnect rebuild: replay the server's command log from tick 0 so
+            // this client lands exactly on the shared state, then resume.
+            foreach (GameCommand command in reconciliation.Log)
+                _sim.ScheduleCommandAt(command.Tick, command);
+            for (long tick = 1; tick <= reconciliation.Tick; tick++)
+            {
+                _sim.Step();
+                AfterSimStep();
+            }
+            GD.Print($"[net] rebuilt to tick {_sim.TickCount} from {reconciliation.Log.Count} logged commands.");
+        }
+
         if (startMessage is not null && _netTransport is not null)
         {
             _netClient = new LockstepClientCore(
@@ -316,6 +424,7 @@ public sealed partial class GameRoot : Node2D
                 AfterStep = AfterSimStep,
                 OnDesync = OnNetDesync,
                 OnMatchEnd = OnNetMatchEnd,
+                OnLobbyState = OnNetLobbyState,
             };
             GD.Print($"[net] online as slot {_netSlot} ({_localFaction}); " +
                      $"delay {startMessage.CommandDelay} ticks, seed {startMessage.Seed}.");
@@ -473,6 +582,290 @@ public sealed partial class GameRoot : Node2D
         }
     }
 
+    // ------------------------------------------------------------- menu / lobby (Stage 3)
+
+    private void InitMenu()
+    {
+        _menuView = new MenuView { Name = "MenuView" };
+        AddChild(_menuView);
+        _menuView.SinglePlayerRequested += mapKey =>
+        {
+            _menuView.HideAll();
+            BuildWorld(mapKey, null, null, null);
+        };
+        _menuView.HostRequested += (name, address, mapKey) =>
+            StartOnlineFromMenu(isHost: true, name, address, null, mapKey);
+        _menuView.JoinRequested += (name, address, code, mapKey) =>
+            StartOnlineFromMenu(isHost: false, name, address, code, mapKey);
+        _menuView.ReadyPressed += () => _netTransport?.Send(NetMessage.Of(NetMsg.Ready));
+        _menuView.SidePressed += slot =>
+        {
+            NetMessage message = NetMessage.Of(NetMsg.SidePick);
+            message.Slot = slot;
+            _netTransport?.Send(message);
+        };
+        _menuView.MapChanged += mapKey =>
+        {
+            if (_sim is not null || !_lobbyIsHost) return;
+            _netTransport?.Send(new NetMessage
+            {
+                Type = NetMsg.SetMap,
+                MapKey = mapKey,
+                MapHash = HashOfMapFile(mapKey),
+            });
+        };
+        _menuView.LeavePressed += LeaveLobby;
+        _menuView.ShowMenu();
+    }
+
+    private void StartOnlineFromMenu(
+        bool isHost, string name, string address, string? roomCode, string mapKey)
+    {
+        _netTransport?.Dispose();
+        _netTransport = null;
+        _netClient = null;
+        _lobbyIsHost = isHost;
+        _netName = name.Length > 0 ? name : "Player";
+        (_netServerHost, _netServerPort) = ParseServerSpec(address);
+        _netLagMs = int.TryParse(OS.GetEnvironment("BP_LAG_MS"), out int lag)
+            ? Math.Max(0, lag)
+            : 0;
+        string balanceHash = BalanceHashFile();
+        string mapHash = HashOfMapFile(mapKey);
+
+        try
+        {
+            _netTransport = OpenTransport(_netServerHost, _netServerPort, _netLagMs);
+        }
+        catch (Exception ex)
+        {
+            _menuView?.SetStatus($"Could not connect to {_netServerHost}:{_netServerPort} ({ex.Message}).");
+            return;
+        }
+
+        _balanceHash = balanceHash;
+        _mapHash = mapHash;
+        _mapKey = mapKey;
+        _netTransport.Send(NetMessage.Hello(
+            _netName, GameInfo.Version, balanceHash, mapHash, mapKey));
+        if (isHost)
+        {
+            int delay = int.TryParse(OS.GetEnvironment("BP_CMD_DELAY"), out int parsedDelay)
+                ? Math.Clamp(parsedDelay, 0, 20)
+                : GameInfo.DefaultCommandDelayTicks;
+            _netTransport.Send(new NetMessage
+            {
+                Type = NetMsg.CreateRoom,
+                GameVersion = GameInfo.Version,
+                BalanceHash = balanceHash,
+                MapHash = mapHash,
+                MapKey = mapKey,
+                Seed = 0, // server assigns at match start
+                CommandDelay = delay,
+            });
+            _menuView?.ShowLobbyWaiting("Creating room...");
+        }
+        else
+        {
+            string code = (roomCode ?? string.Empty).Trim().ToUpperInvariant();
+            if (code.Length == 0)
+            {
+                _menuView?.SetStatus("Enter a room code to join.");
+                return;
+            }
+            _netTransport.Send(new NetMessage
+            {
+                Type = NetMsg.JoinRoom,
+                RoomCode = code,
+                MapKey = mapKey,
+                MapHash = mapHash,
+            });
+            _netTransport.Send(NetMessage.Of(NetMsg.Ready));
+            _menuView?.ShowLobbyWaiting($"Joining room {code}...");
+        }
+    }
+
+    private void LeaveLobby()
+    {
+        _netTransport?.Dispose();
+        _netTransport = null;
+        _netClient = null;
+        _netSlot = -1;
+        _menuView?.ShowMenu();
+        _menuView?.SetStatus("Left the room.");
+    }
+
+    private void PollPreGame()
+    {
+        if (_netTransport is null) return;
+        while (_netTransport.TryReceive(out NetMessage message))
+        {
+            switch (message.Type)
+            {
+                case NetMsg.RoomCreated:
+                    _netRoomCode = message.RoomCode;
+                    _netSlot = message.Slot;
+                    _menuView?.SetStatus(
+                        $"Room {message.RoomCode} created - waiting for the opponent. Press Ready when set.");
+                    break;
+                case NetMsg.LobbyState:
+                    _netSlot = message.Slot;
+                    _netRoomCode = message.RoomCode;
+                    _menuView?.SetLobby(
+                        message.RoomCode,
+                        message.PlayerNames.ToArray(),
+                        message.Ready.ToArray(),
+                        message.MapKey,
+                        _lobbyIsHost,
+                        message.Slot);
+                    break;
+                case NetMsg.Start:
+                    _netSlot = message.Slot;
+                    _netRoomCode = message.RoomCode;
+                    _menuView?.HideAll();
+                    BuildWorld(message.MapKey, message.Seed, message, null);
+                    break;
+                case NetMsg.Error:
+                    _menuView?.SetStatus(message.Message);
+                    break;
+            }
+        }
+    }
+
+    private void OnNetLobbyState(NetMessage message)
+    {
+        if (message.Reason != "rematch") return;
+        // Both players asked for a rematch: return to the lobby on the same
+        // connection (the world is rebuilt when the next Start arrives).
+        _sharedTransport = _netTransport;
+        _pendingSlot = _netSlot;
+        _pendingRoomCode = _netRoomCode;
+        _pendingIsHost = _lobbyIsHost;
+        _pendingServerHost = _netServerHost;
+        _pendingServerPort = _netServerPort;
+        _pendingLagMs = _netLagMs;
+        _pendingName = _netName;
+        _keepTransport = true;
+        GetTree().ReloadCurrentScene();
+    }
+
+    // ------------------------------------------------------------- reconnect (Stage 3)
+
+    private void BeginReconnect()
+    {
+        _reconnecting = true;
+        _reconnectElapsed = 0;
+        _reconnectNextTryAt = 0;
+        _reconnectWaiting = false;
+        _reconnectStart = null;
+        _reconnectLog = null;
+        ShowNotice("Connection lost - reconnecting (90 s grace)...", NoticeColor, 6.0);
+    }
+
+    private void UpdateReconnect(double delta)
+    {
+        _reconnectElapsed += delta;
+        if (_reconnectElapsed > 95)
+        {
+            _netTransport?.Dispose();
+            _netTransport = null;
+            _netClient = null;
+            _reconnecting = false;
+            GetTree().ReloadCurrentScene();
+            return;
+        }
+
+        if (_reconnectWaiting)
+        {
+            PollReconnectTransport();
+            return;
+        }
+        if (_reconnectElapsed < _reconnectNextTryAt) return;
+        TryStartReconnectAttempt();
+    }
+
+    private void TryStartReconnectAttempt()
+    {
+        _netTransport?.Dispose();
+        _reconnectStart = null;
+        _reconnectLog = null;
+        try
+        {
+            IMessageTransport transport = new TcpClientTransport(
+                _netServerHost, _netServerPort, connectTimeoutMs: 3000);
+            if (_netLagMs > 0)
+                transport = new TimedLagTransport(transport, _netLagMs);
+            _netTransport = transport;
+            transport.Send(NetMessage.Hello(
+                _netName, GameInfo.Version, _balanceHash, _mapHash, _mapKey));
+            transport.Send(new NetMessage
+            {
+                Type = NetMsg.Reconnect,
+                RoomCode = _netRoomCode,
+                Slot = _netSlot,
+                Name = _netName,
+            });
+            _reconnectWaiting = true;
+            _reconnectWaitUntil = _reconnectElapsed + 6;
+        }
+        catch (Exception ex)
+        {
+            _reconnectNextTryAt = _reconnectElapsed + 2;
+            ShowNotice($"Reconnect failed ({ex.Message}) - retrying...", NoticeColor, 3.0);
+        }
+    }
+
+    private void PollReconnectTransport()
+    {
+        if (_netTransport is null)
+        {
+            _reconnectWaiting = false;
+            return;
+        }
+        while (_netTransport.TryReceive(out NetMessage message))
+        {
+            switch (message.Type)
+            {
+                case NetMsg.Start:
+                    _reconnectStart = message;
+                    break;
+                case NetMsg.LogReplay:
+                    _reconnectLog = new List<GameCommand>(message.Commands);
+                    _reconnectLogTick = message.Tick;
+                    break;
+                case NetMsg.Error:
+                    _reconnectWaiting = false;
+                    _reconnectNextTryAt = _reconnectElapsed + 2;
+                    ShowNotice($"Reconnect rejected: {message.Message}", NoticeColor, 4.0);
+                    return;
+            }
+        }
+
+        if (_reconnectStart is not null && _reconnectLog is not null)
+        {
+            _sharedTransport = _netTransport;
+            _pendingStart = _reconnectStart;
+            _pendingLog = _reconnectLog;
+            _pendingLogTick = _reconnectLogTick;
+            _pendingServerHost = _netServerHost;
+            _pendingServerPort = _netServerPort;
+            _pendingLagMs = _netLagMs;
+            _pendingName = _netName;
+            _keepTransport = true;
+            _reconnecting = false;
+            GetTree().ReloadCurrentScene();
+            return;
+        }
+
+        if (_reconnectElapsed >= _reconnectWaitUntil)
+        {
+            _reconnectWaiting = false;
+            _reconnectNextTryAt = _reconnectElapsed + 2;
+            _netTransport?.Dispose();
+            _netTransport = null;
+        }
+    }
+
     // ------------------------------------------------------------- online (Stage 2)
 
     private static string PlayerName(NetMessage start, int slot) =>
@@ -484,39 +877,67 @@ public sealed partial class GameRoot : Node2D
     /// Connects to the relay and waits (Stage 2 has no lobby yet) for the Start
     /// message carrying the shared seed, side assignment and command delay.
     /// </summary>
-    private NetMessage ConnectOnline(ulong defaultSeed, int defaultDelay)
-    {
-        string spec = (OS.GetEnvironment("BP_SERVER") ?? string.Empty).Trim();
-        if (spec.Length == 0) spec = "127.0.0.1:5055";
-        string[] parts = spec.Split(':');
-        string host = parts[0];
-        int port = parts.Length > 1 && int.TryParse(parts[^1], out int parsed) ? parsed : 5055;
+    private static string HashOfResFile(string resPath) =>
+        Hashes.Sha256Hex(FileAccess.GetFileAsBytes(resPath));
 
+    private static string BalanceHashFile() => HashOfResFile("res://data/balance.json");
+
+    private static string HashOfMapFile(string mapKey) =>
+        HashOfResFile($"res://data/maps/{mapKey}.json");
+
+    private static (string Host, int Port) ParseServerSpec(string spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec)) spec = "127.0.0.1:5055";
+        string[] parts = spec.Split(':');
+        string host = parts[0].Trim().Length > 0 ? parts[0].Trim() : "127.0.0.1";
+        int port = parts.Length > 1 && int.TryParse(parts[^1], out int parsed) ? parsed : 5055;
+        return (host, port);
+    }
+
+    private IMessageTransport OpenTransport(string host, int port, int lagMs)
+    {
         IMessageTransport transport = new TcpClientTransport(host, port);
-        int lagMs = int.TryParse(OS.GetEnvironment("BP_LAG_MS"), out int lag) ? Math.Max(0, lag) : 0;
-        if (lagMs > 0)
-            transport = new TimedLagTransport(transport, lagMs);
+        return lagMs > 0 ? new TimedLagTransport(transport, lagMs) : transport;
+    }
+
+    /// <summary>Legacy env-driven handshake (BP_NET_ROLE): blocking until Start.</summary>
+    private NetMessage ConnectOnline(string preferredMapKey)
+    {
+        (string host, int port) = ParseServerSpec(OS.GetEnvironment("BP_SERVER") ?? string.Empty);
+        _netServerHost = host;
+        _netServerPort = port;
+        _netLagMs = int.TryParse(OS.GetEnvironment("BP_LAG_MS"), out int lagParsed)
+            ? Math.Max(0, lagParsed)
+            : 0;
+        string balanceHash = BalanceHashFile();
+        string mapHash = HashOfMapFile(preferredMapKey);
+        _balanceHash = balanceHash;
+        _mapHash = mapHash;
+        _mapKey = preferredMapKey;
+
+        IMessageTransport transport = OpenTransport(host, port, _netLagMs);
         _netTransport = transport;
 
         string name = (OS.GetEnvironment("BP_NAME") ?? string.Empty).Trim();
         if (name.Length == 0) name = _netRole == "host" ? "Host" : "Guest";
-        transport.Send(NetMessage.Hello(name, GameInfo.Version, _balanceHash, _mapHash, _mapKey));
+        _netName = name;
+        transport.Send(NetMessage.Hello(name, GameInfo.Version, balanceHash, mapHash, preferredMapKey));
 
         if (_netRole == "host")
         {
             ulong seed = ulong.TryParse(OS.GetEnvironment("BP_SEED"), out ulong parsedSeed)
                 ? parsedSeed
-                : defaultSeed;
+                : 0;
             int delay = int.TryParse(OS.GetEnvironment("BP_CMD_DELAY"), out int parsedDelay)
                 ? Math.Clamp(parsedDelay, 0, 20)
-                : defaultDelay;
+                : GameInfo.DefaultCommandDelayTicks;
             transport.Send(new NetMessage
             {
                 Type = NetMsg.CreateRoom,
                 GameVersion = GameInfo.Version,
-                BalanceHash = _balanceHash,
-                MapHash = _mapHash,
-                MapKey = _mapKey,
+                BalanceHash = balanceHash,
+                MapHash = mapHash,
+                MapKey = preferredMapKey,
                 Seed = seed,
                 CommandDelay = delay,
             });
@@ -526,11 +947,18 @@ public sealed partial class GameRoot : Node2D
             string roomCode = (OS.GetEnvironment("BP_ROOM") ?? string.Empty).Trim().ToUpperInvariant();
             if (roomCode.Length == 0)
                 throw new InvalidOperationException("BP_ROOM must contain the 4-character room code to join.");
-            transport.Send(new NetMessage { Type = NetMsg.JoinRoom, RoomCode = roomCode });
+            transport.Send(new NetMessage
+            {
+                Type = NetMsg.JoinRoom,
+                RoomCode = roomCode,
+                MapKey = preferredMapKey,
+                MapHash = mapHash,
+            });
+            transport.Send(NetMessage.Of(NetMsg.Ready));
         }
 
         NetMessage? start = null;
-        long deadline = System.Environment.TickCount64 + 15000;
+        long deadline = System.Environment.TickCount64 + 30000;
         while (start is null && System.Environment.TickCount64 < deadline)
         {
             while (transport.TryReceive(out NetMessage message))
@@ -539,6 +967,7 @@ public sealed partial class GameRoot : Node2D
                 {
                     case NetMsg.RoomCreated:
                         GD.Print($"[net] room code {message.RoomCode} - waiting for the opponent to join.");
+                        transport.Send(NetMessage.Of(NetMsg.Ready));
                         break;
                     case NetMsg.Start:
                         start = message;
@@ -603,12 +1032,19 @@ public sealed partial class GameRoot : Node2D
 
     public override void _ExitTree()
     {
-        _netTransport?.Dispose();
+        if (!_keepTransport)
+            _netTransport?.Dispose();
+        _keepTransport = false;
     }
 
     public override void _Process(double delta)
     {
-        if (_sim is null || _projection is null || _hud is null || _clock is null)
+        if (_sim is null)
+        {
+            PollPreGame();
+            return;
+        }
+        if (_projection is null || _hud is null || _clock is null)
             return;
 
         int steps;
@@ -616,12 +1052,27 @@ public sealed partial class GameRoot : Node2D
         {
             // Online: the simulation advances only as far as server ticks that
             // have arrived. Ping every 2 s for the HUD readout.
-            steps = _netClient.Poll();
+            if (!_reconnecting && _netTransport is not null && !_netTransport.IsConnected &&
+                _netClient.MatchEndMessage is null && !_netClient.Desynced)
+            {
+                BeginReconnect();
+            }
+
+            if (_reconnecting)
+            {
+                UpdateReconnect(delta);
+                steps = 0;
+            }
+            else
+            {
+                steps = _netClient.Poll();
+            }
             _netPingTimer += delta;
             if (_netPingTimer >= 2.0)
             {
                 _netPingTimer = 0;
-                _netClient.SendPing();
+                if (!_reconnecting)
+                    _netClient.SendPing();
             }
         }
         else
@@ -687,6 +1138,8 @@ public sealed partial class GameRoot : Node2D
         UpdateNotice(delta);
         UpdateViewFocus();
         _hud.SetClockState(_clock.IsPaused, _clock.SpeedIndex);
+        if (_netClient is not null)
+            _hud.SetClockState(_netClient.Paused, 0);
 
         // HUD text only changes on sim ticks or camera moves; refreshing it at
         // render rate was measurable during fights.
@@ -705,7 +1158,11 @@ public sealed partial class GameRoot : Node2D
             {
                 _hud.SetNetText(
                     $"online · ping {(_netClient.PingMs >= 0 ? _netClient.PingMs + " ms" : "?")} · " +
-                    $"tick {_sim.TickCount}/{_netClient.ServerTick}");
+                    $"tick {_sim.TickCount}/{_netClient.ServerTick}" +
+                    (_netClient.Paused ? " · PAUSED" : string.Empty) +
+                    (_netSlot >= 0 && _netSlot < _netClient.PausesLeft.Count
+                        ? $" · pauses {_netClient.PausesLeft[_netSlot]}"
+                        : string.Empty));
             }
         }
         UpdateBattleHover();
@@ -887,7 +1344,10 @@ public sealed partial class GameRoot : Node2D
         if (_clock is null || _hud is null) return;
         if (_netClient is not null)
         {
-            ShowNotice("Pauses are controlled by the server in online play.", NoticeColor, 1.8);
+            if (_netClient.Paused)
+                _netClient.SendPauseRequest(false, 0);
+            else
+                _netClient.SendPauseRequest(true, 60);
             return;
         }
 
@@ -4719,6 +5179,14 @@ public sealed partial class GameRoot : Node2D
 
     private void RestartMatch()
     {
+        if (_netClient is not null)
+        {
+            _netClient.SendRematchRequest();
+            ShowNotice("Rematch requested - waiting for the opponent...", ConfirmColor, 3.0);
+            RefreshDebugText();
+            return;
+        }
+
         if (!_replaySaved) SaveReplayNow(manual: true);
         GetTree().ReloadCurrentScene();
     }

@@ -90,10 +90,12 @@ public sealed class NetLockstepTests
 
     private sealed class RelayHarness
     {
+        private static int _seedCounter = 1000;
         public RelayServerCore Core { get; } = new(new RelayOptions
         {
             CommandDelayTicks = 3,
             MaxLeadTicks = 1000,
+            SeedFactory = () => (ulong)(++_seedCounter),
         });
         public int Host;
         public int Guest;
@@ -119,13 +121,17 @@ public sealed class NetLockstepTests
             harness.Code = created.Single(o => o.Message.Type == NetMsg.RoomCreated).Message.RoomCode;
 
             harness.Deliver(harness.Guest, NetMessage.Hello("Guest", "v1", "bal", "maph", "testmap"));
-            var joined = harness.Deliver(harness.Guest, new NetMessage
+            harness.Deliver(harness.Guest, new NetMessage
             {
                 Type = NetMsg.JoinRoom,
                 RoomCode = harness.Code,
             });
-            harness.HostStart = joined.Single(o => o.ConnectionId == harness.Host).Message;
-            harness.GuestStart = joined.Single(o => o.ConnectionId == harness.Guest).Message;
+            harness.Deliver(harness.Host, NetMessage.Of(NetMsg.Ready));
+            var started = harness.Deliver(harness.Guest, NetMessage.Of(NetMsg.Ready));
+            harness.HostStart = started.Single(o => o.ConnectionId == harness.Host &&
+                o.Message.Type == NetMsg.Start).Message;
+            harness.GuestStart = started.Single(o => o.ConnectionId == harness.Guest &&
+                o.Message.Type == NetMsg.Start).Message;
             return harness;
         }
 
@@ -245,6 +251,8 @@ public sealed class NetLockstepTests
         string code = created.Single(o => o.Message.Type == NetMsg.RoomCreated).Message.RoomCode;
         Send(b, NetMessage.Hello("B", "v1", "bal", "maph", "testmap"));
         core.Handle(b, new NetMessage { Type = NetMsg.JoinRoom, RoomCode = code }).ToList();
+        core.Handle(a, NetMessage.Of(NetMsg.Ready)).ToList();
+        core.Handle(b, NetMessage.Of(NetMsg.Ready)).ToList();
 
         // B never acks: the server may run at most MaxLeadTicks ahead of tick 0.
         int broadcast = 0;
@@ -299,10 +307,12 @@ public sealed class NetLockstepTests
     /// <summary>Routes client transports through a RelayServerCore with tick lag.</summary>
     private sealed class Hub
     {
+        private static int _seedCounter = 1000;
         public RelayServerCore Core { get; } = new(new RelayOptions
         {
             CommandDelayTicks = 3,
             MaxLeadTicks = 1000,
+            SeedFactory = () => (ulong)(++_seedCounter),
         });
 
         public sealed class Endpoint : IMessageTransport
@@ -399,6 +409,8 @@ public sealed class NetLockstepTests
         NetMessage? startA = null;
         NetMessage? startB = null;
         string? code = null;
+        bool hostReadied = false;
+        bool guestReadied = false;
         for (int i = 0; i < 500 && (startA is null || startB is null); i++)
         {
             hub.Step();
@@ -413,11 +425,19 @@ public sealed class NetLockstepTests
                 if (m.Type == NetMsg.Start) startB = m;
                 clientB.Handle(m);
             }
+            if (code is not null && !hostReadied)
+            {
+                transportA.Send(NetMessage.Of(NetMsg.Ready));
+                hostReadied = true;
+            }
             if (code is not null && startB is null && i == 3)
             {
                 transportB.Send(new NetMessage { Type = NetMsg.JoinRoom, RoomCode = code });
+                transportB.Send(NetMessage.Of(NetMsg.Ready));
+                guestReadied = true;
             }
         }
+        Assert.True(hostReadied && guestReadied);
         Assert.NotNull(startA);
         Assert.NotNull(startB);
         Assert.Empty(hub.Core.Desyncs);
@@ -496,6 +516,8 @@ public sealed class NetLockstepTests
         string? code = null;
         bool startedA = false;
         bool startedB = false;
+        bool hostReadied = false;
+        bool guestReadied = false;
         int squadA = simA.Squads.Single(s => s.Owner == Faction.Player).Id;
         int squadB = simB.Squads.Single(s => s.Owner == Faction.Enemy).Id;
         bool submitted = false;
@@ -515,10 +537,16 @@ public sealed class NetLockstepTests
                 clientB.Handle(m);
             }
 
-            if (code is not null && !startedB)
+            if (code is not null && !hostReadied)
+            {
+                transportA.Send(NetMessage.Of(NetMsg.Ready));
+                hostReadied = true;
+            }
+            if (code is not null && !startedB && !guestReadied)
             {
                 transportB.Send(new NetMessage { Type = NetMsg.JoinRoom, RoomCode = code });
-                code = null;
+                transportB.Send(NetMessage.Of(NetMsg.Ready));
+                guestReadied = true;
             }
 
             clientA.Pump();
@@ -554,5 +582,224 @@ public sealed class NetLockstepTests
         Assert.NotNull(clientA.MatchEndMessage);
         Assert.Equal(0, clientA.MatchEndMessage!.WinnerSlot);
         Assert.Equal("surrender", clientA.MatchEndMessage.Reason);
+    }
+
+    // ------------------------------------------------------------ stage 3: lobby
+
+    [Fact]
+    public void Lobby_StartsOnlyWhenBothPlayersAreReady()
+    {
+        var harness = new RelayHarness();
+        int host = harness.Core.RegisterConnection();
+        int guest = harness.Core.RegisterConnection();
+        harness.Deliver(host, NetMessage.Hello("Host", "v1", "bal", "maph", "testmap"));
+        string code = harness.Deliver(host, new NetMessage
+        {
+            Type = NetMsg.CreateRoom,
+            GameVersion = "v1", BalanceHash = "bal", MapHash = "maph", MapKey = "testmap", Seed = 5,
+        }).Single(o => o.Message.Type == NetMsg.RoomCreated).Message.RoomCode;
+        harness.Deliver(guest, NetMessage.Hello("Guest", "v1", "bal", "maph", "testmap"));
+        harness.Deliver(guest, new NetMessage { Type = NetMsg.JoinRoom, RoomCode = code });
+
+        // Joined but not ready: no ticks flow.
+        Assert.DoesNotContain(harness.Advance(3), o => o.Message.Type == NetMsg.Tick);
+
+        harness.Deliver(host, NetMessage.Of(NetMsg.Ready));
+        Assert.DoesNotContain(harness.Advance(2), o => o.Message.Type == NetMsg.Tick);
+
+        var started = harness.Deliver(guest, NetMessage.Of(NetMsg.Ready));
+        Assert.Equal(2, started.Count(o => o.Message.Type == NetMsg.Start));
+        Assert.Contains(harness.Advance(1), o => o.Message.Type == NetMsg.Tick);
+    }
+
+    [Fact]
+    public void Lobby_SidePickMovesAndConflictsAreRejected()
+    {
+        var harness = new RelayHarness();
+        int host = harness.Core.RegisterConnection();
+        harness.Deliver(host, NetMessage.Hello("Host", "v1", "bal", "maph", "testmap"));
+        string code = harness.Deliver(host, new NetMessage
+        {
+            Type = NetMsg.CreateRoom,
+            GameVersion = "v1", BalanceHash = "bal", MapHash = "maph", MapKey = "testmap", Seed = 5,
+        }).Single(o => o.Message.Type == NetMsg.RoomCreated).Message.RoomCode;
+
+        var picked = new NetMessage { Type = NetMsg.SidePick, Slot = 1 };
+        var outputs = harness.Deliver(host, picked);
+        Assert.Contains(outputs, o => o.Message.Type == NetMsg.LobbyState &&
+                                      o.ConnectionId == host && o.Message.Slot == 1);
+
+        int guest = harness.Core.RegisterConnection();
+        harness.Deliver(guest, NetMessage.Hello("Guest", "v1", "bal", "maph", "testmap"));
+        harness.Deliver(guest, new NetMessage { Type = NetMsg.JoinRoom, RoomCode = code });
+        var conflict = harness.Deliver(guest, new NetMessage { Type = NetMsg.SidePick, Slot = 1 });
+        Assert.Contains(conflict, o => o.Message.Type == NetMsg.Error);
+    }
+
+    [Fact]
+    public void Lobby_OnlyHostCanChangeTheMap()
+    {
+        var harness = new RelayHarness();
+        int host = harness.Core.RegisterConnection();
+        int guest = harness.Core.RegisterConnection();
+        harness.Deliver(host, NetMessage.Hello("Host", "v1", "bal", "maph", "testmap"));
+        string code = harness.Deliver(host, new NetMessage
+        {
+            Type = NetMsg.CreateRoom,
+            GameVersion = "v1", BalanceHash = "bal", MapHash = "maph", MapKey = "testmap", Seed = 5,
+        }).Single(o => o.Message.Type == NetMsg.RoomCreated).Message.RoomCode;
+        harness.Deliver(guest, NetMessage.Hello("Guest", "v1", "bal", "maph", "testmap"));
+        harness.Deliver(guest, new NetMessage { Type = NetMsg.JoinRoom, RoomCode = code });
+
+        var guestSet = harness.Deliver(guest, new NetMessage
+        {
+            Type = NetMsg.SetMap, MapKey = "other", MapHash = "otherhash",
+        });
+        Assert.DoesNotContain(guestSet, o => o.Message.Type == NetMsg.LobbyState &&
+                                             o.Message.MapKey == "other");
+
+        var hostSet = harness.Deliver(host, new NetMessage
+        {
+            Type = NetMsg.SetMap, MapKey = "other", MapHash = "otherhash",
+        });
+        Assert.Contains(hostSet, o => o.Message.Type == NetMsg.LobbyState &&
+                                      o.Message.MapKey == "other");
+    }
+
+    [Fact]
+    public void Pause_BudgetExpiryAndResume()
+    {
+        RelayHarness harness = RelayHarness.Started();
+
+        var pause = harness.Deliver(harness.Host, new NetMessage
+        {
+            Type = NetMsg.PauseRequest, Paused = true, PauseSeconds = 1,
+        });
+        Assert.Contains(pause, o => o.Message.Type == NetMsg.PauseState &&
+                                    o.Message.Paused && o.Message.PauseSlot == 0);
+        Assert.Equal(2, pause.First(o => o.Message.Type == NetMsg.PauseState).Message.PausesLeft[0]);
+
+        // Ticks stop while paused; the pause auto-expires after 1 s (10 ticks).
+        var during = harness.Advance(5);
+        Assert.DoesNotContain(during, o => o.Message.Type == NetMsg.Tick);
+        var resumed = harness.Advance(6);
+        Assert.Contains(resumed, o => o.Message.Type == NetMsg.PauseState && !o.Message.Paused);
+        Assert.Contains(harness.Advance(1), o => o.Message.Type == NetMsg.Tick);
+
+        // Burn the remaining pauses quickly (guest resumes each), then a 4th is refused.
+        for (int i = 0; i < 2; i++)
+        {
+            harness.Deliver(harness.Host, new NetMessage
+            {
+                Type = NetMsg.PauseRequest, Paused = true, PauseSeconds = 5,
+            });
+            var resume = harness.Deliver(harness.Guest, new NetMessage
+            {
+                Type = NetMsg.PauseRequest, Paused = false,
+            });
+            Assert.Contains(resume, o => o.Message.Type == NetMsg.PauseState && !o.Message.Paused);
+        }
+        var refused = harness.Deliver(harness.Host, new NetMessage
+        {
+            Type = NetMsg.PauseRequest, Paused = true, PauseSeconds = 5,
+        });
+        Assert.DoesNotContain(refused, o => o.Message.Type == NetMsg.PauseState && o.Message.Paused);
+        Assert.Contains(harness.Advance(1), o => o.Message.Type == NetMsg.Tick);
+    }
+
+    [Fact]
+    public void Disconnect_PausesThenForfeitsAfterGrace()
+    {
+        RelayHarness harness = RelayHarness.Started();
+        harness.Advance(3);
+
+        var outputs = harness.Core.Disconnect(harness.Guest);
+        Assert.Contains(outputs, o => o.ConnectionId == harness.Host &&
+                                      o.Message.Type == NetMsg.PauseState &&
+                                      o.Message.Paused && o.Message.DisconnectedSlot == 1);
+        Assert.DoesNotContain(harness.Advance(10), o => o.Message.Type == NetMsg.Tick);
+
+        var end = harness.Advance(1000);
+        Assert.Contains(end, o => o.Message.Type == NetMsg.MatchEnd &&
+                                      o.Message.WinnerSlot == 0 &&
+                                      o.Message.Reason == "forfeit");
+    }
+
+    [Fact]
+    public void Reconnect_ReceivesStartAndFullCommandLog()
+    {
+        RelayHarness harness = RelayHarness.Started();
+        harness.Submit(harness.Host, Move(Faction.Player, 1, H(3, 0)));
+        harness.Submit(harness.Guest, Move(Faction.Enemy, 2, H(4, 0)));
+        harness.Advance(10);
+
+        harness.Core.Disconnect(harness.Guest);
+        int rejoined = harness.Core.RegisterConnection();
+        harness.Deliver(rejoined, NetMessage.Hello("Guest", "v1", "bal", "maph", "testmap"));
+        var outputs = harness.Deliver(rejoined, new NetMessage
+        {
+            Type = NetMsg.Reconnect,
+            RoomCode = harness.Code,
+            Slot = 1,
+            Name = "Guest",
+        });
+
+        NetMessage start = outputs.Single(o => o.Message.Type == NetMsg.Start).Message;
+        Assert.Equal(1, start.Slot);
+        Assert.Equal(99UL, start.Seed);
+        NetMessage log = outputs.Single(o => o.Message.Type == NetMsg.LogReplay).Message;
+        Assert.Equal(2, log.Commands.Count);
+        Assert.True(log.Tick >= 10);
+
+        // The room resumes ticking for both connections.
+        var ticks = harness.Advance(2);
+        Assert.Contains(ticks, o => o.ConnectionId == rejoined && o.Message.Type == NetMsg.Tick);
+        Assert.Contains(ticks, o => o.ConnectionId == harness.Host && o.Message.Type == NetMsg.Tick);
+    }
+
+    [Fact]
+    public void Rematch_ResetsRoomToLobbyWithFreshSeed()
+    {
+        RelayHarness harness = RelayHarness.Started();
+        harness.Submit(harness.Host, Move(Faction.Player, 1, H(3, 0)));
+        harness.Advance(5);
+        harness.Deliver(harness.Guest, NetMessage.Of(NetMsg.Surrender));
+
+        var firstRequest = harness.Deliver(harness.Host, NetMessage.Of(NetMsg.RematchRequest));
+        Assert.DoesNotContain(firstRequest, o => o.Message.Type == NetMsg.LobbyState);
+
+        var reset = harness.Deliver(harness.Guest, NetMessage.Of(NetMsg.RematchRequest));
+        Assert.Equal(2, reset.Count(o => o.Message.Type == NetMsg.LobbyState &&
+                                         o.Message.Reason == "rematch"));
+        Assert.Empty(harness.Core.CommandLog(harness.Code));
+        Assert.DoesNotContain(harness.Advance(2), o => o.Message.Type == NetMsg.Tick);
+
+        harness.Deliver(harness.Host, NetMessage.Of(NetMsg.Ready));
+        var started = harness.Deliver(harness.Guest, NetMessage.Of(NetMsg.Ready));
+        NetMessage start = started.First(o => o.Message.Type == NetMsg.Start).Message;
+        Assert.True(start.Seed > 1000, $"seed {start.Seed}");
+    }
+
+    [Fact]
+    public void Client_PauseBlocksSteppingUntilResumed()
+    {
+        Simulation template = TestData.MakeSimulation(new[] { new string('G', 10) });
+        var sim = new Simulation(TestData.Balance, template.Map, seed: 5);
+        (MemoryTransport clientSide, MemoryTransport peer) = MemoryTransport.CreatePair();
+        var host = new SimHost(sim);
+        var core = new LockstepClientCore(host, clientSide, 0);
+
+        peer.Send(new NetMessage { Type = NetMsg.Tick, Tick = 1 });
+        Assert.Equal(1, core.Poll());
+        Assert.Equal(1, sim.TickCount);
+
+        peer.Send(new NetMessage { Type = NetMsg.PauseState, Paused = true, PauseSlot = 1 });
+        peer.Send(new NetMessage { Type = NetMsg.Tick, Tick = 2 });
+        Assert.Equal(0, core.Poll());
+        Assert.Equal(1, sim.TickCount);
+
+        peer.Send(new NetMessage { Type = NetMsg.PauseState, Paused = false });
+        Assert.Equal(1, core.Poll());
+        Assert.Equal(2, sim.TickCount);
     }
 }
