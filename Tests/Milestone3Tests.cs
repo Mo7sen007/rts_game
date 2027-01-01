@@ -126,11 +126,11 @@ public sealed class Milestone3Tests
         BuildingDef warehouse = Balance.Buildings["warehouse"];
 
         // Reach is scaled by supply.reachScalePermille (400): warehouse 16 -> 6.4 hexes.
-        HashSet<Hex> full = supply.ComputeField(warehouse, H(10, 10), 500);
+        HashSet<Hex> full = supply.ComputeField(warehouse, H(10, 10), warehouse.FoodStock);
         Assert.Contains(H(16, 10), full);   // 6 grass steps (budget 6.4)
         Assert.DoesNotContain(H(17, 10), full); // 7 grass steps
 
-        HashSet<Hex> half = supply.ComputeField(warehouse, H(10, 10), 250);
+        HashSet<Hex> half = supply.ComputeField(warehouse, H(10, 10), warehouse.FoodStock / 2);
         Assert.Contains(H(13, 10), half);   // 3 steps, budget 3.2
         Assert.DoesNotContain(H(14, 10), half); // 4 steps
 
@@ -149,7 +149,7 @@ public sealed class Milestone3Tests
         var supply = new SupplySystem(map, Balance);
         BuildingDef depot = Balance.Buildings["depot"]; // reach 10 -> scaled 4.0: budget 4 000 at full stock
 
-        HashSet<Hex> field = supply.ComputeField(depot, H(0, 10), 200);
+        HashSet<Hex> field = supply.ComputeField(depot, H(0, 10), depot.FoodStock);
         Assert.Contains(H(6, 10), field);    // 6 road steps * 0.6 = 3.6 (open ground would only reach 4)
         Assert.DoesNotContain(H(7, 10), field); // 7 * 0.6 = 4.2, over budget
     }
@@ -224,7 +224,7 @@ public sealed class Milestone3Tests
 
         Assert.Equal(previewField, actualField);
         Assert.Equal(building.IsLinked, preview.Linked);
-        Assert.Equal(520, building.FoodStock);
+        Assert.Equal(650, building.FoodStock);
     }
 
     [Fact]

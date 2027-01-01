@@ -359,7 +359,7 @@ public sealed class Stage3Tests
         // 14 road segments (14 s) and a 60 s warehouse.
         for (int i = 0; i < 600; i++) sim.Step();
         Assert.True(warehouse!.IsComplete);
-        warehouse.AddFood(500);
+        warehouse.AddFood(650);
         sim.Step();
         // The tick above may not have recomputed (stock changed outside the sim loop);
         // force a recompute by spending food through a recalc.
@@ -605,7 +605,7 @@ public sealed class Stage3Tests
         for (int i = 0; i < 2000; i++) fullSim.Step(); // fill the farm buffer to 120
         Assert.Equal(120, fullFarm.Buffer);
         for (int i = 0; i < 2000; i++) fullSim.Step();
-        fullTown.AddFood(520); // 300 + 520 = 820 / 820, no free space
+        fullTown.AddFood(725); // 300 + 725 = 1025 / 1025, no free space
         Assert.True(fullSim.TryCreateShipment(Faction.Player, RouteEndpoint.FromExtractor(fullFarm.Id), fullTown.Id,
             1, ShipmentPriority.Normal, CutPolicy.Detour, Array.Empty<Hex>(), out Shipment? fullShipment, out _));
 
@@ -1061,16 +1061,17 @@ public sealed class Stage3Tests
     public void Alert_StockLowFiresOnCrossingTheLowMarkAndOnlyRearmsAboveTheHighMark()
     {
         var sim = TestData.MakeSimulation(GrassRow(10));
-        Building town = sim.Buildings.Single(b => b.Def.Key == "town"); // 300/820
+        Building town = sim.Buildings.Single(b => b.Def.Key == "town"); // 300/1025
 
+        town.AddFood(50); // 350/1025 arms the low-stock guard
         sim.Step();
         Assert.DoesNotContain(sim.Alerts, a => a.Kind == AlertKind.StockLow);
 
-        town.ConsumeFood(140); // 160 / 820, below 20%
+        town.ConsumeFood(150); // 200 / 1025, below 20%
         sim.Step();
         Alert first = Assert.Single(sim.Alerts, a => a.Kind == AlertKind.StockLow);
         Assert.Contains("Capital", first.Text);
-        Assert.Contains("160/820", first.Text);
+        Assert.Contains("200/1025", first.Text);
         Assert.Equal(town.Position, first.Position);
 
         // Staying low does not re-alert.
@@ -1079,9 +1080,9 @@ public sealed class Stage3Tests
         Assert.Single(sim.Alerts, a => a.Kind == AlertKind.StockLow);
 
         // Climbing above 30% rearms the alert, and dropping low again fires a new one.
-        town.AddFood(100); // 260 / 820
+        town.AddFood(150); // 340 / 1025
         sim.Step();
-        town.ConsumeFood(100); // 160 / 820
+        town.ConsumeFood(140); // 200 / 1025
         sim.Step();
         Assert.Equal(2, sim.Alerts.Count(a => a.Kind == AlertKind.StockLow));
     }

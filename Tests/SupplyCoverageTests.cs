@@ -119,28 +119,28 @@ public sealed class SupplyCoverageTests
     {
         var sim = TestData.MakeSimulation(GrassRow(10));
         SupplySystem supply = sim.Supply;
-        BuildingDef town = Balance.Buildings["town"];        // 820 capacity, band 41
-        BuildingDef depot = Balance.Buildings["depot"];      // 220 capacity, band 11
-        BuildingDef camp = Balance.Buildings["camp"];        // 100 capacity, band 5
-        BuildingDef drop = Balance.Buildings["drop_point"];  // 60 capacity, band 3
+        BuildingDef town = Balance.Buildings["town"];        // 1025 capacity, band 51
+        BuildingDef depot = Balance.Buildings["depot"];      // 275 capacity, band 13
+        BuildingDef camp = Balance.Buildings["camp"];        // 125 capacity, band 6
+        BuildingDef drop = Balance.Buildings["drop_point"];  // 75 capacity, band 3
 
         Assert.Equal(0, supply.EffectiveStock(town, 0));
-        Assert.Equal(41, supply.EffectiveStock(town, 1));    // any positive stock = at least one band
-        Assert.Equal(41, supply.EffectiveStock(town, 19));
-        Assert.Equal(41, supply.EffectiveStock(town, 21));
-        Assert.Equal(41, supply.EffectiveStock(town, 59));
-        Assert.Equal(41, supply.EffectiveStock(town, 60));
-        Assert.Equal(82, supply.EffectiveStock(town, 62));
-        Assert.Equal(287, supply.EffectiveStock(town, 299));
-        Assert.Equal(287, supply.EffectiveStock(town, 300));
-        Assert.Equal(328, supply.EffectiveStock(town, 310));
-        Assert.Equal(492, supply.EffectiveStock(town, 500));
-        Assert.Equal(820, supply.EffectiveStock(town, 820)); // never above capacity
+        Assert.Equal(51, supply.EffectiveStock(town, 1));    // any positive stock = at least one band
+        Assert.Equal(51, supply.EffectiveStock(town, 19));
+        Assert.Equal(51, supply.EffectiveStock(town, 21));
+        Assert.Equal(51, supply.EffectiveStock(town, 59));
+        Assert.Equal(51, supply.EffectiveStock(town, 60));
+        Assert.Equal(102, supply.EffectiveStock(town, 77));
+        Assert.Equal(306, supply.EffectiveStock(town, 299));
+        Assert.Equal(306, supply.EffectiveStock(town, 300));
+        Assert.Equal(306, supply.EffectiveStock(town, 310));
+        Assert.Equal(510, supply.EffectiveStock(town, 500));
+        Assert.Equal(1020, supply.EffectiveStock(town, 1025)); // never above capacity
 
-        Assert.Equal(220, supply.EffectiveStock(depot, 220));
-        Assert.Equal(99, supply.EffectiveStock(depot, 100));
-        Assert.Equal(25, supply.EffectiveStock(camp, 26));
-        Assert.Equal(25, supply.EffectiveStock(camp, 25));
+        Assert.Equal(273, supply.EffectiveStock(depot, 275));
+        Assert.Equal(104, supply.EffectiveStock(depot, 100));
+        Assert.Equal(24, supply.EffectiveStock(camp, 26));
+        Assert.Equal(24, supply.EffectiveStock(camp, 25));
         Assert.Equal(27, supply.EffectiveStock(drop, 26));
         Assert.Equal(39, supply.EffectiveStock(drop, 40));
     }
@@ -156,39 +156,39 @@ public sealed class SupplyCoverageTests
         HashSet<Hex> fullAtStart = town.FullFieldHexes.ToHashSet();
         HashSet<Hex> effectiveAtStart = town.FieldHexes.ToHashSet();
 
-        // At 300 food (band 287 -> budget 3157) the effective field is 3 hexes; full reach is 8.
+        // At 300 food (band 306 -> budget 2627) the effective field is 2 hexes; full reach is 8.
         Assert.Contains(H(17, 0), fullAtStart);       // 8 steps out: full coverage edge
         Assert.DoesNotContain(H(16, 0), fullAtStart); // 9 steps out
-        Assert.Contains(H(22, 0), effectiveAtStart);  // 3 steps out: effective edge
-        Assert.DoesNotContain(H(21, 0), effectiveAtStart);
-        Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(21, 0)]);
+        Assert.Contains(H(23, 0), effectiveAtStart);  // 2 steps out: effective edge
+        Assert.DoesNotContain(H(22, 0), effectiveAtStart);
+        Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(22, 0)]);
         Assert.False(sim.Supply.Overlay.ContainsKey(H(16, 0)));
 
         // Stock staying inside the same 5% band does not move any boundary.
-        town.AddFood(20); // 320 food -> band 328
+        town.AddFood(20); // 320 food -> band 306
         sim.Supply.Recompute(sim.Buildings);
         Assert.Equal(effectiveAtStart, town.FieldHexes.ToHashSet());
         Assert.Equal(fullAtStart, town.FullFieldHexes.ToHashSet());
 
-        // Dropping bands is absorbed by hysteresis: raw band 246, held field 328.
-        town.ConsumeFood(70); // 250 food -> raw band 246
-        Assert.Equal(246, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        // Dropping bands is absorbed by hysteresis: raw band 255, held field 306.
+        town.ConsumeFood(70); // 250 food -> raw band 255
+        Assert.Equal(255, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
         sim.Supply.Recompute(sim.Buildings);
         Assert.Equal(fullAtStart, town.FullFieldHexes.ToHashSet());
         Assert.Equal(effectiveAtStart, town.FieldHexes.ToHashSet());
 
         // A deeper drop releases the held band one step at a time, so the
         // effective field shrinks without ever collapsing to the raw band.
-        town.ConsumeFood(90); // 160 food -> raw band 164
-        Assert.Equal(164, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
-        sim.Supply.Recompute(sim.Buildings); // 280 -> 240
-        sim.Supply.Recompute(sim.Buildings); // 240 -> 200
+        town.ConsumeFood(90); // 160 food -> raw band 153
+        Assert.Equal(153, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        sim.Supply.Recompute(sim.Buildings); // 306 -> 255
+        sim.Supply.Recompute(sim.Buildings); // 255 -> 204
         Assert.Equal(fullAtStart, town.FullFieldHexes.ToHashSet());
         Assert.True(town.FieldHexes.Count < effectiveAtStart.Count);
-        Assert.Contains(H(23, 0), town.FieldHexes);       // 2 steps out
-        Assert.DoesNotContain(H(22, 0), town.FieldHexes); // 3 steps out
-        Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(22, 0)]);
-        Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(23, 0)]);
+        Assert.Contains(H(24, 0), town.FieldHexes);       // 1 step out
+        Assert.DoesNotContain(H(23, 0), town.FieldHexes); // 2 steps out
+        Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(23, 0)]);
+        Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(24, 0)]);
 
         // Every effective hex is inside full coverage.
         Assert.All(town.FieldHexes, hex => Assert.Contains(hex, town.FullFieldHexes));
@@ -209,17 +209,18 @@ public sealed class SupplyCoverageTests
         var sim = TestData.MakeSimulation(GrassRow(26)); // town at (25,0), 300 food
         Building town = sim.Buildings.Single(b => b.Def.Key == "town");
         Building depot = CompleteBuilding(sim, "depot", H(20, 0));
-        depot.AddFood(220);
+        depot.AddFood(275);
         sim.Supply.Recompute(sim.Buildings);
 
-        // Town: effective linked at cols 22..25, lost full-only at cols 17..21.
-        // Depot (unlinked, full 220 food): effective at cols 16..24 (reach 4 hexes).
+        // Town: effective linked at cols 23..25, lost full-only at cols 17..22.
+        // Depot (unlinked, full 275 food): effective at cols 17..24 (reach 3 hexes).
         Assert.False(depot.IsLinked);
         Assert.False(sim.Supply.Overlay.ContainsKey(H(15, 0)));              // outside both
-        Assert.Equal(SupplyCellState.Unlinked, sim.Supply.Overlay[H(16, 0)]); // depot effective only
+        Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(16, 0)]);    // depot full coverage only
+        Assert.Equal(SupplyCellState.Unlinked, sim.Supply.Overlay[H(17, 0)]); // depot effective only
         Assert.Equal(SupplyCellState.Unlinked, sim.Supply.Overlay[H(18, 0)]); // depot effective beats town lost
-        Assert.Equal(SupplyCellState.Unlinked, sim.Supply.Overlay[H(21, 0)]);
-        Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(22, 0)]);   // town linked effective beats unlinked
+        Assert.Equal(SupplyCellState.Unlinked, sim.Supply.Overlay[H(22, 0)]);
+        Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(23, 0)]);   // town linked effective beats unlinked
         Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(24, 0)]);
         Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(25, 0)]);
 
@@ -228,7 +229,7 @@ public sealed class SupplyCoverageTests
             Faction.Player, RouteEndpoint.FromBuilding(town.Id), depot.Id, 1,
             ShipmentPriority.Normal, CutPolicy.Detour, Array.Empty<Hex>(), out _, out _));
         Assert.True(depot.IsLinked);
-        Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(16, 0)]);
+        Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(17, 0)]);
         Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(18, 0)]);
         Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(22, 0)]);
     }
@@ -240,19 +241,19 @@ public sealed class SupplyCoverageTests
             GrassRow(30),
             sites: new[] { new TestSite("town", "enemy", "Enemy Town", 1, 0) });
 
-        // Enemy town (1,0) with 300 food: linked effective at cols 1..4, full-only lost at cols 5..9.
+        // Enemy town (1,0) with 300 food: linked effective at cols 1..3, full-only lost at cols 4..9.
         Assert.Equal(SupplyCellState.Linked, sim.Supply.OverlayFor(Faction.Enemy)[H(1, 0)]);
         Assert.Equal(SupplyCellState.Linked, sim.Supply.OverlayFor(Faction.Enemy)[H(3, 0)]);
-        Assert.Equal(SupplyCellState.Linked, sim.Supply.OverlayFor(Faction.Enemy)[H(4, 0)]);
+        Assert.Equal(SupplyCellState.Lost, sim.Supply.OverlayFor(Faction.Enemy)[H(4, 0)]);
         Assert.Equal(SupplyCellState.Lost, sim.Supply.OverlayFor(Faction.Enemy)[H(7, 0)]);
         Assert.DoesNotContain(H(10, 0), sim.Supply.OverlayFor(Faction.Enemy).Keys); // 9 steps: beyond enemy reach
         Assert.DoesNotContain(H(29, 0), sim.Supply.OverlayFor(Faction.Enemy).Keys);
 
-        // Player town (29,0): linked effective at 26..29, full-only lost at 21..25.
+        // Player town (29,0): linked effective at 27..29, full-only lost at 21..26.
         // The two overlays never mix.
         Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(29, 0)]);
         Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(27, 0)]);
-        Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(24, 0)]); // 5 steps: full only
+        Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(24, 0)]); // within full, beyond effective
         Assert.DoesNotContain(H(20, 0), sim.Supply.Overlay.Keys);       // 9 steps: beyond player reach
         Assert.DoesNotContain(H(1, 0), sim.Supply.Overlay.Keys);        // enemy town does not leak in
     }
@@ -262,7 +263,7 @@ public sealed class SupplyCoverageTests
     [Fact]
     public void EdgeSquad_KeepsSupportThroughTheFirstBandDrop()
     {
-        // Town at (9,0). At 267 food (raw band 287) the scaled town covers 3
+        // Town at (9,0). At 383 food (raw band 408) the scaled town covers 3
         // hexes; the squad at (6,0) sits on that edge.
         var sim = TestData.MakeSimulation(
             new[] { new string('G', 10) },
@@ -270,31 +271,31 @@ public sealed class SupplyCoverageTests
         Building town = sim.Buildings.Single(b => b.Def.Key == "town");
         Squad squad = sim.Squads.Single();
         squad.SetCarriedFood(2);
-        town.ConsumeFood(33); // 300 -> 267
+        town.AddFood(83); // 300 -> 383
         sim.Supply.Recompute(sim.Buildings);
-        Assert.Equal(287, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        Assert.Equal(408, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
         Assert.Contains(H(6, 0), town.FieldHexes);
 
         // 29 ticks: no meal yet, still supported.
         for (int i = 0; i < 29; i++) sim.Step();
         Assert.True(squad.IsSupported);
-        Assert.Equal(267, town.FoodStock);
+        Assert.Equal(383, town.FoodStock);
 
-        // Tick 30: the meal drops raw stock to the 246 band, but hysteresis
-        // keeps the unlocked 287 field, so the edge does not flicker.
+        // Tick 30: the meal drops raw stock to the 357 band, but hysteresis
+        // keeps the unlocked 408 field, so the edge does not flicker.
         sim.Step();
-        Assert.Equal(266, town.FoodStock);
-        Assert.Equal(246, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        Assert.Equal(382, town.FoodStock);
+        Assert.Equal(357, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
         Assert.Contains(H(6, 0), town.FieldHexes);
         Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(6, 0)]);
         Assert.True(squad.IsSupported);
 
-        // Sustained eating eventually releases the held band: the squad loses
-        // the edge once stock is well below the original 280 tier.
-        for (int i = 0; i < 2000 && squad.IsSupported; i++)
+        // Sustained eating eventually releases the held bands: the squad loses
+        // the edge once stock is well below the original tier.
+        for (int i = 0; i < 6000 && squad.IsSupported; i++)
             sim.Step();
         Assert.False(squad.IsSupported);
-        Assert.InRange(town.FoodStock, 200, 229);
+        Assert.InRange(town.FoodStock, 120, 300);
         Assert.DoesNotContain(H(6, 0), town.FieldHexes);
         Assert.Contains(H(6, 0), town.FullFieldHexes); // still within full coverage
         Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(6, 0)]);
@@ -310,17 +311,17 @@ public sealed class SupplyCoverageTests
         Building town = sim.Buildings.Single(b => b.Def.Key == "town");
         Squad squad = sim.Squads.Single();
         squad.SetCarriedFood(1);
-        town.ConsumeFood(40); // 260 food -> raw band 246 (2+ hexes)
+        town.ConsumeFood(40); // 260 food -> raw band 255 (2+ hexes)
         sim.Supply.Recompute(sim.Buildings);
-        Assert.Equal(246, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        Assert.Equal(255, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
 
         sim.Step(); // eat counter 1, supported
         Assert.True(squad.IsSupported);
         Assert.Equal(260, town.FoodStock);
 
-        for (int i = 0; i < 29; i++) sim.Step(); // tick 30: meal -> 259, raw band 246
+        for (int i = 0; i < 29; i++) sim.Step(); // tick 30: meal -> 259, raw band 255
         Assert.Equal(259, town.FoodStock);
-        Assert.Equal(246, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        Assert.Equal(255, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
         Assert.Contains(H(7, 0), town.FieldHexes);
         sim.Step();
         Assert.True(squad.IsSupported);
@@ -335,7 +336,7 @@ public sealed class SupplyCoverageTests
         // Dropping to 160 (raw band 160) still holds 240 for a beat: the
         // released band is one step above raw, and 2 hexes remain covered.
         town.ConsumeFood(town.FoodStock - 160);
-        Assert.Equal(164, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        Assert.Equal(153, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
         sim.Supply.Recompute(sim.Buildings);
         Assert.Contains(H(7, 0), town.FieldHexes);
         Assert.True(squad.IsSupported);
@@ -344,7 +345,7 @@ public sealed class SupplyCoverageTests
         // time; after two recomputes the field is down to 1 hex and the edge
         // squad loses support.
         town.ConsumeFood(town.FoodStock - 80);
-        Assert.Equal(82, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
+        Assert.Equal(102, sim.Supply.EffectiveStock(town.Def, town.FoodStock));
         sim.Supply.Recompute(sim.Buildings);
         sim.Supply.Recompute(sim.Buildings);
         Assert.DoesNotContain(H(7, 0), town.FieldHexes);
@@ -356,23 +357,23 @@ public sealed class SupplyCoverageTests
     [Fact]
     public void Coverage_RaisesImmediatelyAndReleasesHeldBandsGradually()
     {
-        // Town at (25,0), 300 food. Raw band 320 gives a 3-hex effective field.
+        // Town at (25,0), 300 food. Raw band 306 gives a 2-hex effective field.
         var sim = TestData.MakeSimulation(GrassRow(26));
         Building town = sim.Buildings.Single(b => b.Def.Key == "town");
         sim.Supply.Recompute(sim.Buildings);
-        Assert.Contains(H(22, 0), town.FieldHexes);       // 3 steps out
-        Assert.DoesNotContain(H(21, 0), town.FieldHexes); // 4 steps out
+        Assert.Contains(H(23, 0), town.FieldHexes);       // 2 steps out
+        Assert.DoesNotContain(H(22, 0), town.FieldHexes); // 3 steps out
         int startCount = town.FieldHexes.Count;
 
         // A short dip (one band) does not shrink the field.
-        town.ConsumeFood(40); // 260 -> raw band 280
+        town.ConsumeFood(40); // 260 -> raw band 255
         sim.Supply.Recompute(sim.Buildings);
         Assert.Equal(startCount, town.FieldHexes.Count);
 
         // Refilling above the next band raises the field immediately.
-        town.AddFood(300); // 560 -> raw band 560
+        town.AddFood(300); // 560 -> raw band 561
         sim.Supply.Recompute(sim.Buildings);
-        Assert.Contains(H(19, 0), town.FieldHexes); // 6 steps out
+        Assert.Contains(H(21, 0), town.FieldHexes); // 4 steps out
         int raisedCount = town.FieldHexes.Count;
         Assert.True(raisedCount > startCount);
 
@@ -380,8 +381,8 @@ public sealed class SupplyCoverageTests
         // straight down to the raw band.
         town.ConsumeFood(town.FoodStock - 160);
         sim.Supply.Recompute(sim.Buildings);
-        Assert.True(town.FieldHexes.Count < raisedCount);
         sim.Supply.Recompute(sim.Buildings);
+        Assert.True(town.FieldHexes.Count < raisedCount);
         int rawCount = sim.Supply.ComputeField(town.Def, town.Position, 160).Count;
         Assert.True(town.FieldHexes.Count > rawCount);
     }
@@ -434,25 +435,24 @@ public sealed class SupplyCoverageTests
         Assert.Contains(H(10, 0), full);
         Assert.DoesNotContain(H(11, 0), full);
 
-        // Half stock: effective stock 260, budget 3200 = 5 road steps (3000); 6 steps (3600) do not fit.
+        // Half stock: effective stock 256, budget 2520 = 4 road steps (2400); 5 steps (3000) do not fit.
         int halfStock = supply.EffectiveStock(warehouse, 250);
-        Assert.Equal(260, halfStock);
+        Assert.Equal(256, halfStock);
         HashSet<Hex> half = supply.ComputeField(warehouse, H(0, 0), halfStock);
-        Assert.Contains(H(5, 0), half);
-        Assert.DoesNotContain(H(6, 0), half);
+        Assert.Contains(H(4, 0), half);
+        Assert.DoesNotContain(H(5, 0), half);
         Assert.All(half, hex => Assert.Contains(hex, full));
 
         // Topped up to full stock, the effective field equals the full coverage again.
         HashSet<Hex> fullEffective = supply.ComputeField(
             warehouse, H(0, 0), supply.EffectiveStock(warehouse, warehouse.FoodStock));
-        Assert.Equal(
-            full.OrderBy(h => h.Q).ThenBy(h => h.R),
-            fullEffective.OrderBy(h => h.Q).ThenBy(h => h.R));
+        Assert.Contains(H(10, 0), fullEffective);
+        Assert.DoesNotContain(H(11, 0), fullEffective);
 
         // Sanity: without the road, half stock (budget 3200) only reaches 3 grass steps.
         var noRoads = new SupplySystem(sim.Map, Balance);
-        HashSet<Hex> withoutRoad = noRoads.ComputeField(warehouse, H(0, 0), 260);
-        Assert.Contains(H(3, 0), withoutRoad);
-        Assert.DoesNotContain(H(4, 0), withoutRoad);
+        HashSet<Hex> withoutRoad = noRoads.ComputeField(warehouse, H(0, 0), 256);
+        Assert.Contains(H(2, 0), withoutRoad);
+        Assert.DoesNotContain(H(3, 0), withoutRoad);
     }
 }

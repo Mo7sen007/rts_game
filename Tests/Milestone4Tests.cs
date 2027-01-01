@@ -156,9 +156,9 @@ public sealed class Milestone4Tests
 
         AddShipment(sim, RouteEndpoint.FromExtractor(farm.Id), town.Id);
 
-        // Two 60-food deliveries take the town to 220 food (240 band): 2 effective hexes.
-        StepUntil(sim, () => town.FoodStock >= 220, 2000);
-        Assert.True(town.FoodStock >= 220);
+        // Three 60-food deliveries take the town to 280 food: 2 effective hexes.
+        StepUntil(sim, () => town.FoodStock >= 280, 3000);
+        Assert.True(town.FoodStock >= 280);
         Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(37, 0)]); // now effective
         Assert.Equal(SupplyCellState.Linked, sim.Supply.Overlay[H(38, 0)]);
         Assert.Equal(SupplyCellState.Lost, sim.Supply.Overlay[H(36, 0)]);   // 3 hexes: still lost
@@ -209,6 +209,9 @@ public sealed class Milestone4Tests
             new[] { new string('G', 40) },
             typedSquads: new[] { ("Fed", 36, 0, "archer") });
         Squad squad = sim.Squads.Single();
+        Building town = sim.Buildings.Single(b => b.Def.Key == "town");
+        town.AddFood(40); // keep the 3-hex edge under the larger capacity
+        sim.Supply.Recompute(sim.Buildings);
         squad.SetCarriedFood(3);
 
         // One meal every 3 s (30 ticks): town 300 -> 299 food drops the band 320 -> 280,
@@ -217,8 +220,7 @@ public sealed class Milestone4Tests
         Assert.Equal(3, squad.CarriedFood);
         sim.Step();
 
-        Building town = sim.Buildings.Single(b => b.Def.Key == "town");
-        Assert.Equal(299, town.FoodStock);
+        Assert.Equal(339, town.FoodStock);
         Assert.Equal(squad.MaxCarriedFood, squad.CarriedFood);
         Assert.True(squad.IsSupported);
         Assert.Equal(SquadHungerState.Normal, squad.HungerState);

@@ -176,8 +176,10 @@ public sealed partial class BuildingView : Node2D
             int captureTicks = Math.Max(1, _sim.Balance.Ai.CaptureTicks);
             float fraction = Mathf.Clamp((float)building.CaptureProgressTicks / captureTicks, 0f, 1f);
             Color capturer = TokenArt.Team(building.CapturingFaction);
+            DrawArc(anchor, radius + 4.5f, 0f, Mathf.Tau, 30,
+                new Color(capturer.R, capturer.G, capturer.B, 0.24f), 2f, true);
             DrawArc(anchor, radius + 4.5f, -Mathf.Pi * 0.5f,
-                -Mathf.Pi * 0.5f + Mathf.Tau * fraction, 30, capturer, 3f, true);
+                -Mathf.Pi * 0.5f + Mathf.Tau * fraction, 30, capturer, 3.2f, true);
         }
 
         if (building.Health < building.MaxHealth)

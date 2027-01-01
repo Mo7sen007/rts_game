@@ -3003,19 +3003,41 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        Building? siegeTarget = PickEnemyBuildingAt(GetViewport().GetMousePosition());
-        if (siegeTarget is not null)
+        Building? buildingTarget = PickEnemyBuildingAt(GetViewport().GetMousePosition());
+        if (buildingTarget is not null)
         {
-            GameCommand siegeCommand = Commands.AttackBuilding(_localFaction, _selectedIds, siegeTarget.Id);
-            int siegeAccepted = _sim.PreviewAcceptedCount(siegeCommand);
-            if (siegeAccepted == 0)
+            if (attackMove)
             {
-                ShowNotice("No squad accepted the attack order.", NoticeColor, 1.8);
+                // Ctrl + right-click keeps the old siege/destroy order.
+                GameCommand siegeCommand = Commands.AttackBuilding(
+                    _localFaction, _selectedIds, buildingTarget.Id);
+                int siegeAccepted = _sim.PreviewAcceptedCount(siegeCommand);
+                if (siegeAccepted == 0)
+                {
+                    ShowNotice("No squad accepted the attack order.", NoticeColor, 1.8);
+                    return;
+                }
+                Submit(siegeCommand);
+                string siegeNoun = siegeAccepted == 1 ? "squad" : "squads";
+                ShowNotice($"Attacking {buildingTarget.Def.Name} · {siegeAccepted} {siegeNoun}.",
+                    ConfirmColor, 1.5);
+                RefreshSelectionPanel();
                 return;
             }
-            Submit(siegeCommand);
-            string siegeNoun = siegeAccepted == 1 ? "squad" : "squads";
-            ShowNotice($"Attacking {siegeTarget.Def.Name} · {siegeAccepted} {siegeNoun}.", ConfirmColor, 1.5);
+
+            // Plain right-click occupies the building hex for capture.
+            GameCommand captureCommand = Commands.GroupMove(
+                _localFaction, _selectedIds, buildingTarget.Position, SquadMoveMode.AttackMove);
+            int captureAccepted = _sim.PreviewAcceptedCount(captureCommand);
+            if (captureAccepted == 0)
+            {
+                ShowNotice("No squad could move onto that building.", NoticeColor, 1.8);
+                return;
+            }
+            Submit(captureCommand);
+            string captureNoun = captureAccepted == 1 ? "squad" : "squads";
+            ShowNotice($"Capture order · {captureAccepted} {captureNoun} moving onto " +
+                       $"{buildingTarget.Def.Name}. Hold the hex for 60 s.", ConfirmColor, 1.8);
             RefreshSelectionPanel();
             return;
         }
@@ -5455,8 +5477,9 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        Building? capture = _sim.Buildings.FirstOrDefault(b =>
-            b.Def.IsCapital && b.CaptureProgressTicks > 0);
+        Building? capture = _sim.Buildings
+            .OrderBy(b => b.Id)
+            .FirstOrDefault(b => b.CaptureProgressTicks > 0);
         if (capture is null)
         {
             _hud.SetCapture(string.Empty, 0f, TokenArt.Gold);
@@ -5464,7 +5487,8 @@ public sealed partial class GameRoot : Node2D
         }
 
         int progress = capture.CaptureProgressTicks;
-        string name = capture.Owner == _localFaction ? "YOUR CAPITAL" : "ENEMY CAPITAL";
+        string owner = capture.Owner == _localFaction ? "YOUR" : "ENEMY";
+        string name = $"{owner} {capture.Def.Name.ToUpperInvariant()}";
         float fraction = (float)progress / _sim.Balance.Ai.CaptureTicks;
         Color color = capture.CapturingFaction == _localFaction
             ? TokenArt.Gold

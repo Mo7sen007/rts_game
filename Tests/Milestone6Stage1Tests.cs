@@ -474,8 +474,8 @@ public sealed class Milestone6Stage1Tests
 
         // One meal tick: cavalry eats two rations, the others one.
         for (int i = 5; i < 30; i++) sim.Step();
-        Assert.Equal(7, sim.Squads.Single(s => s.Name == "Pike").CarriedFood);
-        Assert.Equal(6, sim.Squads.Single(s => s.Name == "Horse").CarriedFood);
-        Assert.Equal(7, sim.Squads.Single(s => s.Name == "Bow").CarriedFood);
+        Assert.Equal(9, sim.Squads.Single(s => s.Name == "Pike").CarriedFood);
+        Assert.Equal(8, sim.Squads.Single(s => s.Name == "Horse").CarriedFood);
+        Assert.Equal(9, sim.Squads.Single(s => s.Name == "Bow").CarriedFood);
     }
 }

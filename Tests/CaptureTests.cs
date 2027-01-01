@@ -103,7 +103,8 @@ public sealed class CaptureTests
 
         // The attacker now leaves too: progress is reset to zero.
         Assert.True(sim.IssueGroupMove(new[] { attacker.Id }, H(0, 0), Faction.Player));
-        for (int i = 0; i < 10; i++) sim.Step();
+        StepUntil(sim, () => attacker.Position != capital.Position, 100);
+        sim.Step();
         Assert.Equal(0, capital.CaptureProgressTicks);
     }
 }

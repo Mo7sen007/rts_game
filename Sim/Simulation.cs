@@ -1625,6 +1625,19 @@ public sealed class Simulation
 
     private Building? NearestEnemyBuildingInRange(Squad squad, int range)
     {
+        // Standing on an enemy building is a capture, not a siege: do not
+        // auto-attack that building or its neighbours. A Ctrl + right-click
+        // attack order sets FocusBuildingId and still takes priority.
+        foreach (Building occupied in _buildings)
+        {
+            if (occupied.IsComplete &&
+                !occupied.IsDestroyed &&
+                occupied.Owner != squad.Owner &&
+                occupied.Owner != Faction.Neutral &&
+                occupied.Position == squad.Position)
+                return null;
+        }
+
         Building? best = null;
         int bestDistance = int.MaxValue;
 
@@ -1634,6 +1647,11 @@ public sealed class Simulation
                 building.IsDestroyed ||
                 building.Owner == squad.Owner ||
                 building.Owner == Faction.Neutral)
+                continue;
+            // Standing on a building captures it; only an explicit siege
+            // order (FocusBuildingId) should damage it from that hex.
+            if (building.Position == squad.Position &&
+                squad.FocusBuildingId != building.Id)
                 continue;
             int distance = squad.Position.DistanceTo(building.Position);
             if (distance > range) continue;
