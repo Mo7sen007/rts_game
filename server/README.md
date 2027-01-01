@@ -16,7 +16,7 @@ Grab `server-linux-x64.tar.gz` from the releases page:
 
 ```bash
 curl -fsSL -O \
-  https://github.com/Mo7sen007/rts_game/releases/download/v0.1.2/server-linux-x64.tar.gz
+  https://github.com/Mo7sen007/rts_game/releases/download/v0.2.0/server-linux-x64.tar.gz
 ```
 
 ### Option B — build it yourself
