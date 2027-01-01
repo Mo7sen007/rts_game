@@ -56,9 +56,9 @@ public sealed partial class SquadView : Node2D
 
     private static readonly Dictionary<SquadType, string> UnitTexturePaths = new()
     {
-        [SquadType.Pikeman] = "res://assets/unites/pikemen.png",
-        [SquadType.Archer] = "res://assets/unites/archers.png",
-        [SquadType.Cavalry] = "res://assets/unites/cavalry.png",
+        [SquadType.Pikeman] = "res://assets/unites/pikemen_s.png",
+        [SquadType.Archer] = "res://assets/unites/archers_s.png",
+        [SquadType.Cavalry] = "res://assets/unites/cavalry_s.png",
     };
 
     private Simulation? _sim;

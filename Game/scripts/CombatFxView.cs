@@ -25,6 +25,9 @@ public sealed partial class CombatFxView : Node2D
 
     private const int MaxEffects = 260;
 
+    /// <summary>Global size multiplier for transient combat effects.</summary>
+    private const float FxScale = 0.6f;
+
     private sealed class Effect
     {
         public FxKind Kind;
@@ -191,10 +194,10 @@ public sealed partial class CombatFxView : Node2D
     private void DrawHitFlash(Vector2 at, Effect effect, float t)
     {
         float alpha = 1f - t;
-        float radius = (effect.Big ? 22f : 13f) * (0.55f + 0.55f * t);
+        float radius = (effect.Big ? 20f : 12f) * FxScale * (0.55f + 0.55f * t);
         DrawCircle(at, radius, new Color(1f, 0.98f, 0.9f, 0.32f * alpha));
-        DrawArc(at, radius + 4f + 8f * t, 0f, Mathf.Tau, 20,
-            new Color(1f, 1f, 1f, 0.7f * alpha), 2f, true);
+        DrawArc(at, radius + (4f + 8f * t) * FxScale, 0f, Mathf.Tau, 20,
+            new Color(1f, 1f, 1f, 0.7f * alpha), 1.8f, true);
     }
 
     private void DrawClash(Vector2 from, Vector2 to, Effect effect, float t)
@@ -208,16 +211,16 @@ public sealed partial class CombatFxView : Node2D
         {
             dir = dir.Normalized();
             Vector2 perp = new(-dir.Y, dir.X);
-            Vector2 start = to - dir * 16f;
-            DrawLine(start - perp * 7f * flicker, to + perp * 9f * flicker,
-                new Color(team.R, team.G, team.B, alpha), 2.8f, true);
-            DrawLine(start + perp * 7f * flicker, to - perp * 9f * flicker,
-                new Color(1f, 1f, 1f, 0.65f * alpha), 1.4f, true);
+            Vector2 start = to - dir * (16f * FxScale);
+            DrawLine(start - perp * 7f * FxScale * flicker, to + perp * 9f * FxScale * flicker,
+                new Color(team.R, team.G, team.B, alpha), 2.4f, true);
+            DrawLine(start + perp * 7f * FxScale * flicker, to - perp * 9f * FxScale * flicker,
+                new Color(1f, 1f, 1f, 0.65f * alpha), 1.2f, true);
         }
 
-        DrawArc(to, 4f + 9f * flicker, 0f, Mathf.Tau, 16,
-            new Color(1f, 0.96f, 0.82f, 0.7f * alpha), 1.8f, true);
-        DrawSparks(to, effect.Seed, t, team, 4, 14f);
+        DrawArc(to, (4f + 9f * flicker) * FxScale, 0f, Mathf.Tau, 16,
+            new Color(1f, 0.96f, 0.82f, 0.7f * alpha), 1.6f, true);
+        DrawSparks(to, effect.Seed, t, team, 4, 14f * FxScale);
     }
 
     private void DrawCharge(Vector2 from, Vector2 to, Effect effect, float t)
@@ -232,21 +235,23 @@ public sealed partial class CombatFxView : Node2D
         // Dust trail behind the rider.
         for (int i = 0; i < 3; i++)
         {
-            float back = 10f + i * 9f;
-            Vector2 point = to - dir * back + perp * ((i % 2 == 0 ? 1f : -1f) * 4f);
-            DrawCircle(point, (7f - i * 1.5f) * (1f - t * 0.4f),
+            float back = (10f + i * 9f) * FxScale;
+            Vector2 point = to - dir * back + perp * ((i % 2 == 0 ? 1f : -1f) * 4f * FxScale);
+            DrawCircle(point, (7f - i * 1.5f) * FxScale * (1f - t * 0.4f),
                 new Color(0.72f, 0.66f, 0.52f, 0.22f * alpha));
         }
 
-        DrawLine(from.Lerp(to, 0.45f), to, new Color(team.R, team.G, team.B, 0.9f * alpha), 3.4f, true);
-        DrawLine(to - dir * 4f - perp * 3f, to + dir * 12f, new Color(1f, 0.95f, 0.8f, alpha), 1.6f, true);
-        DrawArc(to, 8f + 12f * t, 0f, Mathf.Tau, 20,
-            new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.55f * alpha), 2f, true);
+        DrawLine(from.Lerp(to, 0.45f), to, new Color(team.R, team.G, team.B, 0.9f * alpha), 2.8f, true);
+        DrawLine(to - dir * (4f * FxScale) - perp * (3f * FxScale),
+            to + dir * (12f * FxScale), new Color(1f, 0.95f, 0.8f, alpha), 1.4f, true);
+        DrawArc(to, (8f + 12f * t) * FxScale, 0f, Mathf.Tau, 20,
+            new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.55f * alpha), 1.8f, true);
         if (t < 0.65f)
         {
             float impact = t / 0.65f;
-            DrawCircle(to, 12f * (1f - impact), new Color(1f, 0.92f, 0.72f, 0.5f * (1f - impact)));
-            DrawSparks(to, effect.Seed, impact, TokenArt.Gold, 7, 30f);
+            DrawCircle(to, 12f * FxScale * (1f - impact),
+                new Color(1f, 0.92f, 0.72f, 0.5f * (1f - impact)));
+            DrawSparks(to, effect.Seed, impact, TokenArt.Gold, 7, 30f * FxScale);
         }
     }
 
@@ -255,7 +260,8 @@ public sealed partial class CombatFxView : Node2D
         float distance = from.DistanceTo(to);
         if (distance < 8f) return;
 
-        Vector2 control = (from + to) * 0.5f + new Vector2(0f, -Mathf.Min(70f, distance * 0.4f));
+        Vector2 control = (from + to) * 0.5f +
+                          new Vector2(0f, -Mathf.Min(70f, distance * 0.4f) * FxScale);
 
         for (int i = 0; i < 3; i++)
         {
@@ -267,32 +273,33 @@ public sealed partial class CombatFxView : Node2D
             Vector2 dir = ahead - point;
             if (dir.LengthSquared() < 0.01f) continue;
             dir = dir.Normalized();
-            Vector2 tip = point + dir * 7f;
-            Vector2 tail = point - dir * 9f;
+            Vector2 tip = point + dir * (7f * FxScale);
+            Vector2 tail = point - dir * (9f * FxScale);
 
-            DrawLine(tail, tip, new Color(0.56f, 0.44f, 0.28f, 0.9f), 1.5f, true);
+            DrawLine(tail, tip, new Color(0.56f, 0.44f, 0.28f, 0.9f), 1.3f, true);
             Vector2 perp = new(-dir.Y, dir.X);
             DrawColoredPolygon(new[]
             {
                 tip,
-                tip - dir * 4f + perp * 2.2f,
-                tip - dir * 4f - perp * 2.2f,
+                tip - dir * (4f * FxScale) + perp * (2.2f * FxScale),
+                tip - dir * (4f * FxScale) - perp * (2.2f * FxScale),
             }, new Color(0.92f, 0.9f, 0.82f, 0.95f));
         }
 
         if (t > 0.65f)
         {
             float impact = (t - 0.65f) / 0.35f;
-            DrawArc(to, 3f + 6f * impact, 0f, Mathf.Tau, 12,
+            DrawArc(to, (3f + 6f * impact) * FxScale, 0f, Mathf.Tau, 12,
                 new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, (1f - impact) * 0.5f),
-                1.4f, true);
+                1.2f, true);
         }
     }
 
     private void DrawStone(Vector2 from, Vector2 to, Effect effect, float t)
     {
         float distance = from.DistanceTo(to);
-        Vector2 control = (from + to) * 0.5f + new Vector2(0f, -Mathf.Min(120f, distance * 0.85f));
+        Vector2 control = (from + to) * 0.5f +
+                          new Vector2(0f, -Mathf.Min(120f, distance * 0.85f) * FxScale);
         float u = Mathf.Clamp(t * 1.35f, 0f, 1f);
         Vector2 p = Quadratic(from, control, to, u);
 
@@ -302,38 +309,40 @@ public sealed partial class CombatFxView : Node2D
             DrawCircle(trail, 3.1f - i * 0.6f, new Color(0.3f, 0.28f, 0.24f, 0.25f));
         }
 
-        DrawCircle(p, 5.2f, new Color(0.16f, 0.15f, 0.13f));
-        DrawCircle(p - new Vector2(1f, 1f), 3.2f, new Color(0.42f, 0.39f, 0.34f));
+        DrawCircle(p, 5.2f * FxScale, new Color(0.16f, 0.15f, 0.13f));
+        DrawCircle(p - new Vector2(1f, 1f) * FxScale, 3.2f * FxScale,
+            new Color(0.42f, 0.39f, 0.34f));
 
         if (u > 0.72f)
         {
             float impact = (u - 0.72f) / 0.28f;
-            DrawArc(to, 4f + 14f * impact, 0f, Mathf.Tau, 18,
-                new Color(0.55f, 0.5f, 0.42f, (1f - impact) * 0.7f), 2.2f, true);
-            DrawSparks(to, effect.Seed, impact, new Color(0.5f, 0.46f, 0.38f), 6, 22f);
+            DrawArc(to, (4f + 14f * impact) * FxScale, 0f, Mathf.Tau, 18,
+                new Color(0.55f, 0.5f, 0.42f, (1f - impact) * 0.7f), 1.8f, true);
+            DrawSparks(to, effect.Seed, impact, new Color(0.5f, 0.46f, 0.38f), 6, 22f * FxScale);
         }
     }
 
     private void DrawBurst(Vector2 center, Effect effect, float t, Color color, bool ringOnly)
     {
         float alpha = 1f - t;
-        float scale = effect.Big ? 1.8f : 1f;
+        float scale = (effect.Big ? 1.8f : 1f) * FxScale;
         float radius = (10f + 34f * t) * scale;
         DrawArc(center, radius, 0f, Mathf.Tau, 28,
-            new Color(color.R, color.G, color.B, 0.65f * alpha), effect.Big ? 3.6f : 2.6f, true);
+            new Color(color.R, color.G, color.B, 0.65f * alpha), effect.Big ? 3.0f : 2.2f, true);
 
         if (ringOnly)
         {
             DrawArc(center, radius * 0.55f, 0f, Mathf.Tau, 20,
-                new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.4f * alpha), 1.4f, true);
+                new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.4f * alpha), 1.2f, true);
             return;
         }
 
-        DrawSparks(center, effect.Seed, t, color, effect.Big ? 14 : 8, effect.Big ? 52f : 30f);
-        DrawLine(center + new Vector2(-7f, -7f), center + new Vector2(7f, 7f),
-            new Color(0.1f, 0.08f, 0.07f, 0.55f * alpha), 2.2f, true);
-        DrawLine(center + new Vector2(-7f, 7f), center + new Vector2(7f, -7f),
-            new Color(0.1f, 0.08f, 0.07f, 0.55f * alpha), 2.2f, true);
+        DrawSparks(center, effect.Seed, t, color, effect.Big ? 14 : 8,
+            (effect.Big ? 52f : 30f) * FxScale);
+        DrawLine(center + new Vector2(-7f, -7f) * FxScale, center + new Vector2(7f, 7f) * FxScale,
+            new Color(0.1f, 0.08f, 0.07f, 0.55f * alpha), 1.8f, true);
+        DrawLine(center + new Vector2(-7f, 7f) * FxScale, center + new Vector2(7f, -7f) * FxScale,
+            new Color(0.1f, 0.08f, 0.07f, 0.55f * alpha), 1.8f, true);
     }
 
     private void DrawSparks(
@@ -350,7 +359,8 @@ public sealed partial class CombatFxView : Node2D
             float distance = reach * t;
             Vector2 point = center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * distance;
             float alpha = (1f - t) * 0.8f;
-            DrawCircle(point, 1.6f + 1.2f * (1f - t), new Color(color.R, color.G, color.B, alpha));
+            DrawCircle(point, (1.6f + 1.2f * (1f - t)) * FxScale + 0.5f,
+                new Color(color.R, color.G, color.B, alpha));
         }
     }
 
