@@ -233,7 +233,10 @@ After a match ends, **Restart** requests a rematch; when both players agree
 the room resets to the lobby with a fresh seed. `F9` surrenders from the menu
 flow too. See `server/README.md` for the Azure B1 (x86_64) deployment:
 `./server/publish.sh` builds a self-contained binary, plus a systemd unit
-and NSG/`ufw` firewall steps for TCP 5055.
+and NSG/`ufw` firewall steps for TCP 5055. To update an existing VPS later,
+run `./server/deploy-update.sh user@<VM-IP>` (builds, installs, restarts and
+verifies the service with automatic rollback; see `server/README.md` §7).
+Clients and relay must be updated together to the same version.
 
 The old env-driven flow still works for two clients on one machine:
 

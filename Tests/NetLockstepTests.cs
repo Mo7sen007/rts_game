@@ -802,4 +802,223 @@ public sealed class NetLockstepTests
         Assert.Equal(1, core.Poll());
         Assert.Equal(2, sim.TickCount);
     }
+
+    [Fact]
+    public void TwoTcpClients_TicksQueuedBeforeClientCreation_AreNotLost()
+    {
+        var rows = new[] { new string('G', 20) };
+        Simulation template = TestData.MakeSimulation(
+            rows,
+            typedSquads: new[] { ("West", 2, 0, "pikeman") },
+            typedEnemySquads: new[] { ("East", 17, 0, "pikeman") });
+        var simA = new Simulation(TestData.Balance, template.Map, seed: 99);
+        var simB = new Simulation(TestData.Balance, template.Map, seed: 99);
+
+        using var server = new TcpRelayServer(new TcpRelayOptions
+        {
+            Port = 0,
+            TickMs = 10,
+            Relay = new RelayOptions { CommandDelayTicks = 2, MaxLeadTicks = 4 },
+        });
+        server.Start();
+
+        using var transportA = new TcpClientTransport("127.0.0.1", server.ActualPort);
+        using var transportB = new TcpClientTransport("127.0.0.1", server.ActualPort);
+        const string bal = "bal";
+        const string maph = "maph";
+        transportA.Send(NetMessage.Hello("West", "v1", bal, maph, "testmap"));
+        transportB.Send(NetMessage.Hello("East", "v1", bal, maph, "testmap"));
+        transportA.Send(new NetMessage
+        {
+            Type = NetMsg.CreateRoom,
+            GameVersion = "v1", BalanceHash = bal, MapHash = maph, MapKey = "testmap",
+            Seed = 99,
+        });
+
+        // Read only up to Start on each connection, like the real client did
+        // before constructing LockstepClientCore (BuildWorld delay). Anything
+        // after Start must stay queued.
+        NetMessage? startA = null;
+        NetMessage? startB = null;
+        string? code = null;
+        bool hostReadied = false;
+        bool guestJoined = false;
+        long lobbyDeadline = Environment.TickCount64 + 15000;
+        while ((startA is null || startB is null) && Environment.TickCount64 < lobbyDeadline)
+        {
+            if (startA is null)
+            {
+                while (transportA.TryReceive(out NetMessage message))
+                {
+                    if (message.Type == NetMsg.RoomCreated) code = message.RoomCode;
+                    if (message.Type == NetMsg.Start) { startA = message; break; }
+                }
+            }
+            if (startB is null)
+            {
+                while (transportB.TryReceive(out NetMessage message))
+                {
+                    if (message.Type == NetMsg.Start) { startB = message; break; }
+                }
+            }
+            if (code is not null && !hostReadied)
+            {
+                transportA.Send(NetMessage.Of(NetMsg.Ready));
+                hostReadied = true;
+            }
+            if (code is not null && !guestJoined)
+            {
+                transportB.Send(new NetMessage { Type = NetMsg.JoinRoom, RoomCode = code });
+                transportB.Send(NetMessage.Of(NetMsg.Ready));
+                guestJoined = true;
+            }
+            if (startA is null || startB is null) Thread.Sleep(2);
+        }
+        Assert.NotNull(startA);
+        Assert.NotNull(startB);
+
+        // Let the relay broadcast ticks while no lockstep client exists.
+        Thread.Sleep(250);
+
+        var clientA = new LockstepClientCore(new SimHost(simA), transportA, 0);
+        var clientB = new LockstepClientCore(new SimHost(simB), transportB, 1);
+        int firstA = clientA.Poll();
+        int firstB = clientB.Poll();
+        Assert.InRange(firstA, 2, 5);
+        Assert.Equal(firstA, firstB);
+        Assert.Equal(firstA, simA.TickCount);
+        Assert.Equal(firstB, simB.TickCount);
+
+        // The ack for those queued ticks must let the relay continue past MaxLeadTicks.
+        long resumeDeadline = Environment.TickCount64 + 15000;
+        while (Environment.TickCount64 < resumeDeadline &&
+               (simA.TickCount < 30 || simB.TickCount < 30))
+        {
+            clientA.Poll();
+            clientB.Poll();
+            Thread.Sleep(5);
+        }
+        Assert.True(simA.TickCount >= 30, $"A tick {simA.TickCount}");
+        Assert.True(simB.TickCount >= 30, $"B tick {simB.TickCount}");
+        Assert.Equal(simA.TickCount, simB.TickCount);
+        Assert.Equal(simA.ComputeStateHash(), simB.ComputeStateHash());
+        Assert.Empty(server.Core.Desyncs);
+    }
+
+    [Fact]
+    public async Task Relay_CoreIsThreadSafeUnderConcurrentTraffic()
+    {
+        int seed = 500;
+        var core = new RelayServerCore(new RelayOptions
+        {
+            CommandDelayTicks = 2,
+            MaxLeadTicks = 1000,
+            MaxRooms = 128,
+            MaxConnections = 256,
+            SeedFactory = () => (ulong)Interlocked.Increment(ref seed),
+        });
+        const int pairs = 6;
+        var rooms = new List<(int Host, int Guest, string Code)>();
+
+        for (int i = 0; i < pairs; i++)
+        {
+            int host = core.RegisterConnection();
+            int guest = core.RegisterConnection();
+            core.Handle(host, NetMessage.Hello($"H{i}", "v1", "bal", "maph", "testmap"));
+            var created = core.Handle(host, new NetMessage
+            {
+                Type = NetMsg.CreateRoom,
+                GameVersion = "v1", BalanceHash = "bal", MapHash = "maph", MapKey = "testmap",
+            }).ToList();
+            string code = created.Single(o => o.Message.Type == NetMsg.RoomCreated).Message.RoomCode;
+            core.Handle(guest, NetMessage.Hello($"G{i}", "v1", "bal", "maph", "testmap"));
+            core.Handle(guest, new NetMessage { Type = NetMsg.JoinRoom, RoomCode = code });
+            core.Handle(host, NetMessage.Of(NetMsg.Ready));
+            core.Handle(guest, NetMessage.Of(NetMsg.Ready));
+            rooms.Add((host, guest, code));
+        }
+
+        var errors = new ConcurrentBag<Exception>();
+        var tasks = new List<Task>();
+        void Guarded(Action action)
+        {
+            try { action(); }
+            catch (Exception ex) { errors.Add(ex); }
+        }
+
+        tasks.Add(Task.Run(() => Guarded(() =>
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                IReadOnlyList<RelayOutput> outputs = core.AdvanceTick();
+                if (outputs is null) throw new InvalidOperationException("null outputs");
+                Thread.SpinWait(50);
+            }
+        })));
+
+        foreach ((int host, int guest, string code) in rooms)
+        {
+            foreach (int conn in new[] { host, guest })
+            {
+                int captured = conn;
+                tasks.Add(Task.Run(() => Guarded(() =>
+                {
+                    int owner = captured == host ? 0 : 1;
+                    for (int i = 0; i < 40; i++)
+                    {
+                        var ping = NetMessage.Of(NetMsg.Ping);
+                        ping.ClientTimeMs = 123;
+                        core.Handle(captured, ping);
+                        var ack = NetMessage.Of(NetMsg.Ack);
+                        ack.Tick = 100;
+                        core.Handle(captured, ack);
+                        var command = Commands.GroupMove(
+                            owner == 0 ? Faction.Player : Faction.Enemy,
+                            new[] { 1 }, H(3, 0), SquadMoveMode.Move);
+                        var outputs = core.Handle(captured, new NetMessage
+                        {
+                            Type = NetMsg.Command,
+                            Command = command,
+                        });
+                        if (!outputs.Any(o => o.Message.Type == NetMsg.CommandAccepted))
+                            throw new InvalidOperationException("command was not accepted");
+                        if (!core.RoomExists(code))
+                            throw new InvalidOperationException("room disappeared");
+                        if (core.RoomSeed(code) is null)
+                            throw new InvalidOperationException("seed missing");
+                        if (core.CommandLog(code) is null)
+                            throw new InvalidOperationException("command log missing");
+                        _ = core.RoomCount;
+                    }
+                })));
+            }
+        }
+
+        tasks.Add(Task.Run(() => Guarded(() =>
+        {
+            for (int i = 0; i < 40; i++)
+            {
+                int conn = core.RegisterConnection();
+                if (conn < 0) throw new InvalidOperationException("connection cap reached");
+                core.Handle(conn, NetMessage.Hello($"T{i}", "v1", "bal", "maph", "testmap"));
+                var created = core.Handle(conn, new NetMessage
+                {
+                    Type = NetMsg.CreateRoom,
+                    GameVersion = "v1", BalanceHash = "bal", MapHash = "maph",
+                    MapKey = "testmap", Seed = (ulong)(i + 1),
+                }).ToList();
+                if (!created.Any(o => o.Message.Type == NetMsg.RoomCreated))
+                    throw new InvalidOperationException("churn room creation failed");
+                core.Disconnect(conn).ToList();
+            }
+        })));
+
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Empty(errors);
+        Assert.Equal(pairs, core.RoomCount);
+        foreach ((_, _, string code) in rooms)
+            Assert.Equal(80, core.CommandLog(code).Count);
+        Assert.All(core.CommandLog(rooms[0].Code), c => Assert.True(c.Sequence > 0));
+        Assert.Equal(0, core.DroppedMessages);
+    }
 }

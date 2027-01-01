@@ -182,12 +182,15 @@ public sealed partial class GameRoot : Node2D
     private NetMessage? _reconnectStart;
     private List<GameCommand>? _reconnectLog;
     private long _reconnectLogTick;
+    private readonly List<NetMessage> _earlyTicks = new();
+    private readonly List<NetMessage> _reconnectEarlyTicks = new();
 
     // Survive scene reloads for rematch (back to lobby) and reconnect rebuilds.
     private static IMessageTransport? _sharedTransport;
     private static NetMessage? _pendingStart;
     private static List<GameCommand>? _pendingLog;
     private static long _pendingLogTick;
+    private static List<NetMessage>? _pendingEarlyTicks;
     private static int _pendingSlot = -1;
     private static string _pendingRoomCode = string.Empty;
     private static bool _pendingIsHost;
@@ -216,6 +219,11 @@ public sealed partial class GameRoot : Node2D
                 NetMessage start = _pendingStart;
                 var rebuildLog = _pendingLog;
                 long rebuildTick = _pendingLogTick;
+                if (_pendingEarlyTicks is not null)
+                {
+                    _earlyTicks.AddRange(_pendingEarlyTicks);
+                    _pendingEarlyTicks = null;
+                }
                 _pendingStart = null;
                 _pendingLog = null;
                 _keepTransport = false;
@@ -448,6 +456,12 @@ public sealed partial class GameRoot : Node2D
             };
             GD.Print($"[net] online as slot {_netSlot} ({_localFaction}); " +
                      $"delay {startMessage.CommandDelay} ticks, seed {startMessage.Seed}.");
+            if (_earlyTicks.Count > 0)
+            {
+                foreach (NetMessage earlyTick in _earlyTicks)
+                    _netClient.Handle(earlyTick);
+                _earlyTicks.Clear();
+            }
         }
 
         var selectionLayer = new CanvasLayer { Name = "SelectionLayer", Layer = 5 };
@@ -711,6 +725,7 @@ public sealed partial class GameRoot : Node2D
         _netTransport = null;
         _netClient = null;
         _netSlot = -1;
+        _earlyTicks.Clear();
         _menuView?.ShowMenu();
         _menuView?.SetStatus("Left the room.");
     }
@@ -743,7 +758,16 @@ public sealed partial class GameRoot : Node2D
                     _netSlot = message.Slot;
                     _netRoomCode = message.RoomCode;
                     _menuView?.HideAll();
+                    // BuildWorld takes long enough for the relay to start
+                    // broadcasting ticks. Leave those messages queued for the
+                    // new LockstepClientCore; draining (and discarding) them
+                    // here would permanently stall the lockstep at tick 0.
                     BuildWorld(message.MapKey, message.Seed, message, null);
+                    return;
+                case NetMsg.Tick:
+                    // Defensive: if a tick overtakes Start, keep it for the
+                    // lockstep client that BuildWorld creates.
+                    _earlyTicks.Add(message);
                     break;
                 case NetMsg.Error:
                     _menuView?.SetStatus(message.Message);
@@ -779,6 +803,7 @@ public sealed partial class GameRoot : Node2D
         _reconnectWaiting = false;
         _reconnectStart = null;
         _reconnectLog = null;
+        _reconnectEarlyTicks.Clear();
         ShowNotice("Connection lost - reconnecting (90 s grace)...", NoticeColor, 6.0);
     }
 
@@ -853,12 +878,18 @@ public sealed partial class GameRoot : Node2D
                     _reconnectLog = new List<GameCommand>(message.Commands);
                     _reconnectLogTick = message.Tick;
                     break;
+                case NetMsg.Tick:
+                    _reconnectEarlyTicks.Add(message);
+                    break;
                 case NetMsg.Error:
                     _reconnectWaiting = false;
                     _reconnectNextTryAt = _reconnectElapsed + 2;
                     ShowNotice($"Reconnect rejected: {message.Message}", NoticeColor, 4.0);
                     return;
             }
+
+            if (_reconnectStart is not null && _reconnectLog is not null)
+                break; // queue any following ticks for the rebuilt client
         }
 
         if (_reconnectStart is not null && _reconnectLog is not null)
@@ -867,6 +898,9 @@ public sealed partial class GameRoot : Node2D
             _pendingStart = _reconnectStart;
             _pendingLog = _reconnectLog;
             _pendingLogTick = _reconnectLogTick;
+            _pendingEarlyTicks = _reconnectEarlyTicks.Count > 0
+                ? new List<NetMessage>(_reconnectEarlyTicks)
+                : null;
             _pendingServerHost = _netServerHost;
             _pendingServerPort = _netServerPort;
             _pendingLagMs = _netLagMs;
@@ -992,10 +1026,15 @@ public sealed partial class GameRoot : Node2D
                     case NetMsg.Start:
                         start = message;
                         break;
+                    case NetMsg.Tick:
+                        _earlyTicks.Add(message);
+                        break;
                     case NetMsg.Error:
                         throw new InvalidOperationException(
                             $"online connect failed: {message.Message}");
                 }
+                if (start is not null)
+                    break; // leave following tick messages queued
             }
             if (start is null) Thread.Sleep(10);
         }

@@ -137,15 +137,67 @@ Both clients must have the same game version / balance / map files.
 
 ## 7. Updates and logs
 
-- **Update**: download the new `server-linux-x64.tar.gz`, stop the service,
-  extract over `/opt/bread-relay`, `chown` it back to `bread-relay`, restart:
+### Automatic update from your machine (recommended)
 
-  ```bash
-  sudo systemctl stop bread-relay
-  sudo tar -xzf /tmp/server-linux-x64.tar.gz -C /opt/bread-relay
-  sudo chown -R bread-relay:bread-relay /opt/bread-relay
-  sudo systemctl start bread-relay
-  ```
+From the repo root on your PC (needs `ssh`, `scp`, `sudo` on the VPS and the
+existing `bread-relay` service):
+
+```bash
+./server/deploy-update.sh root@<VM-IP>
+```
+
+By default it builds the current checkout with `./server/publish.sh`, copies
+the binary over SSH, stops the service, keeps a timestamped backup of the old
+binary, installs the new one, and restarts `bread-relay`. It then verifies
+that:
+
+- the service is active,
+- exactly one TCP listener on port 5055 belongs to the service process,
+- the startup banner reports the expected protocol version.
+
+If verification fails, the previous binary is restored and the service is
+restarted automatically.
+
+Other ways to run it:
+
+```bash
+# Reuse the most recently built binary instead of building again:
+./server/deploy-update.sh root@<VM-IP> --no-build
+
+# Download a published release's server-linux-x64.tar.gz and install it
+# (pass --protocol to also verify the banner against that release's version):
+./server/deploy-update.sh root@<VM-IP> --release <TAG> --protocol <VERSION>
+
+# Install an existing binary / directory / tarball:
+./server/deploy-update.sh root@<VM-IP> --artifact release/server-linux-x64.tar.gz
+
+# Run on the VPS itself:
+./server/deploy-update.sh --local --artifact server/publish/BreadAndPowder.Server
+
+# Avoid typing the host every time:
+export BREAD_RELAY_HOST=root@<VM-IP>
+./server/deploy-update.sh
+```
+
+Useful flags: `--service NAME`, `--service-user USER`, `--install-dir PATH`,
+`--port PORT`, `--protocol VERSION`, `--help`. The default protocol version
+is read from `Protocol/GameInfo.cs` for local builds.
+
+> Remember to rebuild/update both **game clients** as well when a release
+> fixes client-side behaviour; updating only the relay does not update the
+> game code players run.
+
+### Manual update (fallback)
+
+Download the new `server-linux-x64.tar.gz`, stop the service, extract over
+`/opt/bread-relay`, `chown` it back to `bread-relay`, and restart:
+
+```bash
+sudo systemctl stop bread-relay
+sudo tar -xzf /tmp/server-linux-x64.tar.gz -C /opt/bread-relay
+sudo chown -R bread-relay:bread-relay /opt/bread-relay
+sudo systemctl start bread-relay
+```
 
 - **Logs**: `journalctl -u bread-relay -f`.
 - **Desync diagnostics**: written to `/opt/bread-relay/desyncs/` when both

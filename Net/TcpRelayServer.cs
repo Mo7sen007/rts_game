@@ -38,6 +38,10 @@ public sealed class TcpRelayServer : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Dictionary<int, Connection> _connections = new();
     private readonly object _connectionsGate = new();
+    // Core calls and their outbound Flush happen under one gate so a Tick can
+    // never be written to a connection before the Start/LogReplay/PauseState
+    // that preceded it in core order.
+    private readonly object _dispatchGate = new();
     private int _desyncsWritten;
 
     public RelayServerCore Core { get; }
@@ -101,8 +105,18 @@ public sealed class TcpRelayServer : IDisposable
             while (!_stop.IsCancellationRequested)
             {
                 await Task.Delay(Math.Max(1, _options.TickMs), _stop.Token).ConfigureAwait(false);
-                Flush(Core.AdvanceTick());
-                WriteNewDesyncFiles();
+                try
+                {
+                    lock (_dispatchGate)
+                        Flush(Core.AdvanceTick());
+                    WriteNewDesyncFiles();
+                }
+                catch (Exception ex)
+                {
+                    // A failed relay tick must be visible; silently exiting the
+                    // loop leaves clients in the lobby/tick-0 forever.
+                    Console.Error.WriteLine($"[relay] tick loop error: {ex}");
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -129,7 +143,11 @@ public sealed class TcpRelayServer : IDisposable
                 {
                     break; // malformed frame: drop this connection only
                 }
-                Flush(Core.Handle(connection.Id, message));
+                lock (_dispatchGate)
+                {
+                    IReadOnlyList<RelayOutput> outputs = Core.Handle(connection.Id, message);
+                    Flush(outputs);
+                }
                 WriteNewDesyncFiles();
             }
         }
@@ -162,7 +180,12 @@ public sealed class TcpRelayServer : IDisposable
     {
         lock (_connectionsGate)
             _connections.Remove(connection.Id);
-        try { Flush(Core.Disconnect(connection.Id)); } catch { /* shutting down */ }
+        try
+        {
+            lock (_dispatchGate)
+                Flush(Core.Disconnect(connection.Id));
+        }
+        catch { /* shutting down */ }
         try { connection.Client.Close(); } catch { /* already gone */ }
     }
 
@@ -177,9 +200,23 @@ public sealed class TcpRelayServer : IDisposable
                     continue;
             }
 
+            byte[] payload;
             try
             {
-                byte[] payload = Framing.Encode(output.Message);
+                payload = Framing.Encode(output.Message);
+            }
+            catch (Exception ex)
+            {
+                // An oversize/failed frame would leave a permanent tick gap;
+                // close this connection so the client reconnects instead.
+                Console.Error.WriteLine(
+                    $"[relay] failed to encode {output.Message.Type}: {ex.Message}");
+                try { connection.Client.Close(); } catch { /* already gone */ }
+                continue;
+            }
+
+            try
+            {
                 lock (connection.Gate)
                 {
                     Framing.WriteFrame(connection.Stream, payload);
@@ -188,7 +225,9 @@ public sealed class TcpRelayServer : IDisposable
             }
             catch (Exception)
             {
-                // reader loop will clean the connection up
+                // The reader loop will clean the connection up; closing here
+                // wakes it up if the write failed on a half-open socket.
+                try { connection.Client.Close(); } catch { /* already gone */ }
             }
         }
     }
@@ -196,9 +235,10 @@ public sealed class TcpRelayServer : IDisposable
     private void WriteNewDesyncFiles()
     {
         // Best effort: clients also save full diagnostics locally.
-        while (_desyncsWritten < Core.Desyncs.Count)
+        IReadOnlyList<DesyncInfo> desyncs = Core.DesyncSnapshot();
+        while (_desyncsWritten < desyncs.Count)
         {
-            DesyncInfo info = Core.Desyncs[_desyncsWritten++];
+            DesyncInfo info = desyncs[_desyncsWritten++];
             try
             {
                 var replay = new ReplayFile

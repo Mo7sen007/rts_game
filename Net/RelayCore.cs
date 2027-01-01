@@ -99,9 +99,13 @@ public sealed class RelayServerCore
     private readonly Dictionary<int, string> _connectionRoom = new();
     private readonly Dictionary<string, Room> _rooms = new(StringComparer.OrdinalIgnoreCase);
     private int _nextConnectionId;
+    private readonly object _gate = new();
 
     public int DroppedMessages { get; private set; }
-    public int RoomCount => _rooms.Count;
+    public int RoomCount
+    {
+        get { lock (_gate) return _rooms.Count; }
+    }
     public List<DesyncInfo> Desyncs { get; } = new();
 
     public RelayServerCore(RelayOptions? options = null, Func<long>? clockMs = null)
@@ -113,6 +117,11 @@ public sealed class RelayServerCore
     /// <returns>New connection id, or -1 when the connection cap is reached.</returns>
     public int RegisterConnection()
     {
+        lock (_gate) return RegisterConnectionCore();
+    }
+
+    private int RegisterConnectionCore()
+    {
         if (_hellos.Count >= _options.MaxConnections) return -1;
         int id = ++_nextConnectionId;
         _hellos[id] = new HelloInfo();
@@ -120,6 +129,11 @@ public sealed class RelayServerCore
     }
 
     public IReadOnlyList<RelayOutput> Handle(int connectionId, NetMessage message)
+    {
+        lock (_gate) return HandleCore(connectionId, message);
+    }
+
+    private IReadOnlyList<RelayOutput> HandleCore(int connectionId, NetMessage message)
     {
         var outputs = new List<RelayOutput>();
         if (message is null || string.IsNullOrWhiteSpace(message.Type) ||
@@ -192,6 +206,11 @@ public sealed class RelayServerCore
     /// <summary>Advances every live room by one server tick (call at 10 Hz).</summary>
     public IReadOnlyList<RelayOutput> AdvanceTick()
     {
+        lock (_gate) return AdvanceTickCore();
+    }
+
+    private IReadOnlyList<RelayOutput> AdvanceTickCore()
+    {
         var outputs = new List<RelayOutput>();
         foreach (Room room in _rooms.Values.OrderBy(r => r.Code, StringComparer.Ordinal))
         {
@@ -254,6 +273,11 @@ public sealed class RelayServerCore
 
     public IReadOnlyList<RelayOutput> Disconnect(int connectionId)
     {
+        lock (_gate) return DisconnectCore(connectionId);
+    }
+
+    private IReadOnlyList<RelayOutput> DisconnectCore(int connectionId)
+    {
         var outputs = new List<RelayOutput>();
         _hellos.Remove(connectionId);
 
@@ -309,6 +333,11 @@ public sealed class RelayServerCore
     /// <summary>Stamped command log for a room (used by reconnect).</summary>
     public IReadOnlyList<GameCommand> CommandLog(string roomCode)
     {
+        lock (_gate) return CommandLogCore(roomCode);
+    }
+
+    private IReadOnlyList<GameCommand> CommandLogCore(string roomCode)
+    {
         if (!_rooms.TryGetValue(roomCode, out Room? room))
             return Array.Empty<GameCommand>();
         return room.Log
@@ -317,10 +346,22 @@ public sealed class RelayServerCore
             .ToList();
     }
 
-    public bool RoomExists(string roomCode) => _rooms.ContainsKey(roomCode);
+    public bool RoomExists(string roomCode)
+    {
+        lock (_gate) return _rooms.ContainsKey(roomCode);
+    }
 
-    public ulong? RoomSeed(string roomCode) =>
-        _rooms.TryGetValue(roomCode, out Room? room) ? room.Seed : null;
+    public ulong? RoomSeed(string roomCode)
+    {
+        lock (_gate)
+            return _rooms.TryGetValue(roomCode, out Room? room) ? room.Seed : null;
+    }
+
+    /// <summary>Thread-safe snapshot for the TCP host's desync file writer.</summary>
+    public IReadOnlyList<DesyncInfo> DesyncSnapshot()
+    {
+        lock (_gate) return Desyncs.ToArray();
+    }
 
     // ------------------------------------------------------------ handlers
 
