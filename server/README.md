@@ -177,11 +177,22 @@ Other ways to run it:
 # Avoid typing the host every time:
 export BREAD_RELAY_HOST=root@<VM-IP>
 ./server/deploy-update.sh
+
+# Use a specific SSH private key / non-standard SSH port:
+./server/deploy-update.sh mo@<VM-IP> -i ~/path/to/key.pem
+./server/deploy-update.sh mo@<VM-IP> -i ~/path/to/key.pem --ssh-port 2222
 ```
 
 Useful flags: `--service NAME`, `--service-user USER`, `--install-dir PATH`,
-`--port PORT`, `--protocol VERSION`, `--help`. The default protocol version
-is read from `Protocol/GameInfo.cs` for local builds.
+`--port PORT`, `--protocol VERSION`, `-i/--identity PATH`, `--ssh-port PORT`,
+`--help`. The default protocol version is read from `Protocol/GameInfo.cs`
+for local builds. `BREAD_RELAY_IDENTITY` and `BREAD_RELAY_SSH_PORT` can also
+provide the key path and SSH port defaults.
+
+If the script fails at the SSH check with `Permission denied (publickey)` or
+`scp: Connection closed`, the relay server was not reached yet: test
+`ssh -i /path/to/key mo@<VM-IP> true` first and pass the same `-i` key (or set
+`BREAD_RELAY_IDENTITY`) to the deploy script.
 
 > Remember to rebuild/update both **game clients** as well when a release
 > fixes client-side behaviour; updating only the relay does not update the

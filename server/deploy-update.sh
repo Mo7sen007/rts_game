@@ -24,6 +24,8 @@ SERVICE="bread-relay"
 SERVICE_USER="bread-relay"
 INSTALL_DIR="/opt/bread-relay"
 PORT="5055"
+IDENTITY="${BREAD_RELAY_IDENTITY:-}"
+SSH_PORT="${BREAD_RELAY_SSH_PORT:-22}"
 LOCAL=0
 SKIP_BUILD=0
 EXPECTED_VERSION=""
@@ -52,10 +54,14 @@ Options:
   --port PORT           expected listener port (default: 5055)
   --protocol VERSION    expected protocol version in the startup banner
                         (default: Protocol/GameInfo.cs for local builds)
+  -i, --identity PATH   SSH private key to use for scp/ssh
+  --ssh-port PORT       SSH port for scp/ssh (default: 22)
   -h, --help            Show this help
 
 Environment:
   BREAD_RELAY_HOST      default target when none is passed on the command line
+  BREAD_RELAY_IDENTITY  default SSH private key path
+  BREAD_RELAY_SSH_PORT  default SSH port
 
 Examples:
   ./server/deploy-update.sh root@203.0.113.10
@@ -85,6 +91,10 @@ while [[ $# -gt 0 ]]; do
       PORT="${2:?--port needs a number}"; shift 2;;
     --protocol)
       EXPECTED_VERSION="${2:?--protocol needs a version}"; shift 2;;
+    -i|--identity)
+      IDENTITY="${2:?--identity needs a path}"; shift 2;;
+    --ssh-port)
+      SSH_PORT="${2:?--ssh-port needs a number}"; shift 2;;
     -h|--help)
       usage; exit 0;;
     --*)
@@ -109,6 +119,34 @@ fi
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
   echo "Invalid port: $PORT" >&2
   exit 2
+fi
+if ! [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || (( SSH_PORT < 1 || SSH_PORT > 65535 )); then
+  echo "Invalid SSH port: $SSH_PORT" >&2
+  exit 2
+fi
+if [[ -n "$IDENTITY" && ! -f "$IDENTITY" ]]; then
+  echo "SSH identity file not found: $IDENTITY" >&2
+  exit 1
+fi
+
+SSH_OPTS=()
+SCP_OPTS=(-q)
+if [[ -n "$IDENTITY" ]]; then
+  SSH_OPTS+=(-i "$IDENTITY" -o IdentitiesOnly=yes)
+  SCP_OPTS+=(-i "$IDENTITY" -o IdentitiesOnly=yes)
+fi
+if [[ "$SSH_PORT" != "22" ]]; then
+  SSH_OPTS+=(-p "$SSH_PORT")
+  SCP_OPTS+=(-P "$SSH_PORT")
+fi
+
+if [[ "$LOCAL" -eq 0 ]]; then
+  echo "== Checking SSH access to ${TARGET} =="
+  if ! ssh -o ConnectTimeout=10 ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} "$TARGET" true; then
+    echo "SSH connection/authentication to $TARGET failed." >&2
+    echo "Check the user/host, or pass -i /path/to/key (and --ssh-port if not 22)." >&2
+    exit 1
+  fi
 fi
 
 TMP_DIR="$(mktemp -d /tmp/bread-deploy.XXXXXX)"
@@ -297,11 +335,11 @@ if [[ "$LOCAL" -eq 1 ]]; then
 else
   remote_tmp="/tmp/BreadAndPowder.Server.deploy-$$-$(date +%s)"
   echo "== Copying to ${TARGET}:${remote_tmp} =="
-  scp -q "$ARTIFACT" "${TARGET}:${remote_tmp}"
+  scp "${SCP_OPTS[@]}" "$ARTIFACT" "${TARGET}:${remote_tmp}"
   echo "== Installing on ${TARGET} =="
   remote_args="$(printf '%q ' "$remote_tmp" "$INSTALL_DIR" "$SERVICE" "$SERVICE_USER" \
     "$PORT" "$EXPECTED_VERSION" "1")"
-  installer_script | ssh "$TARGET" "bash -s -- ${remote_args}"
+  installer_script | ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} "$TARGET" "bash -s -- ${remote_args}"
 fi
 
 echo "Update complete."
