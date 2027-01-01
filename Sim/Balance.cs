@@ -796,9 +796,20 @@ public sealed class Balance
             "combat.starvingDamagePermille must be between 0 and 1000.");
         Require(cb.RoutHealthPermille is >= 100 and <= 900,
             "combat.routHealthPermille must be between 100 and 900.");
-        Require(cb.RetreatSeconds > 0, "combat.retreatSeconds must be positive.");
-        Require(cb.RetreatDamageTakenPermille >= 1000,
-            "combat.retreatDamageTakenPermille must be at least 1000.");
+        Require(cb.RetreatSpeedPermille is >= 1000 and <= 3000,
+            "combat.retreatSpeedPermille must be between 1000 and 3000.");
+        Require(cb.RetreatDamageTakenPermille is >= 100 and <= 2000,
+            "combat.retreatDamageTakenPermille must be between 100 and 2000.");
+        Require(cb.MoveOutOfMeleeSeconds >= 0 && cb.MoveOutOfMeleeSeconds <= 30,
+            "combat.moveOutOfMeleeSeconds must be between 0 and 30.");
+        Require(cb.MoveOutOfMeleeDamageTakenPermille is >= 100 and <= 2000,
+            "combat.moveOutOfMeleeDamageTakenPermille must be between 100 and 2000.");
+        Require(cb.AttackIntervalTicks is >= 1 and <= 100,
+            "combat.attackIntervalTicks must be between 1 and 100.");
+        Require(cb.ArcherStillTicksBeforeShot is >= 0 and <= 100,
+            "combat.archerStillTicksBeforeShot must be between 0 and 100.");
+        Require(cb.RoutFleeRadius is >= 1 and <= 20,
+            "combat.routFleeRadius must be between 1 and 20.");
         Require(cb.RegenPerSecond >= 0, "combat.regenPerSecond must not be negative.");
         Require(cb.OutOfCombatSeconds >= 0, "combat.outOfCombatSeconds must not be negative.");
         Require(cb.BattleRadius is >= 1 and <= 6,
@@ -819,8 +830,13 @@ public sealed class Balance
             cb.HungryDamagePermille,
             cb.StarvingDamagePermille,
             cb.RoutHealthPermille,
-            Math.Max(1, (int)((long)cb.RetreatSeconds * ticksPerSecond)),
+            cb.RetreatSpeedPermille,
             cb.RetreatDamageTakenPermille,
+            Math.Max(0, (int)((long)cb.MoveOutOfMeleeSeconds * ticksPerSecond)),
+            cb.MoveOutOfMeleeDamageTakenPermille,
+            cb.AttackIntervalTicks,
+            cb.ArcherStillTicksBeforeShot,
+            cb.RoutFleeRadius,
             cb.RegenPerSecond,
             (int)((long)cb.OutOfCombatSeconds * ticksPerSecond),
             cb.BattleRadius,
@@ -1147,8 +1163,13 @@ public sealed class Balance
         public int HungryDamagePermille { get; set; } = 750;
         public int StarvingDamagePermille { get; set; } = 600;
         public int RoutHealthPermille { get; set; } = 250;
-        public int RetreatSeconds { get; set; } = 3;
-        public int RetreatDamageTakenPermille { get; set; } = 1250;
+        public int RetreatSpeedPermille { get; set; } = 1300;
+        public int RetreatDamageTakenPermille { get; set; } = 750;
+        public int MoveOutOfMeleeSeconds { get; set; } = 2;
+        public int MoveOutOfMeleeDamageTakenPermille { get; set; } = 1250;
+        public int AttackIntervalTicks { get; set; } = 15;
+        public int ArcherStillTicksBeforeShot { get; set; } = 10;
+        public int RoutFleeRadius { get; set; } = 6;
         public int RegenPerSecond { get; set; } = 2;
         public int OutOfCombatSeconds { get; set; } = 2;
         public int BattleRadius { get; set; } = 3;

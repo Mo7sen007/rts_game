@@ -53,8 +53,13 @@ public sealed class Milestone6Stage1Tests
         Assert.Equal(750, combat.HungryDamagePermille);
         Assert.Equal(600, combat.StarvingDamagePermille);
         Assert.Equal(250, combat.RoutHealthPermille);
-        Assert.Equal(30, combat.RetreatTicks);
-        Assert.Equal(1250, combat.RetreatDamageTakenPermille);
+        Assert.Equal(1300, combat.RetreatSpeedPermille);
+        Assert.Equal(750, combat.RetreatDamageTakenPermille);
+        Assert.Equal(20, combat.MoveOutOfMeleeTicks);
+        Assert.Equal(1250, combat.MoveOutOfMeleeDamageTakenPermille);
+        Assert.Equal(15, combat.AttackIntervalTicks);
+        Assert.Equal(10, combat.ArcherStillTicksBeforeShot);
+        Assert.Equal(6, combat.RoutFleeRadius);
         Assert.Equal(2, combat.RegenPerSecond);
         Assert.Equal(20, combat.OutOfCombatTicks);
         Assert.Equal(3, combat.BattleRadius);
@@ -124,9 +129,9 @@ public sealed class Milestone6Stage1Tests
         int horseDamage = sim.PreviewDamageMilli(horse.Id, pike.Id, out CombatAttackKind horseKind);
 
         // 4000/tick * 1.2 supplied * 1.6 counter * 0.9 defender supplied.
-        Assert.Equal(6912, pikeDamage);
+        Assert.Equal(103680, pikeDamage);
         // 4000/tick * 1.2 supplied * 0.7 countered * 0.9 defender supplied.
-        Assert.Equal(3024, horseDamage);
+        Assert.Equal(45360, horseDamage);
         Assert.Equal(CombatAttackKind.Melee, pikeKind);
         Assert.Equal(CombatAttackKind.Charge, horseKind);
 
@@ -140,19 +145,19 @@ public sealed class Milestone6Stage1Tests
         Squad blue = Player(sim);
         Squad red = Enemy(sim);
 
-        Assert.Equal(4320, sim.PreviewDamageMilli(blue.Id, red.Id, out _));
-        Assert.Equal(4320, sim.PreviewDamageMilli(red.Id, blue.Id, out _));
+        Assert.Equal(64800, sim.PreviewDamageMilli(blue.Id, red.Id, out _));
+        Assert.Equal(64800, sim.PreviewDamageMilli(red.Id, blue.Id, out _));
     }
 
     [Fact]
     public void Damage_ArchersShootAtRangeAndHalveInMelee()
     {
         var range = Duel("archer", 0, "archer", 3);
-        Assert.Equal(4320, range.PreviewDamageMilli(Player(range).Id, Enemy(range).Id, out CombatAttackKind rangeKind));
+        Assert.Equal(64800, range.PreviewDamageMilli(Player(range).Id, Enemy(range).Id, out CombatAttackKind rangeKind));
         Assert.Equal(CombatAttackKind.Arrow, rangeKind);
 
         var melee = Duel("archer", 0, "archer", 1);
-        Assert.Equal(2160, melee.PreviewDamageMilli(Player(melee).Id, Enemy(melee).Id, out CombatAttackKind meleeKind));
+        Assert.Equal(32400, melee.PreviewDamageMilli(Player(melee).Id, Enemy(melee).Id, out CombatAttackKind meleeKind));
         Assert.Equal(CombatAttackKind.Melee, meleeKind);
     }
 
@@ -162,28 +167,28 @@ public sealed class Milestone6Stage1Tests
         var supplied = Duel("archer", 0, "archer", 2);
         Squad sBlue = Player(supplied);
         Squad sRed = Enemy(supplied);
-        Assert.Equal(4320, supplied.PreviewDamageMilli(sBlue.Id, sRed.Id, out _));
+        Assert.Equal(64800, supplied.PreviewDamageMilli(sBlue.Id, sRed.Id, out _));
 
         // A hungry attacker loses 25% damage but keeps the defender's fed bonus.
         sBlue.SetCarriedFood(0);
         Assert.Equal(SquadHungerState.Hungry, sBlue.HungerState);
-        Assert.Equal(2700, supplied.PreviewDamageMilli(sBlue.Id, sRed.Id, out _));
+        Assert.Equal(40500, supplied.PreviewDamageMilli(sBlue.Id, sRed.Id, out _));
 
         // A starving attacker loses 40%.
         sBlue.SetTicksWithoutFoodForTesting(Balance.Squads.HungryTicks);
         Assert.Equal(SquadHungerState.Starving, sBlue.HungerState);
-        Assert.Equal(2160, supplied.PreviewDamageMilli(sBlue.Id, sRed.Id, out _));
+        Assert.Equal(32400, supplied.PreviewDamageMilli(sBlue.Id, sRed.Id, out _));
 
         // A hungry defender no longer gets the 10% supplied defence.
         var hungryDefender = Duel("archer", 0, "archer", 2);
         Squad hBlue = Player(hungryDefender);
         Squad hRed = Enemy(hungryDefender);
         hRed.SetCarriedFood(0);
-        Assert.Equal(4800, hungryDefender.PreviewDamageMilli(hBlue.Id, hRed.Id, out _));
+        Assert.Equal(72000, hungryDefender.PreviewDamageMilli(hBlue.Id, hRed.Id, out _));
     }
 
     [Fact]
-    public void Damage_RetreatingSquadTakesMore()
+    public void Damage_RetreatingSquadTakesLess()
     {
         var sim = TestData.MakeSimulation(
             new[] { new string('G', 6) },
@@ -193,11 +198,12 @@ public sealed class Milestone6Stage1Tests
         Squad red = Enemy(sim);
 
         int before = sim.PreviewDamageMilli(red.Id, blue.Id, out _);
+        Assert.Equal(32400, before);
         Assert.Equal(1, sim.IssueRetreat(new[] { blue.Id }, Faction.Player));
         int after = sim.PreviewDamageMilli(red.Id, blue.Id, out _);
 
         Assert.True(blue.IsRetreating);
-        Assert.Equal(before * 1250 / 1000, after);
+        Assert.Equal(before * 750 / 1000, after);
     }
 
     [Fact]
@@ -215,11 +221,11 @@ public sealed class Milestone6Stage1Tests
             return sim.PreviewDamageMilli(Player(sim).Id, Enemy(sim).Id, out _);
         }
 
-        Assert.Equal(4320, Mounted("G"));
-        Assert.Equal(3672, Mounted("F"));
-        Assert.Equal(3456, Mounted("H"));
-        Assert.Equal(3024, Mounted("M"));
-        Assert.Equal(4752, Mounted("S"));
+        Assert.Equal(64800, Mounted("G"));
+        Assert.Equal(55080, Mounted("F"));
+        Assert.Equal(51840, Mounted("H"));
+        Assert.Equal(45360, Mounted("M"));
+        Assert.Equal(71280, Mounted("S"));
     }
 
     // ------------------------------------------------------------ health / fights
@@ -250,7 +256,7 @@ public sealed class Milestone6Stage1Tests
         Squad pike = Player(sim);
         Squad horse = Enemy(sim);
 
-        for (int i = 0; i < 30; i++) sim.Step();
+        for (int i = 0; i < 31; i++) sim.Step(); // 31 = an attack tick (1, 16, 31)
 
         Assert.True(horse.HealthPermille < 1000);
         Assert.True(pike.HealthPermille < 1000);
@@ -330,12 +336,21 @@ public sealed class Milestone6Stage1Tests
         Assert.NotEmpty(blue.Path);
         Assert.Equal(blue.Path[^1], H(5, 0));
 
+        // Uncontrollable while retreating.
+        Assert.False(sim.IssueMoveOrder(blue.Id, H(0, 0)));
+        Assert.False(sim.IssueFocusOrder(new[] { blue.Id }, Enemy(sim).Id));
+        Assert.Equal(0, sim.IssueRetreat(new[] { blue.Id }, Faction.Player));
+
         sim.Step();
         Assert.DoesNotContain(sim.StrikesThisTick, s => s.AttackerId == blue.Id);
         Assert.Contains(sim.StrikesThisTick, s => s.TargetId == blue.Id);
 
-        for (int i = 0; i < Balance.Combat.RetreatTicks; i++) sim.Step();
+        // Still retreating until it actually arrives at the fallback.
+        int guard = 0;
+        while (blue.IsRetreating && guard++ < 200) sim.Step();
         Assert.False(blue.IsRetreating);
+        Assert.Equal(H(5, 0), blue.Position);
+        Assert.True(sim.IssueMoveOrder(blue.Id, H(0, 0)));
     }
 
     [Fact]

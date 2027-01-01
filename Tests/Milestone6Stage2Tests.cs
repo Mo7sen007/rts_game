@@ -277,8 +277,8 @@ public sealed class Milestone6Stage2Tests
         sim.Step();
         Assert.Single(sim.BuildingStrikesThisTick);
         Assert.Equal(CombatAttackKind.Melee, sim.BuildingStrikesThisTick[0].Kind);
-        // 4 HP/s * 25% * 1.2 supplied = 1.2 HP/s.
-        Assert.InRange(sim.BuildingStrikesThisTick[0].DamageMilliHp, 100, 140);
+        // 4 HP/s * 25% * 1.2 supplied = 1.2 HP/s, paid every 15 ticks (1.8 HP/hit).
+        Assert.InRange(sim.BuildingStrikesThisTick[0].DamageMilliHp, 1500, 2100);
 
         var archerSim = TestData.MakeSimulation(
             new[] { new string('G', 20) },
@@ -303,13 +303,13 @@ public sealed class Milestone6Stage2Tests
         sim.Step();
         BuildingStrike strike = sim.BuildingStrikesThisTick.Single();
         Assert.Equal(CombatAttackKind.Catapult, strike.Kind);
-        // 20 HP/s * 1.2 supplied = 24 HP/s = 2.4 HP/tick.
-        Assert.InRange(strike.DamageMilliHp, 2100, 2700);
+        // 20 HP/s * 1.2 supplied = 24 HP/s, paid every 15 ticks (36 HP/hit).
+        Assert.InRange(strike.DamageMilliHp, 31500, 40500);
         Assert.Equal(catapult.Id, strike.AttackerId);
 
-        // No counter applies; catapult hits squads for 1 HP/s.
+        // No counter applies; catapult hits squads for 1 HP/s (1.5 HP/hit).
         int damage = sim.PreviewDamageMilli(catapult.Id, target.Id, out _);
-        Assert.InRange(damage, 1000, 1200);
+        Assert.InRange(damage, 15000, 18000);
     }
 
     [Fact]

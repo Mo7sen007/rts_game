@@ -2676,8 +2676,15 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        int issued = _selectedIds.Count;
-        Submit(Commands.Retreat(_localFaction, _selectedIds));
+        GameCommand command = Commands.Retreat(_localFaction, _selectedIds);
+        int issued = _sim.PreviewAcceptedCount(command);
+        if (issued == 0)
+        {
+            ShowNotice("No squad could retreat.", NoticeColor, 1.8);
+            return;
+        }
+
+        Submit(command);
         ShowNotice(
             issued == 1 ? "Squad retreating." : $"{issued} squads retreating.",
             ConfirmColor,
@@ -2718,17 +2725,29 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        if (_selectedIds.All(id => _sim.GetSquad(id)?.IsRouting == true))
+        if (_selectedIds.All(id =>
+            {
+                Squad? selected = _sim.GetSquad(id);
+                return selected is null || selected.IsRouting || selected.IsRetreating;
+            }))
         {
-            ShowNotice("Routing squads cannot be controlled until they arrive.", NoticeColor, 2.0);
+            ShowNotice("Routing or retreating squads cannot be controlled until they arrive.", NoticeColor, 2.0);
             return;
         }
 
         Squad? focus = PickEnemySquadAt(GetViewport().GetMousePosition());
         if (focus is not null)
         {
-            Submit(Commands.FocusSquad(_localFaction, _selectedIds, focus.Id));
-            ShowNotice($"Focusing {focus.Name}.", ConfirmColor, 1.5);
+            GameCommand focusCommand = Commands.FocusSquad(_localFaction, _selectedIds, focus.Id);
+            int focusAccepted = _sim.PreviewAcceptedCount(focusCommand);
+            if (focusAccepted == 0)
+            {
+                ShowNotice("No squad accepted the focus order.", NoticeColor, 1.8);
+                return;
+            }
+            Submit(focusCommand);
+            string focusNoun = focusAccepted == 1 ? "squad" : "squads";
+            ShowNotice($"Focusing {focus.Name} · {focusAccepted} {focusNoun}.", ConfirmColor, 1.5);
             RefreshSelectionPanel();
             return;
         }
@@ -2736,18 +2755,33 @@ public sealed partial class GameRoot : Node2D
         Building? siegeTarget = PickEnemyBuildingAt(GetViewport().GetMousePosition());
         if (siegeTarget is not null)
         {
-            Submit(Commands.AttackBuilding(_localFaction, _selectedIds, siegeTarget.Id));
-            ShowNotice($"Attacking {siegeTarget.Def.Name}.", ConfirmColor, 1.5);
+            GameCommand siegeCommand = Commands.AttackBuilding(_localFaction, _selectedIds, siegeTarget.Id);
+            int siegeAccepted = _sim.PreviewAcceptedCount(siegeCommand);
+            if (siegeAccepted == 0)
+            {
+                ShowNotice("No squad accepted the attack order.", NoticeColor, 1.8);
+                return;
+            }
+            Submit(siegeCommand);
+            string siegeNoun = siegeAccepted == 1 ? "squad" : "squads";
+            ShowNotice($"Attacking {siegeTarget.Def.Name} · {siegeAccepted} {siegeNoun}.", ConfirmColor, 1.5);
             RefreshSelectionPanel();
             return;
         }
 
         SquadMoveMode mode = attackMove ? SquadMoveMode.AttackMove : SquadMoveMode.Move;
-        Submit(Commands.GroupMove(_localFaction, _selectedIds, target, mode));
+        GameCommand command = Commands.GroupMove(_localFaction, _selectedIds, target, mode);
+        int accepted = _sim.PreviewAcceptedCount(command);
+        if (accepted == 0)
+        {
+            ShowNotice("No squad accepted the order.", NoticeColor, 1.8);
+            return;
+        }
+        Submit(command);
         _squadView?.QueueRedraw();
-        string noun = _selectedIds.Count == 1 ? "squad" : "squads";
+        string noun = accepted == 1 ? "squad" : "squads";
         string order = attackMove ? "Attack-move" : "Move (hold fire)";
-        ShowNotice($"{order} order sent · {_selectedIds.Count} {noun}", ConfirmColor, 1.4);
+        ShowNotice($"{order} order sent · {accepted} {noun}", ConfirmColor, 1.4);
         RefreshSelectionPanel();
     }
 
@@ -5135,8 +5169,14 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        int count = _selectedIds.Count;
-        Submit(Commands.GuardRoad(_localFaction, _selectedIds, edge.Value));
+        GameCommand guardCommand = Commands.GuardRoad(_localFaction, _selectedIds, edge.Value);
+        int count = _sim.PreviewAcceptedCount(guardCommand);
+        if (count == 0)
+        {
+            ShowNotice("No squad accepted the guard order.", NoticeColor, 1.8);
+            return;
+        }
+        Submit(guardCommand);
         ShowNotice($"Guard order sent · {count} squad{(count == 1 ? "" : "s")}", ConfirmColor, 2.0);
         CancelAllModes();
         RefreshToolbar();

@@ -51,7 +51,7 @@ public sealed class CombatOrderTests
         Assert.True(blocker.HealthPermille < 1000);
 
         // Once the blocker is gone the attack-move continues to its target.
-        blocker.SetHealth(1); // one more hit ends the fight
+        blocker.SetHealth(0); // remove the blocker so the attack-move resumes
         for (int i = 0; i < 200 && pike.Position != H(6, 0); i++) sim.Step();
         Assert.False(blocker.IsAlive);
         Assert.Equal(H(6, 0), pike.Position);

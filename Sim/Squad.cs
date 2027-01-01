@@ -67,8 +67,14 @@ public sealed class Squad
     public int RoutBuildingId { get; private set; }
     /// <summary>True until the squad routs once; re-armed by healing above the rout threshold.</summary>
     public bool RoutArmed { get; private set; } = true;
-    public int RetreatTicksRemaining { get; private set; }
-    public bool IsRetreating => RetreatTicksRemaining > 0;
+    /// <summary>True until a retreat order reaches its fallback building.</summary>
+    public bool IsRetreating { get; private set; }
+    /// <summary>Ticks remaining before the squad may attack again.</summary>
+    public int AttackCooldownTicks { get; private set; }
+    /// <summary>Consecutive ticks the squad has been stationary (archer shot setup).</summary>
+    public int StillTicks { get; private set; }
+    /// <summary>Ticks remaining of the plain-Move-out-of-melee damage-taken penalty.</summary>
+    public int DisengagePenaltyTicks { get; private set; }
 
     // ---------------------------------------------------------------- orders
     /// <summary>Current ground-order behaviour; cleared when the path ends.</summary>
@@ -105,7 +111,8 @@ public sealed class Squad
         Faction owner,
         Hex position,
         SquadRules rules,
-        SquadTypeDef def)
+        SquadTypeDef def,
+        int stillTicksReady)
     {
         Id = id;
         Name = name;
@@ -117,6 +124,8 @@ public sealed class Squad
         HealthPermille = def.MaxHealthPermille;
         MaxHealthPermille = def.MaxHealthPermille;
         HungryTicks = rules.HungryTicks;
+        // Squads that have not moved yet are already "set" and may fire at once.
+        StillTicks = stillTicksReady;
     }
 
     internal void SetPath(IReadOnlyList<Hex> path, Func<Hex, Hex, int> progressCost)
@@ -266,18 +275,44 @@ public sealed class Squad
 
     internal void RearmRout() => RoutArmed = true;
 
-    internal void BeginRetreat(int ticks)
+    internal void BeginRetreat()
     {
-        if (ticks <= 0) return;
-        RetreatTicksRemaining = ticks;
+        IsRetreating = true;
         FocusTargetId = 0;
         FocusBuildingId = 0;
+        CombatTargetId = 0;
         IsHeadingToSupply = false;
     }
 
-    internal void TickRetreat()
+    internal void ClearRetreat()
     {
-        if (RetreatTicksRemaining > 0) RetreatTicksRemaining--;
+        IsRetreating = false;
+        DisengagePenaltyTicks = 0;
+    }
+
+    internal void TickAttackCooldown()
+    {
+        if (AttackCooldownTicks > 0) AttackCooldownTicks--;
+    }
+
+    internal void StartAttackCooldown(int ticks) =>
+        AttackCooldownTicks = Math.Max(0, ticks);
+
+    public bool CanAttack => AttackCooldownTicks <= 0;
+
+    internal void ResetStillTicks() => StillTicks = 0;
+
+    internal void TickStillTicks(int cap)
+    {
+        if (StillTicks < cap) StillTicks++;
+    }
+
+    internal void BeginDisengagePenalty(int ticks) =>
+        DisengagePenaltyTicks = Math.Max(DisengagePenaltyTicks, Math.Max(0, ticks));
+
+    internal void TickDisengagePenalty()
+    {
+        if (DisengagePenaltyTicks > 0) DisengagePenaltyTicks--;
     }
 
     internal void AddCarriedFood(int amount)

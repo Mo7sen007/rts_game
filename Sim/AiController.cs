@@ -891,6 +891,7 @@ public sealed class AiController
             if (!squad.IsAlive ||
                 squad.Owner != Owner ||
                 squad.IsRouting ||
+                squad.IsRetreating ||
                 squad.IsGuarding)
                 continue;
 

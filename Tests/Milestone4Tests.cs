@@ -273,6 +273,9 @@ public sealed class Milestone4Tests
         var sim = TestData.MakeSimulation(
             new[] { new string('G', 40) },
             squads: new[] { ("Doomed", 0, 0) });
+        // Empty the town so routing there cannot feed the squad; it still starves.
+        Building town = sim.Buildings.Single(b => b.Def.Key == "town");
+        town.ConsumeFood(town.FoodStock);
         Squad squad = sim.Squads.Single();
         int id = squad.Id;
         squad.SetCarriedFood(1);
@@ -297,7 +300,7 @@ public sealed class Milestone4Tests
         Assert.Equal(960, squad.HealthPermille);
 
         int guard = 0;
-        while (sim.GetSquad(id) is not null && guard++ < 3000)
+        while (sim.GetSquad(id) is not null && guard++ < 6000)
             sim.Step();
 
         Assert.Null(sim.GetSquad(id));

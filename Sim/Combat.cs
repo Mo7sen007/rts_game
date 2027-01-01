@@ -85,9 +85,19 @@ public sealed class CombatRules
     public int HungryDamagePermille { get; }
     public int StarvingDamagePermille { get; }
     public int RoutHealthPermille { get; }
-    /// <summary>How long a retreat keeps the extra damage-taken penalty.</summary>
-    public int RetreatTicks { get; }
+    /// <summary>Speed multiplier while retreating to a fallback (1300 = 30% faster).</summary>
+    public int RetreatSpeedPermille { get; }
+    /// <summary>Damage-taken multiplier while retreating (750 = 25% less).</summary>
     public int RetreatDamageTakenPermille { get; }
+    /// <summary>How long a plain Move out of melee keeps its extra damage-taken penalty.</summary>
+    public int MoveOutOfMeleeTicks { get; }
+    public int MoveOutOfMeleeDamageTakenPermille { get; }
+    /// <summary>Ticks between a squad's attacks; damage per hit scales so DPS is unchanged.</summary>
+    public int AttackIntervalTicks { get; }
+    /// <summary>Still ticks an archer needs after moving before its first ranged shot.</summary>
+    public int ArcherStillTicksBeforeShot { get; }
+    /// <summary>How far a routing squad with no fallback building searches for a flee hex.</summary>
+    public int RoutFleeRadius { get; }
     public int RegenPerSecond { get; }
     /// <summary>Ticks out of combat before supplied healing starts.</summary>
     public int OutOfCombatTicks { get; }
@@ -110,8 +120,13 @@ public sealed class CombatRules
         int hungryDamagePermille,
         int starvingDamagePermille,
         int routHealthPermille,
-        int retreatTicks,
+        int retreatSpeedPermille,
         int retreatDamageTakenPermille,
+        int moveOutOfMeleeTicks,
+        int moveOutOfMeleeDamageTakenPermille,
+        int attackIntervalTicks,
+        int archerStillTicksBeforeShot,
+        int routFleeRadius,
         int regenPerSecond,
         int outOfCombatTicks,
         int battleRadius,
@@ -128,8 +143,13 @@ public sealed class CombatRules
         HungryDamagePermille = hungryDamagePermille;
         StarvingDamagePermille = starvingDamagePermille;
         RoutHealthPermille = routHealthPermille;
-        RetreatTicks = retreatTicks;
+        RetreatSpeedPermille = retreatSpeedPermille;
         RetreatDamageTakenPermille = retreatDamageTakenPermille;
+        MoveOutOfMeleeTicks = moveOutOfMeleeTicks;
+        MoveOutOfMeleeDamageTakenPermille = moveOutOfMeleeDamageTakenPermille;
+        AttackIntervalTicks = attackIntervalTicks;
+        ArcherStillTicksBeforeShot = archerStillTicksBeforeShot;
+        RoutFleeRadius = routFleeRadius;
         RegenPerSecond = regenPerSecond;
         OutOfCombatTicks = outOfCombatTicks;
         BattleRadius = battleRadius;

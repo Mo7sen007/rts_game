@@ -256,7 +256,8 @@ public sealed class Simulation
                 spawn.Owner,
                 spawn.Position,
                 Balance.Squads,
-                Balance.SquadTypes[spawn.Type]);
+                Balance.SquadTypes[spawn.Type],
+                Balance.Combat.ArcherStillTicksBeforeShot);
             _squads.Add(squad);
             _squadsById.Add(squad.Id, squad);
         }
@@ -686,7 +687,10 @@ public sealed class Simulation
             h.AddBool(squad.IsRouting);
             h.AddInt(squad.RoutBuildingId);
             h.AddBool(squad.RoutArmed);
-            h.AddInt(squad.RetreatTicksRemaining);
+            h.AddBool(squad.IsRetreating);
+            h.AddInt(squad.AttackCooldownTicks);
+            h.AddInt(squad.StillTicks);
+            h.AddInt(squad.DisengagePenaltyTicks);
             h.AddInt(squad.DamageMilliCarry);
             h.AddInt(squad.EatCounter);
             h.AddInt(squad.GuardIndex);
@@ -889,7 +893,8 @@ public sealed class Simulation
         {
             if (!squad.IsAlive) continue;
 
-            squad.TickRetreat();
+            squad.TickAttackCooldown();
+            squad.TickDisengagePenalty();
             UpdateSquadSustenance(squad, ref supplyDirty);
             if (!squad.IsAlive) continue;
 
@@ -898,8 +903,15 @@ public sealed class Simulation
             if (squad.IsMoving && squad.MoveMode == SquadMoveMode.AttackMove)
                 squad.SetHoldingForCombat(EnemyInEngagementRange(squad));
 
+            bool advanced = false;
             if (squad.IsMoving && !squad.HoldingForCombat)
+            {
                 AdvanceSquad(squad);
+                advanced = true;
+            }
+
+            if (advanced) squad.ResetStillTicks();
+            else squad.TickStillTicks(Balance.Combat.ArcherStillTicksBeforeShot);
 
             if (!squad.IsMoving && squad.MoveMode != SquadMoveMode.Idle)
                 squad.ClearMoveOrder();
@@ -1063,10 +1075,12 @@ public sealed class Simulation
         speed = Math.Max(1, speed * squad.Def.SpeedPermille / 1000);
 
         if (squad.IsSupported)
-            return Math.Max(1, speed * (1000 + Balance.Squads.SuppliedSpeedBonusPermille) / 1000);
+            speed = Math.Max(1, speed * (1000 + Balance.Squads.SuppliedSpeedBonusPermille) / 1000);
+        else if (squad.IsOutOfFood && !squad.IsHeadingToSupply)
+            speed = Math.Max(1, speed * (1000 - Balance.Squads.HungrySpeedPenaltyPermille) / 1000);
 
-        if (squad.IsOutOfFood && !squad.IsHeadingToSupply)
-            return Math.Max(1, speed * (1000 - Balance.Squads.HungrySpeedPenaltyPermille) / 1000);
+        if (squad.IsRetreating)
+            speed = Math.Max(1, speed * Balance.Combat.RetreatSpeedPermille / 1000);
 
         return speed;
     }
@@ -1120,6 +1134,7 @@ public sealed class Simulation
     /// </summary>
     private void TickCombat()
     {
+        UpdateRetreatArrivals();
         UpdateRoutArrivals();
 
         // Squads are stored in spawn (id) order and removals preserve it.
@@ -1229,8 +1244,21 @@ public sealed class Simulation
             squad.SetCombatTarget(target?.Id ?? 0);
             if (target is null && buildingTarget is null) continue;
 
+            // One attack per cooldown window per squad. The timer ticks down
+            // every simulation tick, so moving away and back cannot reset it.
+            if (!squad.CanAttack) continue;
+
+            // An archer needs a moment standing still after moving before it
+            // can loose a ranged shot; adjacent melee does not need setup.
+            if (target is not null &&
+                squad.Type == SquadType.Archer &&
+                squad.Position.DistanceTo(target.Position) > 1 &&
+                squad.StillTicks < Balance.Combat.ArcherStillTicksBeforeShot)
+                continue;
+
             int variance = 1000 - Balance.Combat.DamageVariancePermille +
                            Random.NextInt(0, Balance.Combat.DamageVariancePermille * 2 + 1);
+            squad.StartAttackCooldown(Balance.Combat.AttackIntervalTicks);
 
             if (target is not null)
             {
@@ -1307,8 +1335,7 @@ public sealed class Simulation
 
             if (!squad.IsRouting &&
                 squad.RoutArmed &&
-                squad.HealthPermille <= RoutThreshold(squad) &&
-                squad.LastCombatTick == TickCount)
+                squad.HealthPermille <= RoutThreshold(squad))
                 TryRout(squad);
 
             HealOutOfCombat(squad);
@@ -1359,14 +1386,16 @@ public sealed class Simulation
         if (attacker.Def.BuildingDamagePerSecond > 0)
         {
             kind = CombatAttackKind.Catapult;
-            milliHp = (long)attacker.Def.BuildingDamagePerSecond * 1000L / Balance.TicksPerSecond;
+            milliHp = (long)attacker.Def.BuildingDamagePerSecond * 1000L *
+                      rules.AttackIntervalTicks / Balance.TicksPerSecond;
             milliHp = milliHp * variancePermille / 1000;
             milliHp = milliHp * AttackerDamageFactor(attacker) / 1000;
         }
         else
         {
             kind = CombatAttackKind.Melee;
-            milliHp = (long)attacker.Def.DamagePerSecond * 1000L / Balance.TicksPerSecond;
+            milliHp = (long)attacker.Def.DamagePerSecond * 1000L *
+                      rules.AttackIntervalTicks / Balance.TicksPerSecond;
             milliHp = milliHp * variancePermille / 1000;
             milliHp = milliHp * rules.BuildingDamagePermille / 1000;
             milliHp = milliHp * AttackerDamageFactor(attacker) / 1000;
@@ -1454,16 +1483,6 @@ public sealed class Simulation
         return best;
     }
 
-    private bool AnyEnemyAdjacent(Squad squad)
-    {
-        foreach (Squad other in _squads)
-        {
-            if (!other.IsAlive || other.Owner == squad.Owner) continue;
-            if (squad.Position.DistanceTo(other.Position) <= 1) return true;
-        }
-        return false;
-    }
-
     private int ComputeDamage(
         Squad attacker,
         Squad target,
@@ -1473,8 +1492,10 @@ public sealed class Simulation
     {
         CombatRules rules = Balance.Combat;
 
-        // HP/s -> thousandths of a health-permille per tick (100 HP = 1000 permille).
-        long milli = (long)attacker.Def.DamagePerSecond * 10L * 1000L / Balance.TicksPerSecond;
+        // HP/s scaled to one hit every AttackIntervalTicks, in thousandths of a
+        // health-permille (100 HP = 1000 permille). DPS is unchanged.
+        long milli = (long)attacker.Def.DamagePerSecond * 10L * 1000L *
+                     rules.AttackIntervalTicks / Balance.TicksPerSecond;
         milli = milli * variancePermille / 1000;
 
         if (attacker.Def.Counters == target.Type)
@@ -1497,7 +1518,11 @@ public sealed class Simulation
         if (target.IsRetreating)
             milli = milli * rules.RetreatDamageTakenPermille / 1000;
 
-        bool inMelee = distance <= 1 || AnyEnemyAdjacent(attacker);
+        if (target.DisengagePenaltyTicks > 0)
+            milli = milli * rules.MoveOutOfMeleeDamageTakenPermille / 1000;
+
+        // Only the target being adjacent makes an archer fight in melee.
+        bool inMelee = distance <= 1;
         if (inMelee)
             milli = milli * attacker.Def.MeleeDamagePermille / 1000;
 
@@ -1560,7 +1585,24 @@ public sealed class Simulation
     private void TryRout(Squad squad)
     {
         Building? destination = FindFriendlyFallback(squad, out PathResult? path);
-        if (destination is null || path is null) return;
+        if (destination is null || path is null)
+        {
+            // No reachable friendly building: flee away from the nearest enemy.
+            if (!FindFleeFromEnemyPath(squad, out path) || path is null) return;
+
+            squad.BeginRout(0);
+            squad.SetPath(path.Path, SquadProgressCost);
+            squad.IsHeadingToSupply = false;
+            squad.ClearFocusTarget();
+
+            Emit(SimEventKind.SquadRouted, squad.Owner, squad.Name, squad.Position);
+            if (squad.Owner == Faction.Player)
+                AddAlert(
+                    AlertKind.SquadRouted,
+                    $"{squad.Name} is routing away from the enemy",
+                    squad.Position);
+            return;
+        }
 
         squad.BeginRout(destination.Id);
         squad.SetPath(path.Path, SquadProgressCost);
@@ -1573,6 +1615,71 @@ public sealed class Simulation
                 AlertKind.SquadRouted,
                 $"{squad.Name} is routing to {destination.Def.Name}",
                 squad.Position);
+    }
+
+    /// <summary>
+    /// Finds a reachable hex farther from the nearest enemy, used when a squad
+    /// routs with no friendly building to fall back to. Deterministic ordering:
+    /// greatest distance from the enemy, then closest to the squad, then q/r.
+    /// </summary>
+    private bool FindFleeFromEnemyPath(Squad squad, out PathResult? path)
+    {
+        path = null;
+
+        Squad? nearestEnemy = null;
+        int nearestDistance = int.MaxValue;
+        foreach (Squad other in _squads)
+        {
+            if (!other.IsAlive ||
+                other.Owner == squad.Owner ||
+                other.Owner == Faction.Neutral)
+                continue;
+            int distance = squad.Position.DistanceTo(other.Position);
+            if (distance < nearestDistance ||
+                (distance == nearestDistance &&
+                 (nearestEnemy is null || other.Id < nearestEnemy.Id)))
+            {
+                nearestEnemy = other;
+                nearestDistance = distance;
+            }
+        }
+        if (nearestEnemy is null) return false;
+
+        int radius = Balance.Combat.RoutFleeRadius;
+        var candidates = new List<(Hex Hex, int EnemyDistance, int OwnDistance)>();
+        for (int dq = -radius; dq <= radius; dq++)
+        {
+            for (int dr = -radius; dr <= radius; dr++)
+            {
+                if (new Hex(0, 0).DistanceTo(new Hex(dq, dr)) > radius) continue;
+                if (dq == 0 && dr == 0) continue;
+                var hex = new Hex(squad.Position.Q + dq, squad.Position.R + dr);
+                if (!Map.Contains(hex) || !Map.IsPassable(hex)) continue;
+                int enemyDistance = hex.DistanceTo(nearestEnemy.Position);
+                if (enemyDistance <= nearestDistance) continue;
+                candidates.Add((hex, enemyDistance, hex.DistanceTo(squad.Position)));
+            }
+        }
+
+        candidates.Sort((a, b) =>
+        {
+            int byEnemy = b.EnemyDistance.CompareTo(a.EnemyDistance);
+            if (byEnemy != 0) return byEnemy;
+            int byOwn = a.OwnDistance.CompareTo(b.OwnDistance);
+            if (byOwn != 0) return byOwn;
+            int byQ = a.Hex.Q.CompareTo(b.Hex.Q);
+            return byQ != 0 ? byQ : a.Hex.R.CompareTo(b.Hex.R);
+        });
+
+        foreach ((Hex hex, _, _) in candidates)
+        {
+            PathResult? candidate = _pathfinder.FindPath(squad.Position, hex);
+            if (candidate is null) continue;
+            path = candidate;
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>Nearest friendly building with a valid path, used by routs and retreats.</summary>
@@ -1600,6 +1707,15 @@ public sealed class Simulation
         {
             if (!squad.IsRouting || squad.IsMoving) continue;
             squad.ClearRout();
+        }
+    }
+
+    private void UpdateRetreatArrivals()
+    {
+        foreach (Squad squad in _squads)
+        {
+            if (!squad.IsRetreating || squad.IsMoving) continue;
+            squad.ClearRetreat();
         }
     }
 
@@ -1781,7 +1897,8 @@ public sealed class Simulation
             if (squad is null ||
                 squad.Owner != owner ||
                 !squad.IsAlive ||
-                squad.IsRouting)
+                squad.IsRouting ||
+                squad.IsRetreating)
                 continue;
 
             squad.SetFocusTarget(target.Id);
@@ -1826,7 +1943,8 @@ public sealed class Simulation
             if (squad is null ||
                 squad.Owner != owner ||
                 !squad.IsAlive ||
-                squad.IsRouting)
+                squad.IsRouting ||
+                squad.IsRetreating)
                 continue;
 
             squad.SetFocusBuilding(target.Id);
@@ -1851,8 +1969,8 @@ public sealed class Simulation
     }
 
     /// <summary>
-    /// Orders squads to disengage toward the nearest friendly building. They take
-    /// extra damage for the retreat window and stop attacking while falling back.
+    /// Orders squads to disengage toward the nearest friendly building. They move
+    /// 30% faster, take 25% less damage, and stay uncontrollable until they arrive.
     /// </summary>
     internal int IssueRetreat(IEnumerable<int> squadIds, Faction owner)
     {
@@ -1863,7 +1981,8 @@ public sealed class Simulation
             if (squad is null ||
                 squad.Owner != owner ||
                 !squad.IsAlive ||
-                squad.IsRouting)
+                squad.IsRouting ||
+                squad.IsRetreating)
                 continue;
 
             Building? destination = FindFriendlyFallback(squad, out PathResult? path);
@@ -1873,11 +1992,81 @@ public sealed class Simulation
             squad.ClearFocusTarget();
             squad.ClearFocusBuilding();
             squad.SetPath(path.Path, SquadProgressCost);
-            squad.BeginRetreat(Balance.Combat.RetreatTicks);
+            squad.BeginRetreat();
             issued++;
         }
 
         return issued;
+    }
+
+    /// <summary>
+    /// How many squads a command would currently accept, without mutating
+    /// state. Used by the UI so order notices report only accepted squads.
+    /// </summary>
+    public int PreviewAcceptedCount(GameCommand command)
+    {
+        if (command is null) return 0;
+        Faction owner = (Faction)command.Owner;
+        switch (command.KindValue)
+        {
+            case CommandKind.GroupMove:
+                if (command.Hexes.Length < 1 || command.Values.Length < 1) return 0;
+                return PlanGroupMove(command.Ids, ToHex(command.Hexes[0]), owner).Count;
+            case CommandKind.FocusSquad:
+            {
+                if (command.Values.Length < 1) return 0;
+                Squad? target = GetSquad(command.Values[0]);
+                if (target is null || !target.IsAlive ||
+                    target.Owner == owner || target.Owner == Faction.Neutral)
+                    return 0;
+                return CountControllable(command.Ids, owner);
+            }
+            case CommandKind.AttackBuilding:
+            {
+                if (command.Values.Length < 1) return 0;
+                Building? target = GetBuilding(command.Values[0]);
+                if (target is null || target.IsDestroyed || !target.IsComplete ||
+                    target.Owner == owner || target.Owner == Faction.Neutral)
+                    return 0;
+                return CountControllable(command.Ids, owner);
+            }
+            case CommandKind.Retreat:
+            {
+                int count = 0;
+                foreach (int id in command.Ids.Distinct())
+                {
+                    Squad? squad = GetSquad(id);
+                    if (squad is null || squad.Owner != owner || !squad.IsAlive ||
+                        squad.IsRouting || squad.IsRetreating)
+                        continue;
+                    if (FindFriendlyFallback(squad, out _) is not null) count++;
+                }
+                return count;
+            }
+            case CommandKind.GuardRoad:
+            {
+                if (command.Hexes.Length < 2) return 0;
+                Hex a = ToHex(command.Hexes[0]);
+                Hex b = ToHex(command.Hexes[1]);
+                if (!Map.IsPassable(a) && (!Map.IsPassable(b) || b == a)) return 0;
+                return CountControllable(command.Ids, owner);
+            }
+            default:
+                return 0;
+        }
+    }
+
+    private int CountControllable(IEnumerable<int> squadIds, Faction owner)
+    {
+        int count = 0;
+        foreach (int id in squadIds.Distinct())
+        {
+            Squad? squad = GetSquad(id);
+            if (squad is null || squad.Owner != owner || !squad.IsAlive) continue;
+            if (squad.IsRouting || squad.IsRetreating) continue;
+            count++;
+        }
+        return count;
     }
 
     // ------------------------------------------------------------ recruiting
@@ -2081,7 +2270,8 @@ public sealed class Simulation
                 town.Owner,
                 position,
                 Balance.Squads,
-                Balance.SquadTypes[order.Type]);
+                Balance.SquadTypes[order.Type],
+                Balance.Combat.ArcherStillTicksBeforeShot);
             _squads.Add(squad);
             _squadsById.Add(squad.Id, squad);
 
@@ -2490,7 +2680,8 @@ public sealed class Simulation
         {
             if (!seen.Add(id)) continue;
             Squad? squad = GetSquad(id);
-            if (squad is null || !squad.IsAlive || squad.Owner != owner || squad.IsRouting)
+            if (squad is null || !squad.IsAlive || squad.Owner != owner ||
+                squad.IsRouting || squad.IsRetreating)
                 continue;
             squads.Add(squad);
         }
@@ -4201,8 +4392,54 @@ public sealed class Simulation
         Faction owner,
         SquadMoveMode mode = SquadMoveMode.AttackMove)
     {
-        if (!Map.IsPassable(target))
+        List<GroupMovePlan> plan = PlanGroupMove(squadIds, target, owner);
+        if (plan.Count == 0)
             return false;
+
+        var issuedSquads = new List<Squad>();
+        foreach (GroupMovePlan entry in plan)
+        {
+            Squad squad = entry.Squad;
+            bool wasInMelee = mode == SquadMoveMode.Move && IsInMelee(squad);
+
+            squad.ClearGuardOrder();
+            squad.ClearFocusTarget();
+            squad.ClearFocusBuilding();
+            squad.SetPath(entry.Path.Path, SquadProgressCost);
+            squad.IsHeadingToSupply = IsHeadingToSupply(squad);
+            if (wasInMelee)
+                squad.BeginDisengagePenalty(Balance.Combat.MoveOutOfMeleeTicks);
+            issuedSquads.Add(squad);
+        }
+
+        // Pace the group to its slowest member once every path and supply
+        // status is known (a hungry squad heading to food keeps its full pace).
+        int pace = int.MaxValue;
+        foreach (Squad squad in issuedSquads)
+            pace = Math.Min(pace, GetSquadSpeedRaw(squad));
+        pace = Math.Max(1, pace);
+        foreach (Squad squad in issuedSquads)
+            squad.BeginMoveOrder(mode, pace);
+
+        return true;
+    }
+
+    private readonly record struct GroupMovePlan(Squad Squad, PathResult Path, Hex Target);
+
+    /// <summary>
+    /// Plans a group ground order without mutating state, so the UI can report
+    /// how many squads will actually accept it. The closest selected squad
+    /// takes the exact target; the rest take deterministic free slots within
+    /// one or two hexes.
+    /// </summary>
+    private List<GroupMovePlan> PlanGroupMove(
+        IEnumerable<int> squadIds,
+        Hex target,
+        Faction owner)
+    {
+        var result = new List<GroupMovePlan>();
+        if (!Map.IsPassable(target))
+            return result;
 
         var selected = new List<Squad>();
         var selectedIds = new HashSet<int>();
@@ -4211,12 +4448,12 @@ public sealed class Simulation
             if (!selectedIds.Add(id)) continue;
             Squad? squad = GetSquad(id);
             if (squad is null || squad.Owner != owner || !squad.IsAlive) continue;
-            if (squad.IsRouting) continue;
+            if (squad.IsRouting || squad.IsRetreating) continue;
             selected.Add(squad);
         }
 
         if (selected.Count == 0)
-            return false;
+            return result;
 
         List<Squad> ordered = selected
             .OrderBy(s => s.Position.DistanceTo(target))
@@ -4226,8 +4463,6 @@ public sealed class Simulation
         int radius = ordered.Count <= 6 ? 1 : 2;
         List<Hex> candidates = BuildCandidates(target, radius);
         var used = new HashSet<Hex>();
-        var issuedSquads = new List<Squad>();
-        int issued = 0;
 
         for (int i = 0; i < ordered.Count; i++)
         {
@@ -4236,7 +4471,6 @@ public sealed class Simulation
             IEnumerable<Hex> attempts;
             if (i == 0)
             {
-                // The primary squad always tries the clicked hex first.
                 attempts = new[] { target }
                     .Concat(candidates.Where(c => c != target));
             }
@@ -4261,31 +4495,23 @@ public sealed class Simulation
                 PathResult? path = _pathfinder.FindPath(squad.Position, candidate);
                 if (path is null) continue;
 
-                squad.ClearGuardOrder();
-                squad.ClearFocusTarget();
-                squad.ClearFocusBuilding();
-                squad.SetPath(path.Path, SquadProgressCost);
-                squad.IsHeadingToSupply = IsHeadingToSupply(squad);
-                issuedSquads.Add(squad);
+                result.Add(new GroupMovePlan(squad, path, candidate));
                 used.Add(candidate);
-                issued++;
                 break;
             }
         }
 
-        // Pace the group to its slowest member once every path and supply
-        // status is known (a hungry squad heading to food keeps its full pace).
-        if (issuedSquads.Count > 0)
-        {
-            int pace = int.MaxValue;
-            foreach (Squad squad in issuedSquads)
-                pace = Math.Min(pace, GetSquadSpeedRaw(squad));
-            pace = Math.Max(1, pace);
-            foreach (Squad squad in issuedSquads)
-                squad.BeginMoveOrder(mode, pace);
-        }
+        return result;
+    }
 
-        return issued > 0;
+    private bool IsInMelee(Squad squad)
+    {
+        foreach (Squad other in _squads)
+        {
+            if (!other.IsAlive || other.Owner == squad.Owner) continue;
+            if (squad.Position.DistanceTo(other.Position) <= 1) return true;
+        }
+        return false;
     }
 
     // ------------------------------------------------------------ buildings
