@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Net\Net.csproj" />
     <ProjectReference Include="..\Sim\Sim.csproj" />
   </ItemGroup>
 

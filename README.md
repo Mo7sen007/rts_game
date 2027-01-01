@@ -2,10 +2,9 @@
 
 A logistics-first RTS prototype in Godot 4.8 (.NET) and C#.
 
-**Current stage: online PvP Stage 1 — command layer, replays and determinism.**
-Stages 2 (relay server + two local clients) and 3 (lobby, reconnect, VPS) are
-not started yet. Milestone 6 Stage 3 Step 3 (headless runner/report) also
-remains pending.
+**Current stage: online PvP Stage 2 — relay server and two local clients.**
+Stage 3 (lobby, reconnect, VPS deployment) is not started yet. Milestone 6
+Stage 3 Step 3 (headless runner/report) also remains pending.
 
 Milestone 6 Stage 1 added three unit types, seeded combat, counters, terrain
 defence, supply/hunger modifiers, routs, retreats, supply healing, auto-attacks,
@@ -210,6 +209,40 @@ can use them without referencing the simulation.
   and `Hex.Line` uses integer cube rounding instead of doubles.
 - The simulation remains integer-based; the only floats are presentation
   getters and the optional perf counters.
+
+## Online play (PvP Stage 2, env-driven)
+
+Deterministic lockstep over a dumb TCP relay: clients send only commands, the
+server stamps each with owner, sequence and a future tick (default delay
+**3 ticks** = 300 ms at 10 Hz) and broadcasts identical tick batches to both
+clients. A client steps its simulation only for ticks it has received, acks
+progress, and sends a state hash every 50 ticks; the server compares hashes
+and broadcasts `Desync` (both clients then save a diagnostic with the seed,
+command log and both hashes). There is no anti-cheat and the server never
+runs the simulation.
+
+Try it on one machine (three terminals):
+
+```bash
+# 1. Relay (headless; --port/--delay/--max-lead configurable, env BP_PORT etc.)
+dotnet run --project Server -- --port 5055
+
+# 2. Host client - prints a 4-character room code
+BP_NET_ROLE=host BP_NAME=Alice ./run.sh
+
+# 3. Join client (BP_LAG_MS simulates network lag on this client)
+BP_NET_ROLE=join BP_NAME=Bob BP_ROOM=XXXX BP_LAG_MS=120 ./run.sh
+```
+
+- Both clients must run the same game version, `balance.json` and map
+  (`BP_MAP`); mismatches are rejected at join with a reason.
+- The joiner plays the east (Enemy) side; selection, orders, HUD resources and
+  previews all follow the local side.
+- Speed controls and battle auto-slow are disabled online; the top bar shows
+  ping and the server/client tick. `F9` surrenders.
+- Every online match is recorded like a single-player replay (with the real
+  command delay) and saved on victory/defeat/surrender/desync.
+- `Server/` references only `Net` + `Protocol` — never the simulation.
 
 ## Roads
 
@@ -473,7 +506,7 @@ edge-triggered per situation:
 ./test.sh
 ```
 
-199 xUnit tests cover balance loading and validation, hex rules and A* (squad
+209 xUnit tests cover balance loading and validation, hex rules and A* (squad
 and wagon cost models, bridges), movement, buildings, supply fields (raw budget
 shrinkage, 5% band rounding, hysteresis, full vs effective coverage, per-faction
 lost/linked precedence, edge-squad support across band changes, drop-point
@@ -506,8 +539,11 @@ override, operation budgets and determinism).
 
 ## Data
 
-- `Protocol/`: command, replay, protocol-version and stable hash types shared
-  with the future relay server.
+- `Protocol/`: command, replay, protocol-version, wire-message and stable
+  hash types shared by client and relay.
+- `Net/`: length framing, TCP/memory/lag transports, the pure relay core
+  (`RelayServerCore`), the TCP relay host and the lockstep client core.
+- `Server/`: headless relay console host (no simulation reference).
 - `Tools/Replay/`: replay verifier console.
 - `Game/data/balance.json`
   - `road`: `supplyCost` 600; `terrainCosts` G5 F8 H8 S12 M15; `bridgeCost` 30;
@@ -627,7 +663,10 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
   `BP_AI_PROFILE=builder|raider|rusher` selects the enemy profile
   (default Builder); `BP_NO_AI=1` disables the enemy AI. `BP_MAP=two_fords`
   loads the legacy map (default Iron Marches). `BP_AUTOSLOW=1`/`0` overrides the
-  battle auto-slow default. `BP_PERF=1` enables
+  battle auto-slow default. Online (Stage 2): `BP_NET_ROLE=host|join`,
+  `BP_SERVER=host:port` (default 127.0.0.1:5055), `BP_NAME`, `BP_ROOM` (join
+  code), `BP_SEED`, `BP_CMD_DELAY` (ticks, host only), `BP_LAG_MS` (simulated
+  lag on this client). `BP_PERF=1` enables
   simulation timing (AI/combat/battles/supply averages and AI max per tick);
   figures print every 2 s and appear in the F3 debug text. Timing never feeds
   decisions, so replays stay deterministic.

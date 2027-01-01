@@ -115,6 +115,7 @@ public sealed partial class Hud : CanvasLayer
     private Button _buyWagonButton = null!;
     private bool? _buyWagonAffordable;
     private Button _pauseButton = null!;
+    private Label _netLabel = null!;
     private HBoxContainer _speedGroup = null!;
     private ButtonGroup _speedButtonGroup = new();
     private readonly List<Button> _speedButtons = new();
@@ -394,6 +395,19 @@ public sealed partial class Hud : CanvasLayer
         _speedGroup = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         _speedGroup.AddThemeConstantOverride("separation", 4);
         row.AddChild(_speedGroup);
+
+        _netLabel = MakeLabel(string.Empty, 12, Body);
+        _netLabel.Visible = false;
+        row.AddChild(_netLabel);
+    }
+
+    /// <summary>Online lockstep status (ping / tick), hidden in single player.</summary>
+    public void SetNetText(string text)
+    {
+        if (_netLabel is null) return;
+        _netLabel.Visible = text.Length > 0;
+        if (_netLabel.Text != text)
+            _netLabel.Text = text;
     }
 
     public void SetSquadCount(int current, int limit)
