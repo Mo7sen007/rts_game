@@ -796,6 +796,20 @@ public sealed class Balance
             "combat.starvingDamagePermille must be between 0 and 1000.");
         Require(cb.RoutHealthPermille is >= 100 and <= 900,
             "combat.routHealthPermille must be between 100 and 900.");
+        Require(cb.ChargeDamagePermille >= 1000 && cb.ChargeDamagePermille <= 10000,
+            "combat.chargeDamagePermille must be between 1000 and 10000.");
+        Require(cb.ChargeMinHexes is >= 1 and <= 1000,
+            "combat.chargeMinHexes must be between 1 and 1000.");
+        Require(cb.ChargeCooldownSeconds is >= 0 and <= 120,
+            "combat.chargeCooldownSeconds must be between 0 and 120.");
+        Require(cb.BraceStillSeconds is >= 0 and <= 600,
+            "combat.braceStillSeconds must be between 0 and 600.");
+        Require(cb.BraceDamagePermille >= 1000 && cb.BraceDamagePermille <= 10000,
+            "combat.braceDamagePermille must be between 1000 and 10000.");
+        Require(cb.VolleySlowPermille is >= 0 and <= 1000,
+            "combat.volleySlowPermille must be between 0 and 1000.");
+        Require(cb.VolleySlowSeconds is >= 0 and <= 30,
+            "combat.volleySlowSeconds must be between 0 and 30.");
         Require(cb.RetreatSpeedPermille is >= 1000 and <= 3000,
             "combat.retreatSpeedPermille must be between 1000 and 3000.");
         Require(cb.RetreatDamageTakenPermille is >= 100 and <= 2000,
@@ -830,6 +844,13 @@ public sealed class Balance
             cb.HungryDamagePermille,
             cb.StarvingDamagePermille,
             cb.RoutHealthPermille,
+            cb.ChargeDamagePermille,
+            cb.ChargeMinHexes,
+            (int)((long)cb.ChargeCooldownSeconds * ticksPerSecond),
+            (int)((long)cb.BraceStillSeconds * ticksPerSecond),
+            cb.BraceDamagePermille,
+            cb.VolleySlowPermille,
+            (int)((long)cb.VolleySlowSeconds * ticksPerSecond),
             cb.RetreatSpeedPermille,
             cb.RetreatDamageTakenPermille,
             Math.Max(0, (int)((long)cb.MoveOutOfMeleeSeconds * ticksPerSecond)),
@@ -1163,6 +1184,13 @@ public sealed class Balance
         public int HungryDamagePermille { get; set; } = 750;
         public int StarvingDamagePermille { get; set; } = 600;
         public int RoutHealthPermille { get; set; } = 250;
+        public int ChargeDamagePermille { get; set; } = 2500;
+        public int ChargeMinHexes { get; set; } = 3;
+        public int ChargeCooldownSeconds { get; set; } = 10;
+        public int BraceStillSeconds { get; set; } = 1;
+        public int BraceDamagePermille { get; set; } = 1500;
+        public int VolleySlowPermille { get; set; } = 200;
+        public int VolleySlowSeconds { get; set; } = 2;
         public int RetreatSpeedPermille { get; set; } = 1300;
         public int RetreatDamageTakenPermille { get; set; } = 750;
         public int MoveOutOfMeleeSeconds { get; set; } = 2;

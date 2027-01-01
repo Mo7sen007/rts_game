@@ -691,6 +691,10 @@ public sealed class Simulation
             h.AddInt(squad.AttackCooldownTicks);
             h.AddInt(squad.StillTicks);
             h.AddInt(squad.DisengagePenaltyTicks);
+            h.AddInt(squad.ChargeHexesMoved);
+            h.AddInt(squad.ChargeCooldownTicks);
+            h.AddBool(squad.BraceBonusArmed);
+            h.AddInt(squad.SlowTicksRemaining);
             h.AddInt(squad.DamageMilliCarry);
             h.AddInt(squad.EatCounter);
             h.AddInt(squad.GuardIndex);
@@ -889,12 +893,17 @@ public sealed class Simulation
             if (building.IsComplete) supplyDirty = true;
         }
 
+        int stillTicksCap = Math.Max(
+            Balance.Combat.ArcherStillTicksBeforeShot, Balance.Combat.BraceStillTicks);
+
         foreach (Squad squad in _squads)
         {
             if (!squad.IsAlive) continue;
 
             squad.TickAttackCooldown();
             squad.TickDisengagePenalty();
+            squad.TickChargeCooldown();
+            squad.TickSlow();
             UpdateSquadSustenance(squad, ref supplyDirty);
             if (!squad.IsAlive) continue;
 
@@ -906,12 +915,14 @@ public sealed class Simulation
             bool advanced = false;
             if (squad.IsMoving && !squad.HoldingForCombat)
             {
-                AdvanceSquad(squad);
+                bool completedStep = AdvanceSquad(squad);
                 advanced = true;
+                if (completedStep && squad.Type == SquadType.Cavalry)
+                    squad.AddChargeHexMoved();
             }
 
             if (advanced) squad.ResetStillTicks();
-            else squad.TickStillTicks(Balance.Combat.ArcherStillTicksBeforeShot);
+            else squad.TickStillTicks(stillTicksCap);
 
             if (!squad.IsMoving && squad.MoveMode != SquadMoveMode.Idle)
                 squad.ClearMoveOrder();
@@ -1082,16 +1093,19 @@ public sealed class Simulation
         if (squad.IsRetreating)
             speed = Math.Max(1, speed * Balance.Combat.RetreatSpeedPermille / 1000);
 
+        if (squad.SlowTicksRemaining > 0)
+            speed = Math.Max(1, speed * (1000 - Balance.Combat.VolleySlowPermille) / 1000);
+
         return speed;
     }
 
     private int SquadProgressCost(Hex from, Hex to) =>
         HexPathfinder.SquadStepCost(Map, Balance, Roads, from, to);
 
-    private void AdvanceSquad(Squad squad)
+    private bool AdvanceSquad(Squad squad)
     {
         int speed = GetSquadSpeed(squad);
-        squad.Advance(SquadProgressCost, (_, _) => speed);
+        return squad.Advance(SquadProgressCost, (_, _) => speed);
     }
 
     /// <summary>An enemy squad close enough to stop an attack-move and fight.</summary>
@@ -1260,10 +1274,34 @@ public sealed class Simulation
                            Random.NextInt(0, Balance.Combat.DamageVariancePermille * 2 + 1);
             squad.StartAttackCooldown(Balance.Combat.AttackIntervalTicks);
 
+            bool braceBonus = squad.Type == SquadType.Pikeman && squad.BraceBonusArmed;
+            if (braceBonus)
+                squad.ConsumeBraceBonus();
+
             if (target is not null)
             {
                 int distance = squad.Position.DistanceTo(target.Position);
-                int damage = ComputeDamage(squad, target, distance, variance, out CombatAttackKind kind);
+                bool chargeHit = false;
+                bool chargeCancelled = false;
+                if (squad.Type == SquadType.Cavalry)
+                {
+                    bool chargeReady =
+                        squad.ChargeHexesMoved >= Balance.Combat.ChargeMinHexes &&
+                        squad.ChargeCooldownTicks <= 0;
+                    if (chargeReady)
+                    {
+                        squad.StartChargeCooldown(Balance.Combat.ChargeCooldownTicks);
+                        if (IsBraced(target))
+                            chargeCancelled = true;
+                        else
+                            chargeHit = true;
+                    }
+                    squad.ResetChargeHexes();
+                }
+
+                int damage = ComputeDamage(
+                    squad, target, distance, variance, out CombatAttackKind kind,
+                    chargeHit, braceBonus);
                 pendingUnits.Add(new CombatStrike(
                     squad.Id,
                     target.Id,
@@ -1274,11 +1312,15 @@ public sealed class Simulation
                     kind,
                     squad.Position,
                     target.Position,
-                    damage));
+                    damage,
+                    chargeCancelled));
             }
             else
             {
-                int damage = ComputeBuildingDamage(squad, buildingTarget!, variance, out CombatAttackKind kind);
+                if (squad.Type == SquadType.Cavalry)
+                    squad.ResetChargeHexes();
+                int damage = ComputeBuildingDamage(
+                    squad, buildingTarget!, variance, out CombatAttackKind kind, braceBonus);
                 pendingBuildings.Add(new BuildingStrike(
                     squad.Id,
                     buildingTarget!.Id,
@@ -1297,9 +1339,21 @@ public sealed class Simulation
             Squad? target = GetSquad(strike.TargetId);
             if (attacker is null || target is null) continue;
 
+            // A braced pikeman that cancelled a charge gets a bonus on its
+            // next hit; armed here so it cannot apply to this tick's strikes.
+            if (strike.ChargeCancelled)
+                target.ArmBraceBonus();
+
             target.ApplyCombatDamage(strike.DamageMilliPermille);
             attacker.MarkCombat(TickCount);
             target.MarkCombat(TickCount);
+
+            // Volley pressure: archer arrows slow pikemen, refreshing only.
+            if (attacker.Type == SquadType.Archer &&
+                strike.Kind == CombatAttackKind.Arrow &&
+                target.Type == SquadType.Pikeman)
+                target.ApplySlow(Balance.Combat.VolleySlowTicks);
+
             if (!target.IsAlive)
                 strike.TargetDied = true;
             _strikes.Add(strike);
@@ -1378,7 +1432,8 @@ public sealed class Simulation
         Squad attacker,
         Building building,
         int variancePermille,
-        out CombatAttackKind kind)
+        out CombatAttackKind kind,
+        bool braceBonus = false)
     {
         CombatRules rules = Balance.Combat;
         long milliHp;
@@ -1401,6 +1456,9 @@ public sealed class Simulation
             milliHp = milliHp * AttackerDamageFactor(attacker) / 1000;
             milliHp = milliHp * attacker.Def.MeleeDamagePermille / 1000;
         }
+
+        if (braceBonus)
+            milliHp = milliHp * rules.BraceDamagePermille / 1000;
 
         return (int)Math.Min(int.MaxValue, Math.Max(1, milliHp));
     }
@@ -1488,7 +1546,9 @@ public sealed class Simulation
         Squad target,
         int distance,
         int variancePermille,
-        out CombatAttackKind kind)
+        out CombatAttackKind kind,
+        bool chargeHit = false,
+        bool braceBonus = false)
     {
         CombatRules rules = Balance.Combat;
 
@@ -1502,6 +1562,11 @@ public sealed class Simulation
             milli = milli * rules.CounterDamagePermille / 1000;
         else if (target.Def.Counters == attacker.Type)
             milli = milli * rules.CounteredDamagePermille / 1000;
+
+        if (chargeHit)
+            milli = milli * rules.ChargeDamagePermille / 1000;
+        if (braceBonus)
+            milli = milli * rules.BraceDamagePermille / 1000;
 
         milli = milli * AttackerDamageFactor(attacker) / 1000;
 
@@ -1529,7 +1594,7 @@ public sealed class Simulation
         kind = attacker.Type switch
         {
             SquadType.Archer => inMelee ? CombatAttackKind.Melee : CombatAttackKind.Arrow,
-            SquadType.Cavalry => CombatAttackKind.Charge,
+            SquadType.Cavalry => chargeHit ? CombatAttackKind.Charge : CombatAttackKind.Melee,
             SquadType.Catapult => CombatAttackKind.Catapult,
             _ => CombatAttackKind.Melee,
         };
@@ -1570,6 +1635,15 @@ public sealed class Simulation
 
     private int RoutThreshold(Squad squad) =>
         squad.MaxHealthPermille * Balance.Combat.RoutHealthPermille / 1000;
+
+    /// <summary>
+    /// True while a pikeman has stood still long enough to brace against a charge.
+    /// </summary>
+    public bool IsBraced(Squad squad) =>
+        squad.Type == SquadType.Pikeman &&
+        !squad.IsRouting &&
+        !squad.IsRetreating &&
+        squad.StillTicks >= Balance.Combat.BraceStillTicks;
 
     private void HealOutOfCombat(Squad squad)
     {

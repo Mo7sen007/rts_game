@@ -133,7 +133,8 @@ public sealed class Milestone6Stage1Tests
         // 4000/tick * 1.2 supplied * 0.7 countered * 0.9 defender supplied.
         Assert.Equal(45360, horseDamage);
         Assert.Equal(CombatAttackKind.Melee, pikeKind);
-        Assert.Equal(CombatAttackKind.Charge, horseKind);
+        // Cavalry only reports Charge when an actual charge lands (Stage 2).
+        Assert.Equal(CombatAttackKind.Melee, horseKind);
 
         Assert.True(pikeDamage > horseDamage);
     }

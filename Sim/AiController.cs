@@ -1168,9 +1168,21 @@ public sealed class AiController
         Squad? best = null;
         int bestScore = int.MinValue;
 
+        // Cavalry should not charge braced pikemen. If it is already chasing
+        // one, clear the focus with a hold-position attack-move.
+        if (squad.Type == SquadType.Cavalry &&
+            squad.FocusTargetId > 0 &&
+            sim.GetSquad(squad.FocusTargetId) is { IsAlive: true } currentFocus &&
+            sim.IsBraced(currentFocus))
+        {
+            sim.SubmitCommand(Commands.GroupMove(
+                Owner, new[] { squad.Id }, squad.Position, SquadMoveMode.AttackMove));
+        }
+
         foreach (Squad enemy in sim.Squads)
         {
             if (!enemy.IsAlive || enemy.Owner == Owner || enemy.Owner == Faction.Neutral) continue;
+            if (squad.Type == SquadType.Cavalry && sim.IsBraced(enemy)) continue;
             int distance = squad.Position.DistanceTo(enemy.Position);
             if (distance > radius) continue;
 
@@ -1217,6 +1229,9 @@ public sealed class AiController
                     continue;
                 if (FindBattle(sim, squad.Id) is not null) continue;
                 if (squad.Position.DistanceTo(battle.Center) > rules.ReinforceRadius) continue;
+                if (squad.Type == SquadType.Cavalry &&
+                    BracedPikemanNear(sim, battle.Center, rules.SearchRadius))
+                    continue;
                 if (IsTownReserve(sim, squad)) continue;
                 if (!CanReachAndFeed(sim, squad, battle.Center, 0)) continue;
                 if (!TrySpend(10)) return;
@@ -1545,6 +1560,9 @@ public sealed class AiController
                 squad.IsGuarding)
                 continue;
             if (IsTownReserve(sim, squad)) continue;
+            if (squad.Type == SquadType.Cavalry &&
+                BracedPikemanNear(sim, endpoint, sim.Balance.Ai.SearchRadius))
+                continue;
             if (!CanReachAndFeed(sim, squad, endpoint, extraTicks)) continue;
             int distance = squad.Position.DistanceTo(endpoint);
             if (distance < bestDistance ||
@@ -1583,6 +1601,9 @@ public sealed class AiController
                 squad.IsRetreating ||
                 squad.IsGuarding)
                 continue;
+            if (squad.Type == SquadType.Cavalry &&
+                BracedPikemanNear(sim, target, sim.Balance.Ai.SearchRadius))
+                continue;
             if (!TrySpend(5)) return;
 
             if (squad.Type == SquadType.Catapult && townBuilding is not null)
@@ -1604,6 +1625,17 @@ public sealed class AiController
     }
 
     // ------------------------------------------------------------ helpers
+
+    private bool BracedPikemanNear(Simulation sim, Hex hex, int radius)
+    {
+        foreach (Squad enemy in sim.Squads)
+        {
+            if (!enemy.IsAlive || enemy.Owner == Owner || enemy.Owner == Faction.Neutral) continue;
+            if (!sim.IsBraced(enemy)) continue;
+            if (enemy.Position.DistanceTo(hex) <= radius) return true;
+        }
+        return false;
+    }
 
     private bool HasOutgoingShipment(Simulation sim, int extractorId)
     {

@@ -85,6 +85,20 @@ public sealed class CombatRules
     public int HungryDamagePermille { get; }
     public int StarvingDamagePermille { get; }
     public int RoutHealthPermille { get; }
+    /// <summary>Damage multiplier on a cavalry charge hit (2500 = 2.5x).</summary>
+    public int ChargeDamagePermille { get; }
+    /// <summary>Hexes a cavalry squad must move since its last attack to charge.</summary>
+    public int ChargeMinHexes { get; }
+    /// <summary>Cooldown before a cavalry squad can charge again.</summary>
+    public int ChargeCooldownTicks { get; }
+    /// <summary>Still ticks a pikeman needs to be braced.</summary>
+    public int BraceStillTicks { get; }
+    /// <summary>Damage multiplier on a braced pikeman's next hit after cancelling a charge (1500 = 1.5x).</summary>
+    public int BraceDamagePermille { get; }
+    /// <summary>Movement speed reduction applied by archer arrows to pikemen (200 = 20% slower).</summary>
+    public int VolleySlowPermille { get; }
+    /// <summary>How long volley pressure lasts (refreshed, never stacked).</summary>
+    public int VolleySlowTicks { get; }
     /// <summary>Speed multiplier while retreating to a fallback (1300 = 30% faster).</summary>
     public int RetreatSpeedPermille { get; }
     /// <summary>Damage-taken multiplier while retreating (750 = 25% less).</summary>
@@ -120,6 +134,13 @@ public sealed class CombatRules
         int hungryDamagePermille,
         int starvingDamagePermille,
         int routHealthPermille,
+        int chargeDamagePermille,
+        int chargeMinHexes,
+        int chargeCooldownTicks,
+        int braceStillTicks,
+        int braceDamagePermille,
+        int volleySlowPermille,
+        int volleySlowTicks,
         int retreatSpeedPermille,
         int retreatDamageTakenPermille,
         int moveOutOfMeleeTicks,
@@ -143,6 +164,13 @@ public sealed class CombatRules
         HungryDamagePermille = hungryDamagePermille;
         StarvingDamagePermille = starvingDamagePermille;
         RoutHealthPermille = routHealthPermille;
+        ChargeDamagePermille = chargeDamagePermille;
+        ChargeMinHexes = chargeMinHexes;
+        ChargeCooldownTicks = chargeCooldownTicks;
+        BraceStillTicks = braceStillTicks;
+        BraceDamagePermille = braceDamagePermille;
+        VolleySlowPermille = volleySlowPermille;
+        VolleySlowTicks = volleySlowTicks;
         RetreatSpeedPermille = retreatSpeedPermille;
         RetreatDamageTakenPermille = retreatDamageTakenPermille;
         MoveOutOfMeleeTicks = moveOutOfMeleeTicks;
@@ -232,6 +260,8 @@ public sealed class CombatStrike
     public Hex To { get; }
     public int DamageMilliPermille { get; }
     public bool TargetDied { get; internal set; }
+    /// <summary>True when a braced pikeman cancelled this cavalry charge.</summary>
+    public bool ChargeCancelled { get; }
 
     internal CombatStrike(
         int attackerId,
@@ -243,8 +273,10 @@ public sealed class CombatStrike
         CombatAttackKind kind,
         Hex from,
         Hex to,
-        int damageMilliPermille)
+        int damageMilliPermille,
+        bool chargeCancelled = false)
     {
+        ChargeCancelled = chargeCancelled;
         AttackerId = attackerId;
         TargetId = targetId;
         AttackerOwner = attackerOwner;

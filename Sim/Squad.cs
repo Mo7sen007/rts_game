@@ -75,6 +75,14 @@ public sealed class Squad
     public int StillTicks { get; private set; }
     /// <summary>Ticks remaining of the plain-Move-out-of-melee damage-taken penalty.</summary>
     public int DisengagePenaltyTicks { get; private set; }
+    /// <summary>Hex steps completed since this squad last attacked (cavalry charge buildup).</summary>
+    public int ChargeHexesMoved { get; private set; }
+    /// <summary>Ticks before this cavalry squad may charge again.</summary>
+    public int ChargeCooldownTicks { get; private set; }
+    /// <summary>True when a braced pikeman cancelled a charge and its next hit deals bonus damage.</summary>
+    public bool BraceBonusArmed { get; private set; }
+    /// <summary>Ticks remaining of archer volley slow (refreshed, never stacked).</summary>
+    public int SlowTicksRemaining { get; private set; }
 
     // ---------------------------------------------------------------- orders
     /// <summary>Current ground-order behaviour; cleared when the path ends.</summary>
@@ -264,6 +272,7 @@ public sealed class Squad
         FocusTargetId = 0;
         FocusBuildingId = 0;
         CombatTargetId = 0;
+        ChargeHexesMoved = 0;
         ClearGuardOrder();
     }
 
@@ -281,6 +290,7 @@ public sealed class Squad
         FocusTargetId = 0;
         FocusBuildingId = 0;
         CombatTargetId = 0;
+        ChargeHexesMoved = 0;
         IsHeadingToSupply = false;
     }
 
@@ -313,6 +323,30 @@ public sealed class Squad
     internal void TickDisengagePenalty()
     {
         if (DisengagePenaltyTicks > 0) DisengagePenaltyTicks--;
+    }
+
+    internal void AddChargeHexMoved() => ChargeHexesMoved++;
+
+    internal void ResetChargeHexes() => ChargeHexesMoved = 0;
+
+    internal void TickChargeCooldown()
+    {
+        if (ChargeCooldownTicks > 0) ChargeCooldownTicks--;
+    }
+
+    internal void StartChargeCooldown(int ticks) =>
+        ChargeCooldownTicks = Math.Max(0, ticks);
+
+    internal void ArmBraceBonus() => BraceBonusArmed = true;
+
+    internal void ConsumeBraceBonus() => BraceBonusArmed = false;
+
+    internal void ApplySlow(int ticks) =>
+        SlowTicksRemaining = Math.Max(SlowTicksRemaining, Math.Max(0, ticks));
+
+    internal void TickSlow()
+    {
+        if (SlowTicksRemaining > 0) SlowTicksRemaining--;
     }
 
     internal void AddCarriedFood(int amount)
