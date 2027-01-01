@@ -679,8 +679,10 @@ public sealed class Simulation
             h.AddInt((int)squad.MoveMode);
             h.AddInt(squad.PaceLimit);
             h.AddBool(squad.HoldingForCombat);
+            h.AddBool(squad.IsChasingCombatTarget);
             h.AddInt(squad.CombatTargetId);
             h.AddInt(squad.FocusTargetId);
+            h.AddInt(squad.EngageTargetId);
             h.AddInt(squad.FocusBuildingId);
             h.AddLong(squad.LastCombatTick);
             h.AddLong(squad.NextFocusPathTick);
@@ -912,6 +914,14 @@ public sealed class Simulation
             if (squad.IsMoving && squad.MoveMode == SquadMoveMode.AttackMove)
                 squad.SetHoldingForCombat(EnemyInEngagementRange(squad));
 
+            // Guarding squads stop patrolling to fight enemies in range or an
+            // attacker they are engaging; they resume the patrol afterwards.
+            bool guardEngaged = squad.IsGuarding &&
+                (squad.EngageTargetId > 0 || EnemyInEngagementRange(squad));
+            if (squad.IsGuarding && guardEngaged && !squad.IsChasingCombatTarget &&
+                squad.IsMoving && squad.MoveMode == SquadMoveMode.Idle)
+                squad.ClearPath();
+
             bool advanced = false;
             if (squad.IsMoving && !squad.HoldingForCombat)
             {
@@ -926,8 +936,11 @@ public sealed class Simulation
 
             if (!squad.IsMoving && squad.MoveMode != SquadMoveMode.Idle)
                 squad.ClearMoveOrder();
+            if (!squad.IsMoving && squad.IsChasingCombatTarget)
+                squad.ClearCombatChase();
 
-            if (squad.IsAlive && squad.IsGuarding && !squad.IsMoving)
+            if (squad.IsAlive && squad.IsGuarding && !squad.IsMoving &&
+                !guardEngaged && !squad.IsChasingCombatTarget)
                 ContinueGuardPatrol(squad);
         }
 
@@ -1184,6 +1197,22 @@ public sealed class Simulation
             int range = squad.Def.Range;
             Squad? target = null;
             Building? buildingTarget = null;
+            bool chasing = false;
+
+            if (squad.EngageTargetId > 0)
+            {
+                Squad? engagedTarget = GetSquad(squad.EngageTargetId);
+                if (engagedTarget is null ||
+                    !engagedTarget.IsAlive ||
+                    engagedTarget.Owner == squad.Owner ||
+                    engagedTarget.Owner == Faction.Neutral ||
+                    engagedTarget.IsRouting)
+                {
+                    squad.ClearEngageTarget();
+                    if (squad.IsChasingCombatTarget)
+                        squad.ClearPath();
+                }
+            }
 
             // An explicit building order wins over auto-targeting.
             if (squad.FocusBuildingId > 0)
@@ -1199,6 +1228,7 @@ public sealed class Simulation
                 else if (BuildingInRange(squad, focusedBuilding))
                 {
                     buildingTarget = focusedBuilding;
+                    if (squad.IsMoving) squad.ClearPath();
                 }
                 else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
                 {
@@ -1207,7 +1237,10 @@ public sealed class Simulation
                     squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
                     PathResult? chase = _pathfinder.FindPath(squad.Position, focusedBuilding.Position);
                     if (chase is not null)
-                        squad.SetPath(chase.Path, SquadProgressCost);
+                    {
+                        squad.SetChasePath(chase.Path, SquadProgressCost);
+                        chasing = true;
+                    }
                 }
             }
 
@@ -1226,6 +1259,8 @@ public sealed class Simulation
                     else if (squad.Position.DistanceTo(focused.Position) <= range)
                     {
                         target = focused;
+                        // Stop at attack range instead of walking into melee.
+                        if (squad.IsMoving) squad.ClearPath();
                     }
                     else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
                     {
@@ -1233,7 +1268,10 @@ public sealed class Simulation
                         squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
                         PathResult? chase = _pathfinder.FindPath(squad.Position, focused.Position);
                         if (chase is not null)
-                            squad.SetPath(chase.Path, SquadProgressCost);
+                        {
+                            squad.SetChasePath(chase.Path, SquadProgressCost);
+                            chasing = true;
+                        }
                     }
                 }
 
@@ -1247,12 +1285,45 @@ public sealed class Simulation
                     if (buildingTarget is null)
                         target = NearestEnemyInRange(squad, range);
 
-                    if (target is null && buildingTarget is null)
+                    // A squad that was attacked pulls toward its attacker when
+                    // nothing is in its own range.
+                    if (target is null && buildingTarget is null &&
+                        squad.EngageTargetId > 0)
+                    {
+                        Squad? engaged = GetSquad(squad.EngageTargetId);
+                        if (engaged is not null && engaged.IsAlive &&
+                            engaged.Owner != squad.Owner &&
+                            engaged.Owner != Faction.Neutral)
+                        {
+                            int engagedDistance = squad.Position.DistanceTo(engaged.Position);
+                            if (engagedDistance <= range)
+                            {
+                                target = engaged;
+                                if (squad.IsMoving) squad.ClearPath();
+                            }
+                            else if (!squad.IsMoving && TickCount >= squad.NextFocusPathTick)
+                            {
+                                squad.NextFocusPathTick = TickCount + Balance.TicksPerSecond;
+                                PathResult? chase = _pathfinder.FindPath(squad.Position, engaged.Position);
+                                if (chase is not null)
+                                {
+                                    squad.SetChasePath(chase.Path, SquadProgressCost);
+                                    chasing = true;
+                                }
+                            }
+                            else if (squad.IsMoving)
+                            {
+                                chasing = true; // already walking toward the attacker
+                            }
+                        }
+                    }
+
+                    if (target is null && buildingTarget is null && !chasing)
                         buildingTarget = NearestEnemyBuildingInRange(squad, BuildingRange(squad));
                 }
             }
 
-            if (target is null && buildingTarget is null)
+            if (target is null && buildingTarget is null && !chasing)
                 buildingTarget = NearestEnemyBuildingInRange(squad, BuildingRange(squad));
 
             squad.SetCombatTarget(target?.Id ?? 0);
@@ -1353,6 +1424,50 @@ public sealed class Simulation
                 strike.Kind == CombatAttackKind.Arrow &&
                 target.Type == SquadType.Pikeman)
                 target.ApplySlow(Balance.Combat.VolleySlowTicks);
+
+            // Being attacked pulls a squad into the fight: engage the attacker,
+            // stop a plain Move / guard patrol / out-of-range focus chase, while
+            // Attack-move keeps its order when the attacker is in range and an
+            // active combat chase is not cleared by every hit.
+            if (target.IsAlive && !target.IsRouting && !target.IsRetreating)
+            {
+                bool wasChasing = target.IsChasingCombatTarget;
+                bool alreadyEngagingAttacker =
+                    target.EngageTargetId == attacker.Id ||
+                    target.FocusTargetId == attacker.Id ||
+                    target.CombatTargetId == attacker.Id;
+                bool droppedFocus = false;
+                if (target.FocusTargetId > 0 && target.FocusTargetId != attacker.Id)
+                {
+                    Squad? focused = GetSquad(target.FocusTargetId);
+                    if (focused is null || !focused.IsAlive ||
+                        target.Position.DistanceTo(focused.Position) > target.Def.Range)
+                    {
+                        target.ClearFocusTarget();
+                        droppedFocus = true;
+                    }
+                }
+                target.Engage(attacker.Id);
+
+                if (droppedFocus)
+                {
+                    target.ClearPath(); // redirect the old focus chase
+                }
+                else if (!alreadyEngagingAttacker && !wasChasing)
+                {
+                    bool outOfReach =
+                        target.Position.DistanceTo(attacker.Position) > target.Def.Range;
+                    bool mustStop = target.MoveMode == SquadMoveMode.Move ||
+                                    outOfReach ||
+                                    target.IsGuarding;
+                    if (mustStop)
+                        target.ClearPath();
+                }
+                else if (target.IsGuarding && !wasChasing)
+                {
+                    target.ClearPath(); // stop a guard patrol; chase paths stay
+                }
+            }
 
             if (!target.IsAlive)
                 strike.TargetDied = true;
@@ -1580,6 +1695,12 @@ public sealed class Simulation
         if (terrain is not null)
             milli = milli * (1000 - terrain.DefensePermille) / 1000;
 
+        TerrainDef? attackerTerrain = Map.TerrainAt(attacker.Position);
+        if (attackerTerrain is not null &&
+            attacker.Def.FavoredTerrain == attackerTerrain.Code &&
+            attacker.Def.FavoredTerrainDamagePermille != 1000)
+            milli = milli * attacker.Def.FavoredTerrainDamagePermille / 1000;
+
         if (target.IsRetreating)
             milli = milli * rules.RetreatDamageTakenPermille / 1000;
 
@@ -1631,6 +1752,80 @@ public sealed class Simulation
             attacker.Position.DistanceTo(target.Position),
             1000,
             out kind);
+    }
+
+    /// <summary>
+    /// Preview which side of a duel is favoured, based on per-hit damage with
+    /// current modifiers and the number of hits needed to rout. Read-only.
+    /// </summary>
+    public CombatAdvantagePreview PreviewAdvantage(int attackerId, int targetId)
+    {
+        Squad? attacker = GetSquad(attackerId);
+        Squad? target = GetSquad(targetId);
+        if (attacker is null || target is null ||
+            !attacker.IsAlive || !target.IsAlive ||
+            attacker.Owner == target.Owner)
+            return new CombatAdvantagePreview(
+                CombatAdvantageSide.Even, 0, 0, 0, 0, Array.Empty<string>());
+
+        CombatRules rules = Balance.Combat;
+        int distance = attacker.Position.DistanceTo(target.Position);
+
+        bool chargeHit = attacker.Type == SquadType.Cavalry &&
+                         attacker.ChargeHexesMoved >= rules.ChargeMinHexes &&
+                         attacker.ChargeCooldownTicks <= 0 &&
+                         !IsBraced(target);
+        bool attackerBrace = attacker.Type == SquadType.Pikeman && attacker.BraceBonusArmed;
+        int attackerDamage = ComputeDamage(
+            attacker, target, distance, 1000, out _, chargeHit, attackerBrace);
+        int defenderDamage = ComputeDamage(
+            target, attacker, distance, 1000, out _, false,
+            target.Type == SquadType.Pikeman && target.BraceBonusArmed);
+
+        int attackerTicks = TicksToRout(target, attackerDamage);
+        int defenderTicks = TicksToRout(attacker, defenderDamage);
+        CombatAdvantageSide side = attackerTicks < defenderTicks
+            ? CombatAdvantageSide.Attacker
+            : attackerTicks > defenderTicks
+                ? CombatAdvantageSide.Defender
+                : CombatAdvantageSide.Even;
+
+        var reasons = new List<string>();
+        if (attacker.Def.Counters == target.Type)
+            reasons.Add($"{attacker.Def.Name} counter {target.Def.Name}");
+        else if (target.Def.Counters == attacker.Type)
+            reasons.Add($"{attacker.Def.Name} are countered by {target.Def.Name}");
+        if (chargeHit) reasons.Add("charge ready");
+        if (attackerBrace) reasons.Add("brace bonus ready");
+        if (IsBraced(target)) reasons.Add("pikemen are braced");
+        TerrainDef? attackerTerrain = Map.TerrainAt(attacker.Position);
+        if (attackerTerrain is not null &&
+            attacker.Def.FavoredTerrain == attackerTerrain.Code &&
+            attacker.Def.FavoredTerrainDamagePermille != 1000)
+            reasons.Add($"{attackerTerrain.Name} favours {attacker.Def.Name}");
+        TerrainDef? targetTerrain = Map.TerrainAt(target.Position);
+        if (targetTerrain is not null && targetTerrain.DefensePermille != 0)
+            reasons.Add($"{target.Def.Name} on {targetTerrain.Name} " +
+                        $"({targetTerrain.DefensePermille / 10}% defence)");
+        if (attacker.SlowTicksRemaining > 0) reasons.Add("your squad is slowed");
+        if (target.SlowTicksRemaining > 0) reasons.Add("target is slowed");
+        if (attacker.HungerState != SquadHungerState.Normal) reasons.Add("your squad is hungry");
+        if (target.HungerState != SquadHungerState.Normal) reasons.Add("target is hungry");
+        if (attacker.IsRetreating) reasons.Add("your squad is retreating");
+        if (target.IsRetreating) reasons.Add("target is retreating");
+
+        return new CombatAdvantagePreview(
+            side, attackerDamage, defenderDamage,
+            attackerTicks, defenderTicks, reasons);
+    }
+
+    private int TicksToRout(Squad target, int damageMilliPermille)
+    {
+        if (damageMilliPermille <= 0) return int.MaxValue;
+        int remaining = Math.Max(1, target.HealthPermille - RoutThreshold(target));
+        long hits = ((long)remaining * 1000L + damageMilliPermille - 1) / damageMilliPermille;
+        long ticks = hits * Balance.Combat.AttackIntervalTicks;
+        return (int)Math.Min(int.MaxValue, ticks);
     }
 
     private int RoutThreshold(Squad squad) =>
@@ -1794,7 +1989,8 @@ public sealed class Simulation
     }
 
     /// <summary>
-    /// Rebuilds battle clusters from the attacks resolved this tick. A cluster is
+    /// Rebuilds battle clusters from squads that currently have a target in
+    /// range or were in combat within the battle linger window. A cluster is
     /// any connected group of engaged squads within <see cref="CombatRules.BattleRadius"/>.
     /// </summary>
     private void UpdateBattles()
@@ -1802,12 +1998,14 @@ public sealed class Simulation
         _battles.Clear();
         _engagedScratch.Clear();
 
-        foreach (CombatStrike strike in _strikes)
+        int linger = Balance.Combat.BattleLingerTicks;
+        foreach (Squad squad in _squads)
         {
-            Squad? attacker = GetSquad(strike.AttackerId);
-            Squad? target = GetSquad(strike.TargetId);
-            if (attacker is { IsAlive: true }) _engagedScratch.Add(attacker.Id);
-            if (target is { IsAlive: true }) _engagedScratch.Add(target.Id);
+            if (!squad.IsAlive || squad.IsRouting || squad.IsRetreating) continue;
+            bool engaged = squad.CombatTargetId > 0 ||
+                           (squad.LastCombatTick > 0 &&
+                            TickCount - squad.LastCombatTick <= linger);
+            if (engaged) _engagedScratch.Add(squad.Id);
         }
 
         _engagedSquadsScratch.Clear();
@@ -1976,6 +2174,7 @@ public sealed class Simulation
                 continue;
 
             squad.SetFocusTarget(target.Id);
+            squad.ClearEngageTarget();
             squad.ClearGuardOrder();
             squad.IsHeadingToSupply = false;
 
@@ -2022,6 +2221,7 @@ public sealed class Simulation
                 continue;
 
             squad.SetFocusBuilding(target.Id);
+            squad.ClearEngageTarget();
             squad.ClearGuardOrder();
             squad.IsHeadingToSupply = false;
 
@@ -2064,6 +2264,7 @@ public sealed class Simulation
 
             squad.ClearGuardOrder();
             squad.ClearFocusTarget();
+            squad.ClearEngageTarget();
             squad.ClearFocusBuilding();
             squad.SetPath(path.Path, SquadProgressCost);
             squad.BeginRetreat();
@@ -2766,6 +2967,7 @@ public sealed class Simulation
             Squad squad = squads[i];
             squad.ClearPath();
             squad.ClearFocusTarget();
+            squad.ClearEngageTarget();
             squad.ClearFocusBuilding();
             squad.SetGuardOrder(targets, i % targets.Count);
             ContinueGuardPatrol(squad);
@@ -4478,6 +4680,7 @@ public sealed class Simulation
 
             squad.ClearGuardOrder();
             squad.ClearFocusTarget();
+            squad.ClearEngageTarget();
             squad.ClearFocusBuilding();
             squad.SetPath(entry.Path.Path, SquadProgressCost);
             squad.IsHeadingToSupply = IsHeadingToSupply(squad);
@@ -4562,10 +4765,8 @@ public sealed class Simulation
             {
                 if (used.Contains(candidate)) continue;
 
-                bool occupiedByOther = _squads.Any(other =>
-                    !selectedIds.Contains(other.Id) && other.Position == candidate);
-                if (occupiedByOther && candidate != target) continue;
-
+                // Squads may share hexes (the view spreads them), so a slot
+                // held by another squad or the enemy must not drop the order.
                 PathResult? path = _pathfinder.FindPath(squad.Position, candidate);
                 if (path is null) continue;
 

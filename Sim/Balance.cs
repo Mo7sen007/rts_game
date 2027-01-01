@@ -828,6 +828,8 @@ public sealed class Balance
         Require(cb.OutOfCombatSeconds >= 0, "combat.outOfCombatSeconds must not be negative.");
         Require(cb.BattleRadius is >= 1 and <= 6,
             "combat.battleRadius must be between 1 and 6.");
+        Require(cb.BattleLingerSeconds is >= 0 and <= 60,
+            "combat.battleLingerSeconds must be between 0 and 60.");
         Require(cb.BuildingDamagePermille is >= 0 and <= 1000,
             "combat.buildingDamagePermille must be between 0 and 1000.");
         Require(cb.TownWallDefensePermille is >= 100 and <= 1000,
@@ -861,6 +863,7 @@ public sealed class Balance
             cb.RegenPerSecond,
             (int)((long)cb.OutOfCombatSeconds * ticksPerSecond),
             cb.BattleRadius,
+            (int)((long)cb.BattleLingerSeconds * ticksPerSecond),
             cb.BuildingDamagePermille,
             cb.TownWallDefensePermille,
             cb.TownWallRadius);
@@ -915,6 +918,20 @@ public sealed class Balance
                 : ParseSquadType(st.Counters, $"squadTypes[{st.Key}].counters");
             Require(counters != type, $"squadTypes[{st.Key}] cannot counter itself.");
 
+            char? favoredTerrain = null;
+            if (!string.IsNullOrWhiteSpace(st.FavoredTerrain))
+            {
+                string code = st.FavoredTerrain.Trim();
+                Require(code.Length == 1,
+                    $"squadTypes[{st.Key}].favoredTerrain must be one terrain code.");
+                char c = char.ToUpperInvariant(code[0]);
+                Require(terrain.ContainsKey(c),
+                    $"squadTypes[{st.Key}].favoredTerrain '{code}' is not a terrain code.");
+                favoredTerrain = c;
+            }
+            Require(st.FavoredTerrainDamagePermille is >= 1000 and <= 3000,
+                $"squadTypes[{st.Key}].favoredTerrainDamagePermille must be between 1000 and 3000.");
+
             squadTypes[type] = new SquadTypeDef(
                 type,
                 (st.Key ?? type.ToString()).Trim().ToLowerInvariant(),
@@ -929,6 +946,8 @@ public sealed class Balance
                 st.DamagePerSecond,
                 st.BuildingDamagePerSecond,
                 st.MaxHealthPermille,
+                favoredTerrain,
+                st.FavoredTerrainDamagePermille,
                 counters);
         }
 
@@ -1201,6 +1220,7 @@ public sealed class Balance
         public int RegenPerSecond { get; set; } = 2;
         public int OutOfCombatSeconds { get; set; } = 2;
         public int BattleRadius { get; set; } = 3;
+        public int BattleLingerSeconds { get; set; } = 3;
         public int BuildingDamagePermille { get; set; } = 250;
         public int TownWallDefensePermille { get; set; } = 750;
         public int TownWallRadius { get; set; } = 1;
@@ -1276,6 +1296,8 @@ public sealed class Balance
         public int BuildingDamagePerSecond { get; set; }
         public int MaxHealthPermille { get; set; } = 1000;
         public string? Counters { get; set; }
+        public string? FavoredTerrain { get; set; }
+        public int FavoredTerrainDamagePermille { get; set; } = 1000;
     }
 
     private sealed class BuildingDto

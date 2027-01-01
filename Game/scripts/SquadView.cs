@@ -223,6 +223,8 @@ public sealed partial class SquadView : Node2D
             DrawFocusLine(squad);
         }
 
+        DrawCounterArrows();
+
         foreach (Squad squad in _sim.Squads)
         {
             if (!squad.IsAlive) continue;
@@ -389,6 +391,62 @@ public sealed partial class SquadView : Node2D
         DrawArc(to, 22f, 0f, Mathf.Tau, 24, color, 1.8f, true);
         DrawLine(to + new Vector2(-8f, 0f), to + new Vector2(8f, 0f), color, 1.6f, true);
         DrawLine(to + new Vector2(0f, -8f), to + new Vector2(0f, 8f), color, 1.6f, true);
+    }
+
+    /// <summary>
+    /// Gold arrow from the countering squad to the enemy it counters for
+    /// every engaged pair (one arrow per pair).
+    /// </summary>
+    private void DrawCounterArrows()
+    {
+        if (_sim is null || _projection is null) return;
+        var drawn = new HashSet<(int Counterer, int Countered)>();
+        foreach (Squad squad in _sim.Squads)
+        {
+            if (!squad.IsAlive || squad.CombatTargetId <= 0) continue;
+            Squad? target = _sim.GetSquad(squad.CombatTargetId);
+            if (target is null || !target.IsAlive || target.Owner == squad.Owner) continue;
+
+            Squad? counterer;
+            Squad? countered;
+            if (squad.Def.Counters == target.Type)
+            {
+                counterer = squad;
+                countered = target;
+            }
+            else if (target.Def.Counters == squad.Type)
+            {
+                counterer = target;
+                countered = squad;
+            }
+            else
+            {
+                continue;
+            }
+            if (!drawn.Add((counterer.Id, countered.Id))) continue;
+
+            Vector2 from = VisualWorldPosition(counterer);
+            Vector2 to = VisualWorldPosition(countered);
+            Vector2 delta = to - from;
+            float length = delta.Length();
+            if (length < 18f) continue;
+            Vector2 dir = delta / length;
+            Vector2 perp = new(-dir.Y, dir.X);
+            Vector2 start = from + dir * (TokenRadius * 0.95f);
+            Vector2 end = to - dir * (TokenRadius * 0.95f);
+            if (start.DistanceTo(end) < 10f) continue;
+
+            var gold = new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.92f);
+            DrawLine(start, end, TokenArt.Ink, 5f, true);
+            DrawLine(start, end, gold, 2.2f, true);
+            Vector2 head = end - dir * 11f;
+            DrawColoredPolygon(new[]
+            {
+                end + dir * 4f,
+                head + perp * 6.5f,
+                head - perp * 6.5f,
+            }, gold);
+        }
     }
 
     private void DrawSquadToken(Squad squad, Font font)
@@ -595,6 +653,16 @@ public sealed partial class SquadView : Node2D
         else
             icons.Add(('H', squad.IsStarving ? TokenArt.Danger : TokenArt.Warning));
 
+        if (_sim.IsBraced(squad))
+            icons.Add(('B', TokenArt.Good));
+        bool charging = squad.Type == SquadType.Cavalry &&
+                        squad.ChargeCooldownTicks <= 0 &&
+                        squad.ChargeHexesMoved >= _sim.Balance.Combat.ChargeMinHexes;
+        if (charging)
+            icons.Add(('C', TokenArt.Danger));
+        if (squad.SlowTicksRemaining > 0)
+            icons.Add(('L', TokenArt.Slow));
+
         TerrainDef? terrain = _sim.Map.TerrainAt(squad.Position);
         int defense = terrain?.DefensePermille ?? 0;
         if (defense != 0)
@@ -655,6 +723,15 @@ public sealed partial class SquadView : Node2D
                     break;
                 case 'X':
                     TokenArt.DrawCrossedSwords(this, point, size * 0.82f, icons[i].Color);
+                    break;
+                case 'B':
+                    TokenArt.DrawBraceIcon(this, point, size * 0.82f, icons[i].Color);
+                    break;
+                case 'C':
+                    TokenArt.DrawChargeIcon(this, point, size * 0.82f, icons[i].Color);
+                    break;
+                case 'L':
+                    TokenArt.DrawSlowIcon(this, point, size * 0.82f, icons[i].Color);
                     break;
             }
         }

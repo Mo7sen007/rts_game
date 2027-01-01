@@ -44,8 +44,9 @@ public sealed class CombatStage1Tests
             Assert.Equal(Balance.Combat.AttackIntervalTicks, attackTicks[i] - attackTicks[i - 1]);
 
         // One hit is 15 old per-tick hits, so DPS is unchanged:
-        // 4 HP/s * 1.2 supplied * 0.9 defence = 4.32 HP/s -> 6.48 HP/hit.
-        Assert.Equal(64800, sim.PreviewDamageMilli(blue.Id, Enemy(sim, "Red").Id, out _));
+        // 4 HP/s * 1.2 supplied * 0.9 defence = 4.32 HP/s -> 6.48 HP/hit,
+        // times 1.15 because pikemen are favoured on plain grass.
+        Assert.Equal(74520, sim.PreviewDamageMilli(blue.Id, Enemy(sim, "Red").Id, out _));
     }
 
     [Fact]
@@ -175,11 +176,11 @@ public sealed class CombatStage1Tests
         Squad blue = Player(sim, "Blue");
         Squad red = Enemy(sim, "Red");
         int before = sim.PreviewDamageMilli(red.Id, blue.Id, out _);
-        Assert.Equal(64800, before);
+        Assert.Equal(74520, before);
 
         Assert.True(sim.IssueMoveOrder(blue.Id, H(6, 0))); // plain Move while adjacent
         Assert.Equal(Balance.Combat.MoveOutOfMeleeTicks, blue.DisengagePenaltyTicks);
-        Assert.Equal(81000, sim.PreviewDamageMilli(red.Id, blue.Id, out _));
+        Assert.Equal(93150, sim.PreviewDamageMilli(red.Id, blue.Id, out _));
 
         for (int i = 0; i < Balance.Combat.MoveOutOfMeleeTicks; i++)
             sim.Step();

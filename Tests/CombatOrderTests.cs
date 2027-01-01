@@ -14,9 +14,14 @@ public sealed class CombatOrderTests
     public void MoveOrderHoldsFireForArchers()
     {
         var sim = TestData.MakeSimulation(
-            Row(10),
+            new[]
+            {
+                new string('G', 10),
+                new string('G', 10),
+                new string('G', 10),
+            },
             typedSquads: new[] { ("Bow", 0, 0, "archer") },
-            typedEnemySquads: new[] { ("Target", 2, 0, "pikeman") });
+            typedEnemySquads: new[] { ("Target", 3, 2, "pikeman") });
         Squad archer = sim.Squads.Single(s => s.Name == "Bow");
         Squad target = sim.Squads.Single(s => s.Name == "Target");
 

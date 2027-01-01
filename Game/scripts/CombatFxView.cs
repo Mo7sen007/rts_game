@@ -20,6 +20,7 @@ public sealed partial class CombatFxView : Node2D
         Stone,
         Rout,
         Death,
+        HitFlash,
     }
 
     private const int MaxEffects = 260;
@@ -66,10 +67,22 @@ public sealed partial class CombatFxView : Node2D
                 {
                     FxKind.Arrow => 0.42f,
                     FxKind.Stone => 0.5f,
-                    FxKind.Charge => 0.3f,
+                    FxKind.Charge => 0.32f,
                     _ => 0.22f,
                 },
                 Seed = strike.AttackerId * 31 + strike.TargetId,
+            });
+
+            // Every strike also flashes the point of impact.
+            Add(new Effect
+            {
+                Kind = FxKind.HitFlash,
+                From = strike.To,
+                To = strike.To,
+                Owner = strike.TargetOwner,
+                Life = 0.14f,
+                Seed = strike.TargetId * 17 + strike.AttackerId,
+                Big = kind == FxKind.Charge || kind == FxKind.Stone,
             });
         }
     }
@@ -88,6 +101,16 @@ public sealed partial class CombatFxView : Node2D
                 Owner = strike.AttackerOwner,
                 Life = stone ? 0.5f : 0.24f,
                 Seed = strike.AttackerId * 37 + strike.BuildingId,
+            });
+            Add(new Effect
+            {
+                Kind = FxKind.HitFlash,
+                From = strike.To,
+                To = strike.To,
+                Owner = strike.AttackerOwner,
+                Life = 0.15f,
+                Seed = strike.BuildingId * 19 + strike.AttackerId,
+                Big = stone,
             });
         }
     }
@@ -158,8 +181,20 @@ public sealed partial class CombatFxView : Node2D
                 case FxKind.Death:
                     DrawBurst(from, effect, t, TokenArt.Danger, ringOnly: false);
                     break;
+                case FxKind.HitFlash:
+                    DrawHitFlash(to, effect, t);
+                    break;
             }
         }
+    }
+
+    private void DrawHitFlash(Vector2 at, Effect effect, float t)
+    {
+        float alpha = 1f - t;
+        float radius = (effect.Big ? 22f : 13f) * (0.55f + 0.55f * t);
+        DrawCircle(at, radius, new Color(1f, 0.98f, 0.9f, 0.32f * alpha));
+        DrawArc(at, radius + 4f + 8f * t, 0f, Mathf.Tau, 20,
+            new Color(1f, 1f, 1f, 0.7f * alpha), 2f, true);
     }
 
     private void DrawClash(Vector2 from, Vector2 to, Effect effect, float t)
@@ -207,6 +242,12 @@ public sealed partial class CombatFxView : Node2D
         DrawLine(to - dir * 4f - perp * 3f, to + dir * 12f, new Color(1f, 0.95f, 0.8f, alpha), 1.6f, true);
         DrawArc(to, 8f + 12f * t, 0f, Mathf.Tau, 20,
             new Color(TokenArt.Paper.R, TokenArt.Paper.G, TokenArt.Paper.B, 0.55f * alpha), 2f, true);
+        if (t < 0.65f)
+        {
+            float impact = t / 0.65f;
+            DrawCircle(to, 12f * (1f - impact), new Color(1f, 0.92f, 0.72f, 0.5f * (1f - impact)));
+            DrawSparks(to, effect.Seed, impact, TokenArt.Gold, 7, 30f);
+        }
     }
 
     private void DrawVolley(Vector2 from, Vector2 to, Effect effect, float t)

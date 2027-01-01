@@ -204,7 +204,7 @@ public sealed class CombatStage2Tests
         }
         Assert.NotNull(braceHit);
         int pikeBase = sim.PreviewDamageMilli(pike.Id, cav.Id, out _);
-        Assert.Equal(103680, pikeBase); // pikemen counter cavalry
+        Assert.Equal(119232, pikeBase); // counter cavalry + favoured on grass
         AssertHit(braceHit!.DamageMilliPermille, pikeBase, 1500);
         Assert.False(pike.BraceBonusArmed);
     }
@@ -331,14 +331,20 @@ public sealed class CombatStage2Tests
     [Fact]
     public void AiCavalryDoesNotTargetOrChargeABracedPikeman()
     {
-        var rows = new[] { new string('G', 20), new string('G', 20) };
+        var rows = new[]
+        {
+            new string('G', 20),
+            new string('G', 20),
+            new string('G', 20),
+            new string('G', 20),
+        };
         var sites = new[] { new TestSite("town", "enemy", "Enemy Town", 0, 0) };
         var sim = TestData.MakeSimulation(
             rows,
             typedSquads: new[]
             {
-                ("Pike", 6, 0, "pikeman"),
-                ("Bow", 7, 1, "archer"),
+                ("Pike", 5, 3, "pikeman"),
+                ("Bow", 8, 1, "archer"),
             },
             typedEnemySquads: new[] { ("Cav", 3, 1, "cavalry") },
             sites: sites);
@@ -350,6 +356,7 @@ public sealed class CombatStage2Tests
 
         bool focusedPike = false;
         bool focusedBow = false;
+        bool chargeOnPike = false;
         bool cavStruckPike = false;
         for (int i = 0; i < 60; i++)
         {
@@ -357,10 +364,17 @@ public sealed class CombatStage2Tests
             if (cav.FocusTargetId == pike.Id) focusedPike = true;
             if (cav.FocusTargetId == bow.Id) focusedBow = true;
             if (sim.StrikesThisTick.Any(s => s.AttackerId == cav.Id && s.TargetId == pike.Id))
+            {
                 cavStruckPike = true;
+                if (sim.StrikesThisTick.Any(s =>
+                        s.AttackerId == cav.Id && s.TargetId == pike.Id &&
+                        s.Kind == CombatAttackKind.Charge))
+                    chargeOnPike = true;
+            }
         }
 
         Assert.False(focusedPike);
+        Assert.False(chargeOnPike);
         Assert.False(cavStruckPike);
         Assert.True(focusedBow); // the AI picks the archer instead
     }

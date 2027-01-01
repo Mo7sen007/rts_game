@@ -30,6 +30,7 @@ public static class TokenArt
     public static readonly Color Good = Color.FromHtml("8fd16a");
     public static readonly Color Warning = Color.FromHtml("f0a04b");
     public static readonly Color Danger = Color.FromHtml("ee5f52");
+    public static readonly Color Slow = Color.FromHtml("8ecbff");
 
     private static readonly Dictionary<char, Color> TerrainColors = new()
     {
@@ -626,4 +627,64 @@ public static class TokenArt
 
     public static float SharedHexScale(int count) =>
         count <= 1 ? 1f : count <= 3 ? 0.80f : 0.66f;
+
+    // ------------------------------------------------------------ status icons
+
+    /// <summary>Braced: two upward chevrons planted over a ground bar.</summary>
+    public static void DrawBraceIcon(CanvasItem canvas, Vector2 center, float size, Color color)
+    {
+        float weight = Mathf.Max(1.4f, size * 0.22f);
+        canvas.DrawLine(
+            center + new Vector2(-size * 0.75f, size * 0.55f),
+            center + new Vector2(size * 0.75f, size * 0.55f),
+            color, weight, true);
+        for (int i = 0; i < 2; i++)
+        {
+            float y = center.Y + size * 0.25f - i * size * 0.42f;
+            canvas.DrawLine(
+                new Vector2(center.X - size * 0.55f, y),
+                new Vector2(center.X, y - size * 0.42f),
+                color, weight, true);
+            canvas.DrawLine(
+                new Vector2(center.X, y - size * 0.42f),
+                new Vector2(center.X + size * 0.55f, y),
+                color, weight, true);
+        }
+    }
+
+    /// <summary>Charging: two forward chevrons.</summary>
+    public static void DrawChargeIcon(CanvasItem canvas, Vector2 center, float size, Color color)
+    {
+        float weight = Mathf.Max(1.4f, size * 0.24f);
+        for (int i = 0; i < 2; i++)
+        {
+            float x = center.X - size * 0.55f + i * size * 0.62f;
+            canvas.DrawLine(
+                new Vector2(x, center.Y - size * 0.65f),
+                new Vector2(x + size * 0.55f, center.Y),
+                color, weight, true);
+            canvas.DrawLine(
+                new Vector2(x + size * 0.55f, center.Y),
+                new Vector2(x, center.Y + size * 0.65f),
+                color, weight, true);
+        }
+    }
+
+    /// <summary>Slowed: two downward chevrons.</summary>
+    public static void DrawSlowIcon(CanvasItem canvas, Vector2 center, float size, Color color)
+    {
+        float weight = Mathf.Max(1.4f, size * 0.24f);
+        for (int i = 0; i < 2; i++)
+        {
+            float y = center.Y - size * 0.4f + i * size * 0.65f;
+            canvas.DrawLine(
+                new Vector2(center.X - size * 0.65f, y),
+                new Vector2(center.X, y + size * 0.5f),
+                color, weight, true);
+            canvas.DrawLine(
+                new Vector2(center.X, y + size * 0.5f),
+                new Vector2(center.X + size * 0.65f, y),
+                color, weight, true);
+        }
+    }
 }

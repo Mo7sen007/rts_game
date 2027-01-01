@@ -119,12 +119,14 @@ public sealed class CombatBalanceReportTests
         var sim = new Simulation(balance, map);
         int[] playerIds = sim.Squads.Where(s => s.Owner == Faction.Player).Select(s => s.Id).ToArray();
         int[] enemyIds = sim.Squads.Where(s => s.Owner == Faction.Enemy).Select(s => s.Id).ToArray();
-        // March each side into the other; Attack-move stops as soon as enemies
-        // are in range, so the lines clash at the first contact.
-        sim.IssueGroupMove(playerIds, H(width - 2, 0),
-            Faction.Player, SquadMoveMode.AttackMove);
-        sim.IssueGroupMove(enemyIds, H(1, 0),
-            Faction.Enemy, SquadMoveMode.AttackMove);
+        // March each squad into the other side. Individual orders avoid the
+        // group-slot planner skipping slots occupied by the enemy line.
+        foreach (int id in playerIds)
+            sim.IssueGroupMove(new[] { id }, H(width - 2, 0),
+                Faction.Player, SquadMoveMode.AttackMove);
+        foreach (int id in enemyIds)
+            sim.IssueGroupMove(new[] { id }, H(1, 0),
+                Faction.Enemy, SquadMoveMode.AttackMove);
         return sim;
     }
 

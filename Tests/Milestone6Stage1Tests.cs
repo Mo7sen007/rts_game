@@ -128,8 +128,9 @@ public sealed class Milestone6Stage1Tests
         int pikeDamage = sim.PreviewDamageMilli(pike.Id, horse.Id, out CombatAttackKind pikeKind);
         int horseDamage = sim.PreviewDamageMilli(horse.Id, pike.Id, out CombatAttackKind horseKind);
 
-        // 4000/tick * 1.2 supplied * 1.6 counter * 0.9 defender supplied.
-        Assert.Equal(103680, pikeDamage);
+        // Per hit * 1.2 supplied * 1.6 counter * 0.9 defender supplied
+        // * 1.15 pikeman favoured terrain (plain grass).
+        Assert.Equal(119232, pikeDamage);
         // 4000/tick * 1.2 supplied * 0.7 countered * 0.9 defender supplied.
         Assert.Equal(45360, horseDamage);
         Assert.Equal(CombatAttackKind.Melee, pikeKind);

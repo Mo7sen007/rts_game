@@ -33,6 +33,10 @@ public sealed class SquadTypeDef
     public int BuildingDamagePerSecond { get; }
     /// <summary>Maximum squad hit points in health-permille (1000 = 100 HP).</summary>
     public int MaxHealthPermille { get; }
+    /// <summary>Terrain code where this unit deals bonus damage, or null.</summary>
+    public char? FavoredTerrain { get; }
+    /// <summary>Damage multiplier while attacking from its favored terrain (1000 = no bonus).</summary>
+    public int FavoredTerrainDamagePermille { get; }
     /// <summary>The type this unit counters, or null.</summary>
     public SquadType? Counters { get; }
     /// <summary>The type that counters this unit, or null. Derived from the cycle.</summary>
@@ -52,6 +56,8 @@ public sealed class SquadTypeDef
         int damagePerSecond,
         int buildingDamagePerSecond,
         int maxHealthPermille,
+        char? favoredTerrain,
+        int favoredTerrainDamagePermille,
         SquadType? counters)
     {
         Type = type;
@@ -67,6 +73,8 @@ public sealed class SquadTypeDef
         DamagePerSecond = damagePerSecond;
         BuildingDamagePerSecond = buildingDamagePerSecond;
         MaxHealthPermille = maxHealthPermille;
+        FavoredTerrain = favoredTerrain;
+        FavoredTerrainDamagePermille = favoredTerrainDamagePermille;
         Counters = counters;
     }
 }
@@ -117,6 +125,8 @@ public sealed class CombatRules
     public int OutOfCombatTicks { get; }
     /// <summary>Hex radius used to group one battle cluster.</summary>
     public int BattleRadius { get; }
+    /// <summary>How long a battle persists after the last attack.</summary>
+    public int BattleLingerTicks { get; }
     /// <summary>Fraction of melee damage ordinary squads deal to buildings (250 = 25%).</summary>
     public int BuildingDamagePermille { get; }
     /// <summary>Damage-taken multiplier for defenders next to a friendly town (750 = 25% less).</summary>
@@ -151,6 +161,7 @@ public sealed class CombatRules
         int regenPerSecond,
         int outOfCombatTicks,
         int battleRadius,
+        int battleLingerTicks,
         int buildingDamagePermille,
         int townWallDefensePermille,
         int townWallRadius)
@@ -181,6 +192,7 @@ public sealed class CombatRules
         RegenPerSecond = regenPerSecond;
         OutOfCombatTicks = outOfCombatTicks;
         BattleRadius = battleRadius;
+        BattleLingerTicks = battleLingerTicks;
         BuildingDamagePermille = buildingDamagePermille;
         TownWallDefensePermille = townWallDefensePermille;
         TownWallRadius = townWallRadius;
@@ -324,4 +336,38 @@ public sealed class Battle
 
     public int CountFor(Faction faction) =>
         faction == Faction.Enemy ? EnemyCount : PlayerCount;
+}
+
+public enum CombatAdvantageSide
+{
+    Even,
+    Attacker,
+    Defender,
+}
+
+/// <summary>Read-only duel forecast for the hover advantage preview.</summary>
+public sealed class CombatAdvantagePreview
+{
+    public CombatAdvantageSide Side { get; }
+    public int AttackerDamageMilliPermille { get; }
+    public int DefenderDamageMilliPermille { get; }
+    public int AttackerTicksToRout { get; }
+    public int DefenderTicksToRout { get; }
+    public IReadOnlyList<string> Reasons { get; }
+
+    internal CombatAdvantagePreview(
+        CombatAdvantageSide side,
+        int attackerDamageMilliPermille,
+        int defenderDamageMilliPermille,
+        int attackerTicksToRout,
+        int defenderTicksToRout,
+        IReadOnlyList<string> reasons)
+    {
+        Side = side;
+        AttackerDamageMilliPermille = attackerDamageMilliPermille;
+        DefenderDamageMilliPermille = defenderDamageMilliPermille;
+        AttackerTicksToRout = attackerTicksToRout;
+        DefenderTicksToRout = defenderTicksToRout;
+        Reasons = reasons;
+    }
 }

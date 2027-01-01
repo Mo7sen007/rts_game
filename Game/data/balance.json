@@ -192,6 +192,7 @@
     "regenPerSecond": 2,
     "outOfCombatSeconds": 2,
     "battleRadius": 3,
+    "battleLingerSeconds": 3,
     "buildingDamagePermille": 250,
     "townWallDefensePermille": 750,
     "townWallRadius": 1
@@ -293,6 +294,8 @@
       "range": 1,
       "meleeDamagePermille": 1000,
       "counters": "cavalry",
+      "favoredTerrain": "G",
+      "favoredTerrainDamagePermille": 1150,
       "maxHealthPermille": 1000,
       "damagePerSecond": 4,
       "buildingDamagePerSecond": 0
@@ -308,6 +311,8 @@
       "range": 1,
       "meleeDamagePermille": 1000,
       "counters": "archer",
+      "favoredTerrain": "F",
+      "favoredTerrainDamagePermille": 1150,
       "maxHealthPermille": 1000,
       "damagePerSecond": 4,
       "buildingDamagePerSecond": 0
@@ -322,6 +327,8 @@
       "range": 3,
       "meleeDamagePermille": 500,
       "counters": "pikeman",
+      "favoredTerrain": "H",
+      "favoredTerrainDamagePermille": 1200,
       "maxHealthPermille": 1000,
       "damagePerSecond": 4,
       "buildingDamagePerSecond": 0

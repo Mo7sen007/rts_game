@@ -57,6 +57,8 @@ public sealed class Squad
     public int CombatTargetId { get; private set; }
     /// <summary>Player-ordered priority target; cleared when it dies or a move is ordered.</summary>
     public int FocusTargetId { get; private set; }
+    /// <summary>Enemy that last attacked this squad; it engages/chases it when nothing is in range.</summary>
+    public int EngageTargetId { get; private set; }
     /// <summary>Player-ordered building target (siege); cleared when it falls.</summary>
     public int FocusBuildingId { get; private set; }
     /// <summary>Simulation tick of the last attack dealt or taken.</summary>
@@ -91,6 +93,8 @@ public sealed class Squad
     public int PaceLimit { get; private set; }
     /// <summary>True while an attack-move is waiting for an in-range fight to end.</summary>
     public bool HoldingForCombat { get; private set; }
+    /// <summary>True while the current path is a combat chase toward a target.</summary>
+    public bool IsChasingCombatTarget { get; private set; }
 
     private int _damageMilliCarry;
     internal int DamageMilliCarry => _damageMilliCarry;
@@ -140,13 +144,25 @@ public sealed class Squad
     {
         _mover.SetPath(path, progressCost);
         ClearMoveOrder();
+        IsChasingCombatTarget = false;
+    }
+
+    /// <summary>Sets a path toward a focus/engage target (distinct from orders).</summary>
+    internal void SetChasePath(IReadOnlyList<Hex> path, Func<Hex, Hex, int> progressCost)
+    {
+        _mover.SetPath(path, progressCost);
+        ClearMoveOrder();
+        IsChasingCombatTarget = true;
     }
 
     internal void ClearPath()
     {
         _mover.ClearPath();
         ClearMoveOrder();
+        IsChasingCombatTarget = false;
     }
+
+    internal void ClearCombatChase() => IsChasingCombatTarget = false;
 
     /// <summary>Starts a player group ground order with a shared pace cap.</summary>
     internal void BeginMoveOrder(SquadMoveMode mode, int paceLimit)
@@ -262,6 +278,10 @@ public sealed class Squad
 
     internal void ClearFocusTarget() => FocusTargetId = 0;
 
+    internal void Engage(int attackerId) => EngageTargetId = attackerId;
+
+    internal void ClearEngageTarget() => EngageTargetId = 0;
+
     internal void ClearFocusBuilding() => FocusBuildingId = 0;
 
     internal void BeginRout(int buildingId)
@@ -272,6 +292,7 @@ public sealed class Squad
         FocusTargetId = 0;
         FocusBuildingId = 0;
         CombatTargetId = 0;
+        EngageTargetId = 0;
         ChargeHexesMoved = 0;
         ClearGuardOrder();
     }
@@ -290,6 +311,7 @@ public sealed class Squad
         FocusTargetId = 0;
         FocusBuildingId = 0;
         CombatTargetId = 0;
+        EngageTargetId = 0;
         ChargeHexesMoved = 0;
         IsHeadingToSupply = false;
     }

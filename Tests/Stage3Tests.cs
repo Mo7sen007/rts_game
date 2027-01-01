@@ -261,13 +261,37 @@ public sealed class Stage3Tests
     }
 
     [Fact]
-    public void GuardOrder_PatrolsTheStretchAndStopsSabotageNextToIt()
+    public void GuardOrder_PatrolsTheStretchBetweenEndpoints()
+    {
+        var sim = TestData.MakeSimulation(
+            GrassMap(8, 2),
+            squads: new[] { ("Guard", 0, 0) });
+        Squad guard = sim.Squads.Single(s => s.Owner == Faction.Player);
+
+        Assert.True(sim.IssueGuardOrder(
+            new[] { guard.Id }, new HexEdge(H(0, 0), H(1, 0)), Faction.Player));
+        Assert.True(guard.IsGuarding);
+        Assert.Equal(new[] { H(0, 0), H(1, 0) }, guard.GuardTargets.ToArray());
+
+        var visited = new HashSet<Hex>();
+        for (int i = 0; i < 60; i++)
+        {
+            sim.Step();
+            visited.Add(guard.Position);
+        }
+        Assert.Contains(H(0, 0), visited);
+        Assert.Contains(H(1, 0), visited);
+    }
+
+    [Fact]
+    public void GuardOrder_StopsPatrollingToFightAndStillBlocksSabotage()
     {
         var sim = TestData.MakeSimulation(
             GrassMap(8, 2), // town at (7,1)
             squads: new[] { ("Guard", 0, 0) },
             enemySquads: new[] { ("Raider", 1, 0) });
         Squad guard = sim.Squads.Single(s => s.Owner == Faction.Player);
+        Squad raider = sim.Squads.Single(s => s.Owner == Faction.Enemy);
 
         Assert.True(sim.TryBuildRoad(
             Faction.Player, new[] { H(0, 0), H(1, 0), H(2, 0) }, out _, out _));
@@ -277,18 +301,13 @@ public sealed class Stage3Tests
         Assert.True(sim.IssueGuardOrder(
             new[] { guard.Id }, new HexEdge(H(0, 0), H(1, 0)), Faction.Player));
         Assert.True(guard.IsGuarding);
-        Assert.Equal(new[] { H(0, 0), H(1, 0) }, guard.GuardTargets.ToArray());
         Assert.True(sim.IsEdgeGuarded(new HexEdge(H(0, 0), H(1, 0))));
 
-        // The guard patrols back and forth between the two endpoints.
-        var visited = new HashSet<Hex>();
-        for (int i = 0; i < 60; i++)
-        {
-            sim.Step();
-            visited.Add(guard.Position);
-        }
-        Assert.Contains(H(0, 0), visited);
-        Assert.Contains(H(1, 0), visited);
+        // The raider is adjacent: the guard holds its ground and fights
+        // instead of walking its patrol route through the enemy.
+        for (int i = 0; i < 60; i++) sim.Step();
+        Assert.Equal(H(0, 0), guard.Position);
+        Assert.True(raider.HealthPermille < 1000);
 
         // 120 ticks after completion: the raider would have destroyed both segments
         // without the guard, but both are still active and un-progressed.
@@ -1017,6 +1036,12 @@ public sealed class Stage3Tests
         Building front = sim.Buildings.Single(b => b.Owner == Faction.Enemy && b.Def.Key == "depot");
         Shipment shortRoute = sim.Shipments.Single(s => s.Name == "South Road Run");
         Shipment longRoute = sim.Shipments.Single(s => s.Name == "East Loop Run");
+
+        // Combat now pulls attacked squads into a fight, so strip the enemy
+        // defenders to isolate the road-cutting and logistics behaviour.
+        foreach (Squad enemy in sim.Squads.Where(s => s.Owner == Faction.Enemy))
+            enemy.SetHealth(0);
+        sim.Step();
 
         // Destroy one segment of the short enemy road with an enemy-owned squad on (25,13)? Enemy road segments are
         // enemy-owned, so only a player squad can cut them. Place the player's 1st Foot there.

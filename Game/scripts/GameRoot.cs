@@ -63,6 +63,7 @@ public sealed partial class GameRoot : Node2D
     private ShipmentView? _shipmentView;
     private SquadView? _squadView;
     private CombatFxView? _combatFx;
+    private CombatAudio? _combatAudio;
     private CombatView? _combatView;
     private OrderMarkerView? _orderMarkerView;
     private Hud? _hud;
@@ -389,6 +390,9 @@ public sealed partial class GameRoot : Node2D
         _combatFx = new CombatFxView { Name = "CombatFx" };
         _combatFx.Initialize(_projection);
         AddChild(_combatFx);
+
+        _combatAudio = new CombatAudio { Name = "CombatAudio" };
+        AddChild(_combatAudio);
 
         _squadView = new SquadView { Name = "SquadView" };
         _squadView.Initialize(_sim, _projection);
@@ -1002,6 +1006,8 @@ public sealed partial class GameRoot : Node2D
         if (_sim is null) return;
         _combatFx?.AddStrikes(_sim.StrikesThisTick);
         _combatFx?.AddBuildingStrikes(_sim.BuildingStrikesThisTick);
+        _combatAudio?.AddStrikes(_sim.StrikesThisTick);
+        _combatAudio?.AddBuildingStrikes(_sim, _sim.BuildingStrikesThisTick);
     }
 
     private void OnNetDesync(NetMessage message)
@@ -1607,6 +1613,7 @@ public sealed partial class GameRoot : Node2D
         if (id == _hoveredSquadId) return;
         _hoveredSquadId = id;
         _squadView.SetHovered(id);
+        RefreshHoverPanel();
     }
 
     /// <summary>
@@ -1689,6 +1696,22 @@ public sealed partial class GameRoot : Node2D
                     ? $"{side} {unit} on {terrain.Name.ToLowerInvariant()} (+{percent}% defence)"
                     : $"{side} {unit} in {terrain.Name.ToLowerInvariant()} (-{percent}% defence)");
             }
+            if (terrain is not null &&
+                squad.Def.FavoredTerrain == terrain.Code &&
+                squad.Def.FavoredTerrainDamagePermille > 1000)
+            {
+                int percent = (squad.Def.FavoredTerrainDamagePermille - 1000) / 10;
+                AddUnique(modifiers,
+                    $"{side} {unit} on favoured {terrain.Name.ToLowerInvariant()} (+{percent}% damage)");
+            }
+            if (squad.SlowTicksRemaining > 0)
+                AddUnique(modifiers, $"{side} {unit} are slowed (-20% speed)");
+            if (squad.Type == SquadType.Pikeman && _sim.IsBraced(squad))
+                AddUnique(modifiers, $"{side} {unit} are braced");
+            if (squad.Type == SquadType.Cavalry &&
+                squad.ChargeCooldownTicks <= 0 &&
+                squad.ChargeHexesMoved >= _sim.Balance.Combat.ChargeMinHexes)
+                AddUnique(modifiers, $"{side} {unit} are charging (2.5x first hit)");
 
             if (squad.IsStarving)
                 AddUnique(modifiers, $"{side} {unit} are starving (-40% damage)");
@@ -1701,7 +1724,7 @@ public sealed partial class GameRoot : Node2D
                 AddUnique(modifiers, $"{side} {unit} are behind town walls (-25% damage taken)");
 
             if (squad.IsRetreating)
-                AddUnique(modifiers, $"{side} {unit} are retreating (+25% damage taken)");
+                AddUnique(modifiers, $"{side} {unit} are retreating (-25% damage taken, faster)");
             if (squad.IsRouting)
                 AddUnique(modifiers, $"{side} {unit} are routing");
         }
@@ -1765,6 +1788,19 @@ public sealed partial class GameRoot : Node2D
         details.Append($"  ·  hex {col},{row}");
         if (!terrain.Passable)
             details.Append("\nImpassable to squads and convoys (bridges can span it).");
+
+        var favoredOnTerrain = new List<string>();
+        foreach (SquadTypeDef def in _sim.Balance.SquadTypes.Values
+                     .OrderBy(d => d.Type))
+        {
+            if (def.FavoredTerrain != terrain.Code ||
+                def.FavoredTerrainDamagePermille <= 1000)
+                continue;
+            favoredOnTerrain.Add(
+                $"{def.Name} +{(def.FavoredTerrainDamagePermille - 1000) / 10}% damage");
+        }
+        if (favoredOnTerrain.Count > 0)
+            details.Append($"\nFavours: {string.Join(", ", favoredOnTerrain)}");
 
         MapSite? site = _sim.Map.SiteAt(coord);
         Building? building = _sim.BuildingAt(coord);
@@ -1916,7 +1952,72 @@ public sealed partial class GameRoot : Node2D
         foreach (Squad squad in squadsHere)
             details.Append($"\n{SquadSummary(squad)}");
 
+        AppendAdvantagePreview(details, squadsHere);
+
         _hud.SetTooltip(terrain.Name, details.ToString(), TokenArt.TerrainColor(terrain));
+    }
+
+    /// <summary>
+    /// While hovering an enemy squad with one or more own squads selected,
+    /// forecasts which side is favoured in a duel.
+    /// </summary>
+    private void AppendAdvantagePreview(StringBuilder details, List<Squad> squadsHere)
+    {
+        if (_sim is null) return;
+
+        Squad? hoveredEnemy = null;
+        foreach (Squad squad in _sim.Squads)
+        {
+            if (!squad.IsAlive ||
+                squad.Owner == _localFaction ||
+                squad.Owner == Faction.Neutral)
+                continue;
+            if (squad.Id == _hoveredSquadId || squadsHere.Contains(squad))
+            {
+                hoveredEnemy = squad;
+                break;
+            }
+        }
+        if (hoveredEnemy is null) return;
+
+        Squad? own = null;
+        int bestDistance = int.MaxValue;
+        foreach (int id in _selectedIds)
+        {
+            Squad? selected = _sim.GetSquad(id);
+            if (selected is null || !selected.IsAlive || selected.Owner != _localFaction)
+                continue;
+            int distance = selected.Position.DistanceTo(hoveredEnemy.Position);
+            if (distance < bestDistance ||
+                (distance == bestDistance && (own is null || selected.Id < own.Id)))
+            {
+                bestDistance = distance;
+                own = selected;
+            }
+        }
+        if (own is null) return;
+
+        CombatAdvantagePreview preview = _sim.PreviewAdvantage(own.Id, hoveredEnemy.Id);
+        string verdict = preview.Side switch
+        {
+            CombatAdvantageSide.Attacker => "ADVANTAGE — your squad",
+            CombatAdvantageSide.Defender => "DISADVANTAGE — enemy favoured",
+            _ => "EVEN",
+        };
+        details.Append($"\n{own.Def.Name} vs {hoveredEnemy.Def.Name}: {verdict}");
+        if (preview.Side != CombatAdvantageSide.Even)
+        {
+            details.Append(
+                $"  (~{Math.Max(0, preview.AttackerTicksToRout) / 10.0:0.0}s vs " +
+                $"~{Math.Max(0, preview.DefenderTicksToRout) / 10.0:0.0}s to rout)");
+        }
+        int shown = 0;
+        foreach (string reason in preview.Reasons)
+        {
+            if (shown >= 3) break;
+            details.Append($"\n  · {reason}");
+            shown++;
+        }
     }
 
     /// <summary>
