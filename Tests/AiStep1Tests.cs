@@ -52,7 +52,6 @@ public sealed class AiStep1Tests
         Assert.Equal(400, ai.MaxOpsPerTick);
         Assert.Equal(3, ai.MaxRoadCandidatesPerStrategy);
         Assert.Equal(20, ai.RoadHorizonTrips);
-        Assert.Equal(128, ai.PathCacheSize);
         Assert.Equal(40, ai.TimberReserve);
         Assert.Equal(40, ai.FoodReserve);
         Assert.Equal(40, ai.IronReserve);
@@ -189,7 +188,7 @@ public sealed class AiStep1Tests
         Assert.True(ai.MaxOpsObserved > 0);
         Assert.True(ai.MaxOpsObserved <= Balance.Ai.MaxOpsPerTick,
             $"observed {ai.MaxOpsObserved} ops, budget {Balance.Ai.MaxOpsPerTick}");
-        Assert.True(ai.PathCacheCount <= Balance.Ai.PathCacheSize);
+        Assert.True(ai.PathCacheCount <= Balance.Routes.PathCacheSize);
     }
 
     [Fact]

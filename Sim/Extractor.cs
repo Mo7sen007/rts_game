@@ -14,10 +14,11 @@ public sealed class Extractor
     public int Buffer { get; private set; }
     public int ConstructionRemainingTicks { get; private set; }
     public bool IsComplete => ConstructionRemainingTicks == 0;
+    private readonly CaptureState _capture = new();
     /// <summary>Ticks an enemy squad has occupied this extractor without defenders.</summary>
-    public int CaptureProgressTicks { get; private set; }
+    public int CaptureProgressTicks => _capture.ProgressTicks;
     /// <summary>Faction currently occupying this extractor for a capture.</summary>
-    public Faction CapturingFaction { get; private set; } = Faction.Neutral;
+    public Faction CapturingFaction => _capture.Capturer;
     /// <summary>Total yield of this site, or -1 for an unlimited extractor.</summary>
     public int Reserve { get; }
     /// <summary>Units still in the ground, or -1 when unlimited.</summary>
@@ -25,22 +26,16 @@ public sealed class Extractor
     public bool IsDepleted => RemainingReserve == 0;
     public bool HasFiniteReserve => Reserve >= 0;
 
-    internal void SetCapturing(Faction faction) => CapturingFaction = faction;
+    internal bool TryAdvanceCapture(Faction attacker, int captureTicks) =>
+        _capture.Advance(attacker, captureTicks);
 
-    internal void AdvanceCapture(int maxTicks) =>
-        CaptureProgressTicks = Math.Min(maxTicks, CaptureProgressTicks + 1);
-
-    internal void ResetCaptureProgress()
-    {
-        CaptureProgressTicks = 0;
-        CapturingFaction = Faction.Neutral;
-    }
+    internal void ResetCaptureProgress() => _capture.Reset();
 
     /// <summary>Hands the extractor (and any buffered output/reserve) to a capturing faction.</summary>
     internal void CaptureBy(Faction newOwner)
     {
         Owner = newOwner;
-        ResetCaptureProgress();
+        _capture.Reset();
     }
 
     private int _productionAccumulator;

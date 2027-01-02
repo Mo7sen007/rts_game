@@ -115,7 +115,6 @@ public sealed class AiRules
     public int MaxOpsPerTick { get; }
     public int MaxRoadCandidatesPerStrategy { get; }
     public int RoadHorizonTrips { get; }
-    public int PathCacheSize { get; }
     public int TimberReserve { get; }
     public int FoodReserve { get; }
     /// <summary>Iron the AI tries to keep available for iron-gated units.</summary>
@@ -143,8 +142,7 @@ public sealed class AiRules
         int maxOpsPerTick,
         int maxRoadCandidatesPerStrategy,
         int roadHorizonTrips,
-        int pathCacheSize,
-        int timberReserve,
+            int timberReserve,
         int foodReserve,
         int ironReserve,
         int ironMineMaxDistance,
@@ -168,7 +166,6 @@ public sealed class AiRules
         MaxOpsPerTick = maxOpsPerTick;
         MaxRoadCandidatesPerStrategy = maxRoadCandidatesPerStrategy;
         RoadHorizonTrips = roadHorizonTrips;
-        PathCacheSize = pathCacheSize;
         TimberReserve = timberReserve;
         FoodReserve = foodReserve;
         IronReserve = ironReserve;

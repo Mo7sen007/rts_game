@@ -47,6 +47,23 @@ public sealed class BuildingDef
     public bool IsCapital => Key == "town";
     /// <summary>True for capitals and towns upgraded from warehouses (both can recruit).</summary>
     public bool IsSettlement => Key is "town" or "settlement";
+    public bool IsWarehouse => Key == "warehouse";
+    /// <summary>Warehouses plus towns upgraded from them (logistics tier for AI targets).</summary>
+    public bool IsWarehouseTier => Key is "warehouse" or "settlement";
+    public bool IsDepotTier => Key is "depot" or "camp";
+    public bool IsSupplyBuilding => Key is "warehouse" or "depot" or "camp";
+    public bool IsSiegeWorkshop => Key == "siege_workshop";
+    public bool IsDropPoint => Key == "drop_point";
+    public bool IsCamp => Key == "camp";
+    public bool IsDepot => Key == "depot";
+    /// <summary>Destinations an extractor shipment may feed.</summary>
+    public bool CanReceiveExtractorShipment => Key is "town" or "settlement" or "warehouse";
+    /// <summary>Same set as extractor destinations; building-sourced shipments start here.</summary>
+    public bool CanSourceBuildingShipment => CanReceiveExtractorShipment;
+    /// <summary>Destinations a building-sourced shipment may feed.</summary>
+    public bool CanReceiveBuildingShipment => Key is "town" or "settlement" or "warehouse" or "depot" or "camp";
+    public bool IsDropSource => Key is "town" or "settlement" or "warehouse" or "depot";
+    public bool IsFeedingBuilding => CanReceiveBuildingShipment || IsDropPoint;
     public string? UpgradesTo { get; }
     /// <summary>Structural hit points.</summary>
     public int MaxHealth { get; }
@@ -1006,7 +1023,6 @@ public sealed class Balance
         Require(aiDto.MaxRoadCandidatesPerStrategy > 0,
             "ai.maxRoadCandidatesPerStrategy must be positive.");
         Require(aiDto.RoadHorizonTrips > 0, "ai.roadHorizonTrips must be positive.");
-        Require(aiDto.PathCacheSize > 0, "ai.pathCacheSize must be positive.");
         Require(aiDto.TimberReserve >= 0 && aiDto.FoodReserve >= 0 &&
                 aiDto.IronReserve >= 0,
             "ai reserves must not be negative.");
@@ -1063,7 +1079,6 @@ public sealed class Balance
             aiDto.MaxOpsPerTick,
             aiDto.MaxRoadCandidatesPerStrategy,
             aiDto.RoadHorizonTrips,
-            aiDto.PathCacheSize,
             aiDto.TimberReserve,
             aiDto.FoodReserve,
             aiDto.IronReserve,
@@ -1269,7 +1284,6 @@ public sealed class Balance
         public int MaxOpsPerTick { get; set; } = 400;
         public int MaxRoadCandidatesPerStrategy { get; set; } = 3;
         public int RoadHorizonTrips { get; set; } = 20;
-        public int PathCacheSize { get; set; } = 128;
         public int TimberReserve { get; set; } = 40;
         public int FoodReserve { get; set; } = 40;
         public int IronReserve { get; set; } = 40;

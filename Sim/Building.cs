@@ -29,10 +29,11 @@ public sealed class Building
     /// <summary>Hysteresis state for the low-stock alert.</summary>
     internal bool LowStockArmed { get; set; }
 
+    private readonly CaptureState _capture = new();
     /// <summary>Ticks an enemy squad has occupied this building without defenders.</summary>
-    public int CaptureProgressTicks { get; private set; }
+    public int CaptureProgressTicks => _capture.ProgressTicks;
     /// <summary>Faction currently occupying this building for a capture.</summary>
-    public Faction CapturingFaction { get; private set; } = Faction.Neutral;
+    public Faction CapturingFaction => _capture.Capturer;
 
     public BuildingDef? UpgradeToDef { get; private set; }
     public int UpgradeRemainingTicks { get; private set; }
@@ -161,23 +162,16 @@ public sealed class Building
         return true;
     }
 
-    internal void SetCapturing(Faction faction) => CapturingFaction = faction;
+    internal bool TryAdvanceCapture(Faction attacker, int captureTicks) =>
+        _capture.Advance(attacker, captureTicks);
 
-    internal void AdvanceCapture(int maxTicks) =>
-        CaptureProgressTicks = Math.Min(maxTicks, CaptureProgressTicks + 1);
-
-    internal void ResetCaptureProgress()
-    {
-        CaptureProgressTicks = 0;
-        CapturingFaction = Faction.Neutral;
-    }
+    internal void ResetCaptureProgress() => _capture.Reset();
 
     /// <summary>Hands the building to a capturing faction, cancelling its orders and queues.</summary>
     internal void CaptureBy(Faction newOwner)
     {
         Owner = newOwner;
-        CaptureProgressTicks = 0;
-        CapturingFaction = Faction.Neutral;
+        _capture.Reset();
         UpgradeToDef = null;
         UpgradeRemainingTicks = 0;
         UpgradeTotalTicks = 0;

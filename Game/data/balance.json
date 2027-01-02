@@ -233,7 +233,6 @@
     "maxOpsPerTick": 400,
     "maxRoadCandidatesPerStrategy": 3,
     "roadHorizonTrips": 20,
-    "pathCacheSize": 128,
     "timberReserve": 40,
     "foodReserve": 40,
     "ironReserve": 40,
