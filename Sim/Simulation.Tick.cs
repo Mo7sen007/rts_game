@@ -17,6 +17,41 @@ public sealed partial class Simulation
     public ulong ComputeStateHash()
     {
         StateHasher h = StateHasher.Create();
+        HashHeader(h);
+        HashBuildings(h);
+        HashExtractors(h);
+        HashSquads(h);
+        HashShipments(h);
+        HashRoads(h);
+        HashCombat(h);
+        return h.Value;
+    }
+
+    /// <summary>Per-subsystem hashes for desync diagnostics (not wire data).</summary>
+    internal IReadOnlyDictionary<string, ulong> ComputeSectionHashes()
+    {
+        var sections = new (string Name, Action<StateHasher> Hash)[]
+        {
+            ("header", HashHeader),
+            ("buildings", HashBuildings),
+            ("extractors", HashExtractors),
+            ("squads", HashSquads),
+            ("shipments", HashShipments),
+            ("roads", HashRoads),
+            ("combat", HashCombat),
+        };
+        var result = new Dictionary<string, ulong>(sections.Length);
+        foreach ((string name, Action<StateHasher> hash) in sections)
+        {
+            StateHasher sectionHasher = StateHasher.Create();
+            hash(sectionHasher);
+            result[name] = sectionHasher.Value;
+        }
+        return result;
+    }
+
+    private void HashHeader(StateHasher h)
+    {
         h.AddLong(TickCount);
         h.AddInt(Winner is null ? -1 : (int)Winner.Value);
         h.AddULong(Random.State);
@@ -48,6 +83,10 @@ public sealed partial class Simulation
             h.AddInt(pair.Value);
         }
 
+    }
+
+    private void HashBuildings(StateHasher h)
+    {
         foreach (Building building in _buildings)
         {
             h.AddInt(building.Id);
@@ -78,6 +117,10 @@ public sealed partial class Simulation
             }
         }
 
+    }
+
+    private void HashExtractors(StateHasher h)
+    {
         foreach (Extractor extractor in _extractors)
         {
             h.AddInt(extractor.Id);
@@ -92,6 +135,10 @@ public sealed partial class Simulation
             h.AddInt((int)extractor.CapturingFaction);
         }
 
+    }
+
+    private void HashSquads(StateHasher h)
+    {
         foreach (Squad squad in _squads)
         {
             h.AddInt(squad.Id);
@@ -132,6 +179,10 @@ public sealed partial class Simulation
             h.AddInt(squad.EatCounter);
         }
 
+    }
+
+    private void HashShipments(StateHasher h)
+    {
         foreach (Shipment shipment in _shipments)
         {
             h.AddInt(shipment.Id);
@@ -201,6 +252,10 @@ public sealed partial class Simulation
             h.AddInt(crate.Timber);
         }
 
+    }
+
+    private void HashRoads(StateHasher h)
+    {
         foreach (RoadSegment segment in _roadsSorted())
         {
             AddEdge(h, segment.Edge);
@@ -232,10 +287,12 @@ public sealed partial class Simulation
             }
         }
 
+    }
+
+    private void HashCombat(StateHasher h)
+    {
         foreach (int id in _engagedLastTick.OrderBy(id => id))
             h.AddInt(id);
-
-        return h.Value;
     }
 
     private IEnumerable<RoadSegment> _roadsSorted() =>

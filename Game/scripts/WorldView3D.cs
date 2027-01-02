@@ -64,6 +64,8 @@ public sealed partial class WorldView3D : Node3D
         public Node3D Root = null!;
         public Node3D? ModelHolder;
         public Node? ModelInstance;
+        public MeshInstance3D? Halo;
+        public Faction Owner;
         public string ModelName = string.Empty;
         public bool IsDropPoint;
     }
@@ -546,9 +548,10 @@ public sealed partial class WorldView3D : Node3D
 
         root.Position = new Vector3(xz.X, _projection!.GroundHeight(building.Position), xz.Y);
         // Owner halo: a translucent team-coloured disc under the model.
-        AddMesh(root,
+        visual.Halo = AddMesh(root,
             new CylinderMesh { TopRadius = 0.54f, BottomRadius = 0.56f, Height = 0.02f, RadialSegments = 24 },
             HaloMat(building.Owner), new Vector3(0f, 0.012f, 0f));
+        visual.Owner = building.Owner;
         visual.ModelHolder = new Node3D { Name = "Model" };
         root.AddChild(visual.ModelHolder);
         return visual;
@@ -617,6 +620,12 @@ public sealed partial class WorldView3D : Node3D
     private void UpdateBuildingVisual(BuildingVisual visual, Building building)
     {
         if (visual.IsDropPoint || visual.ModelHolder is null) return;
+
+        if (visual.Halo is not null && visual.Owner != building.Owner)
+        {
+            visual.Halo.MaterialOverride = HaloMat(building.Owner);
+            visual.Owner = building.Owner;
+        }
 
         string modelName = building.Def.Key switch
         {

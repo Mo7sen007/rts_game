@@ -84,21 +84,13 @@ public sealed partial class BuildingView : Node2D
     /// </summary>
     public static float PickScore(MapProjection projection, Building building, Vector2 screen)
     {
-        Vector2 baseCenter = projection.HexToScreen(building.Position, 0.10f);
-        Vector2 badge = BadgeScreen(projection, building);
-        float radius = Mathf.Max(PickRadius(building), projection.ScreenHexRadius * 0.55f);
-        return SegmentDistance(screen, baseCenter, badge) / radius;
+        return ScreenGeometry.PickScore(
+            projection, building.Position, BadgeScreen(projection, building), PickRadius(building), screen);
     }
 
     /// <summary>Distance from a point to the segment a-b.</summary>
-    public static float SegmentDistance(Vector2 point, Vector2 a, Vector2 b)
-    {
-        Vector2 ab = b - a;
-        float lengthSq = ab.LengthSquared();
-        if (lengthSq <= 0.0001f) return point.DistanceTo(a);
-        float t = Mathf.Clamp((point - a).Dot(ab) / lengthSq, 0f, 1f);
-        return point.DistanceTo(a + ab * t);
-    }
+    public static float SegmentDistance(Vector2 point, Vector2 a, Vector2 b) =>
+        ScreenGeometry.DistanceToSegment(point, a, b);
 
     public override void _Process(double delta)
     {

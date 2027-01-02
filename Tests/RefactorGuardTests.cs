@@ -126,4 +126,40 @@ public sealed class RefactorGuardTests
         Assert.Equal(kind, breakdown.Kind);
         Assert.Contains(factors, f => f.Key == "Counter");
     }
+
+    [Fact]
+    public void SectionHashes_AreDeterministicAndSensitiveToState()
+    {
+        var a = TestData.MakeSimulation(new[] { new string('G', 8) },
+            typedSquads: new[] { ("Blue", 1, 0, "pikeman") });
+        var b = TestData.MakeSimulation(new[] { new string('G', 8) },
+            typedSquads: new[] { ("Blue", 1, 0, "pikeman") });
+
+        var sectionsA = a.ComputeSectionHashes();
+        var sectionsB = b.ComputeSectionHashes();
+        Assert.Equal(7, sectionsA.Count);
+        foreach (string key in sectionsA.Keys)
+            Assert.Equal(sectionsA[key], sectionsB[key]);
+
+        a.Step();
+        var after = a.ComputeSectionHashes();
+        Assert.Contains(sectionsA, kv => kv.Value != after[kv.Key]);
+    }
+
+    [Fact]
+    public void CommandOutcomes_RecordAcceptedAndRejectedCommands()
+    {
+        var sim = TestData.MakeSimulation(new[] { "G~GG", "GGGG" },
+            typedSquads: new[] { ("Blue", 0, 0, "pikeman") });
+        Squad blue = sim.Squads.Single();
+
+        sim.SubmitCommand(Commands.GroupMove(
+            Faction.Player, new[] { blue.Id }, H(3, 0), SquadMoveMode.AttackMove));
+        sim.SubmitCommand(Commands.GroupMove(
+            Faction.Player, new[] { blue.Id }, H(1, 0), SquadMoveMode.AttackMove));
+        sim.Step();
+        sim.Step();
+
+        Assert.Equal((1, 1), sim.CommandOutcomes[CommandKind.GroupMove]);
+    }
 }

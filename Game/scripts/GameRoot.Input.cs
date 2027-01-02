@@ -530,7 +530,7 @@ public sealed partial class GameRoot
             foreach (Hex hex in shipment.Path)
             {
                 Vector2 current = _projection.HexToScreen(hex, ShipmentView.RouteLift);
-                float distance = DistanceToSegment(mouse, previous, current);
+                float distance = ScreenGeometry.DistanceToSegment(mouse, previous, current);
                 if (distance < bestDistance)
                 {
                     bestDistance = distance;
@@ -540,15 +540,6 @@ public sealed partial class GameRoot
             }
         }
         return bestId;
-    }
-
-    private static float DistanceToSegment(Vector2 point, Vector2 a, Vector2 b)
-    {
-        Vector2 ab = b - a;
-        float lengthSq = ab.LengthSquared();
-        if (lengthSq <= 0.0001f) return point.DistanceTo(a);
-        float t = Mathf.Clamp((point - a).Dot(ab) / lengthSq, 0f, 1f);
-        return point.DistanceTo(a + ab * t);
     }
 
     /// <summary>Enemy building under the cursor, for right-click siege orders.</summary>

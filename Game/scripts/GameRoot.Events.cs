@@ -36,7 +36,7 @@ public sealed partial class GameRoot
         {
             Vector2 a = _projection.HexToScreen(edge.A, 0.10f);
             Vector2 b = _projection.HexToScreen(edge.B, 0.10f);
-            float distance = DistanceToSegment(mouse, a, b);
+            float distance = ScreenGeometry.DistanceToSegment(mouse, a, b);
             if (distance < bestDistance)
             {
                 bestDistance = distance;

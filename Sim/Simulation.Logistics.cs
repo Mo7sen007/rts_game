@@ -107,6 +107,35 @@ public sealed partial class Simulation
         return destination.Id != source.BuildingId;
     }
 
+    /// <summary>All currently valid shipment sources for a faction, in spawn order.</summary>
+    public IReadOnlyList<RouteEndpoint> ValidShipmentSources(Faction owner)
+    {
+        var result = new List<RouteEndpoint>();
+        foreach (Extractor extractor in _extractors)
+        {
+            if (IsValidShipmentSource(owner, RouteEndpoint.FromExtractor(extractor.Id)))
+                result.Add(RouteEndpoint.FromExtractor(extractor.Id));
+        }
+        foreach (Building building in _buildings)
+        {
+            if (IsValidShipmentSource(owner, RouteEndpoint.FromBuilding(building.Id)))
+                result.Add(RouteEndpoint.FromBuilding(building.Id));
+        }
+        return result;
+    }
+
+    /// <summary>All currently valid destinations for a shipment source, in spawn order.</summary>
+    public IReadOnlyList<Building> ValidShipmentDestinations(Faction owner, RouteEndpoint source)
+    {
+        var result = new List<Building>();
+        foreach (Building building in _buildings)
+        {
+            if (IsValidShipmentDestination(owner, source, building))
+                result.Add(building);
+        }
+        return result;
+    }
+
     /// <summary>
     /// Describes a new or edited shipment: the fastest path through the given
     /// waypoints, its one-way ETA and whether wagons/pool allow it right now.

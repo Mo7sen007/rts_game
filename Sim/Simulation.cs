@@ -75,6 +75,10 @@ public sealed partial class Simulation
     private readonly Dictionary<long, List<GameCommand>> _scheduledCommands = new();
     private readonly Dictionary<int, int> _nextCommandSequence = new();
     private readonly List<GameCommand> _appliedCommands = new();
+    private readonly Dictionary<CommandKind, (int Accepted, int Rejected)> _commandOutcomes = new();
+
+    /// <summary>Applied-command outcomes by kind (diagnostics only; not hashed).</summary>
+    public IReadOnlyDictionary<CommandKind, (int Accepted, int Rejected)> CommandOutcomes => _commandOutcomes;
     private readonly Dictionary<int, bool> _groupHoldScratch = new();
 
     // Reused hot-path buffers (cleared per use; the sim is single-threaded).
@@ -577,115 +581,102 @@ public sealed partial class Simulation
         foreach (GameCommand command in commands)
         {
             _appliedCommands.Add(command);
-            ApplyCommand(command);
+            bool accepted = ApplyCommand(command);
+            CommandKind kind = command.KindValue;
+            _commandOutcomes.TryGetValue(kind, out (int Accepted, int Rejected) outcome);
+            _commandOutcomes[kind] = accepted
+                ? (outcome.Accepted + 1, outcome.Rejected)
+                : (outcome.Accepted, outcome.Rejected + 1);
         }
     }
 
-    /// <summary>Applies one already-ordered command. Rejections are no-ops.</summary>
-    private void ApplyCommand(GameCommand command)
+    /// <summary>Applies one already-ordered command. Returns false when rejected.</summary>
+    private bool ApplyCommand(GameCommand command)
     {
         Faction owner = (Faction)command.Owner;
         switch (command.KindValue)
         {
             case CommandKind.GroupMove:
-                if (command.Hexes.Length < 1 || command.Values.Length < 1) return;
-                IssueGroupMove(command.Ids, ToHex(command.Hexes[0]), owner,
+                if (command.Hexes.Length < 1 || command.Values.Length < 1) return false;
+                return IssueGroupMove(command.Ids, ToHex(command.Hexes[0]), owner,
                     (SquadMoveMode)command.Values[0]);
-                return;
             case CommandKind.FocusSquad:
-                if (command.Values.Length < 1) return;
-                IssueFocusOrder(command.Ids, command.Values[0], owner);
-                return;
+                if (command.Values.Length < 1) return false;
+                return IssueFocusOrder(command.Ids, command.Values[0], owner);
             case CommandKind.AttackBuilding:
-                if (command.Values.Length < 1) return;
-                IssueBuildingAttackOrder(command.Ids, command.Values[0], owner);
-                return;
+                if (command.Values.Length < 1) return false;
+                return IssueBuildingAttackOrder(command.Ids, command.Values[0], owner);
             case CommandKind.Retreat:
-                IssueRetreat(command.Ids, owner);
-                return;
+                return IssueRetreat(command.Ids, owner) > 0;
             case CommandKind.SetRally:
-                if (command.Values.Length < 2) return;
-                SetRallyPoint(command.Values[0],
+                if (command.Values.Length < 2) return false;
+                return SetRallyPoint(command.Values[0],
                     command.Values[1] != 0 && command.Hexes.Length > 0 ? ToHex(command.Hexes[0]) : null,
                     owner);
-                return;
             case CommandKind.Recruit:
-                if (command.Values.Length < 2) return;
-                TryEnqueueRecruit(command.Values[0], (SquadType)command.Values[1], owner, out _);
-                return;
+                if (command.Values.Length < 2) return false;
+                return TryEnqueueRecruit(command.Values[0], (SquadType)command.Values[1], owner, out _);
             case CommandKind.CancelRecruit:
-                if (command.Values.Length < 1) return;
-                CancelLastRecruit(command.Values[0], owner);
-                return;
+                if (command.Values.Length < 1) return false;
+                return CancelLastRecruit(command.Values[0], owner);
             case CommandKind.Upgrade:
-                if (command.Values.Length < 1) return;
-                TryStartUpgrade(command.Values[0], owner, out _);
-                return;
+                if (command.Values.Length < 1) return false;
+                return TryStartUpgrade(command.Values[0], owner, out _);
             case CommandKind.BuyWagon:
-                TryBuyExtraWagon(owner);
-                return;
+                return TryBuyExtraWagon(owner);
             case CommandKind.PlaceBuilding:
-                if (command.Hexes.Length < 1) return;
-                TryPlaceBuilding(command.Key, ToHex(command.Hexes[0]), owner, out _, out _);
-                return;
+                if (command.Hexes.Length < 1) return false;
+                return TryPlaceBuilding(command.Key, ToHex(command.Hexes[0]), owner, out _, out _);
             case CommandKind.PlaceExtractor:
-                if (command.Hexes.Length < 1) return;
-                TryPlaceExtractor(command.Key, ToHex(command.Hexes[0]), owner, out _, out _);
-                return;
+                if (command.Hexes.Length < 1) return false;
+                return TryPlaceExtractor(command.Key, ToHex(command.Hexes[0]), owner, out _, out _);
             case CommandKind.BuildRoad:
-                if (command.Hexes.Length < 2) return;
-                TryBuildRoad(owner, command.Hexes.Select(ToHex).ToList(), out _, out _);
-                return;
+                if (command.Hexes.Length < 2) return false;
+                return TryBuildRoad(owner, command.Hexes.Select(ToHex).ToList(), out _, out _);
             case CommandKind.CreateShipment:
-                ApplyCreateShipment(command, owner);
-                return;
+                return ApplyCreateShipment(command, owner);
             case CommandKind.UpdateShipment:
-                ApplyUpdateShipment(command, owner);
-                return;
+                return ApplyUpdateShipment(command, owner);
             case CommandKind.PauseShipment:
-                if (command.Values.Length < 2) return;
-                SetShipmentPaused(owner, command.Values[0], command.Values[1] != 0, out _);
-                return;
+                if (command.Values.Length < 2) return false;
+                return SetShipmentPaused(owner, command.Values[0], command.Values[1] != 0, out _);
             case CommandKind.DeleteShipment:
-                if (command.Values.Length < 1) return;
-                TryDeleteShipment(owner, command.Values[0], out _);
-                return;
+                if (command.Values.Length < 1) return false;
+                return TryDeleteShipment(owner, command.Values[0], out _);
             case CommandKind.DropRequest:
-                if (command.Hexes.Length < 1) return;
-                TryStartDropRequest(
+                if (command.Hexes.Length < 1) return false;
+                return TryStartDropRequest(
                     ToHex(command.Hexes[0]), owner,
                     command.Values.Length > 0 ? command.Values[0] : 0,
                     out _, out _);
-                return;
             case CommandKind.CombineSquads:
-                IssueCombineSquads(command.Ids, owner);
-                return;
+                return IssueCombineSquads(command.Ids, owner) > 0;
             case CommandKind.SplitSquads:
-                IssueSplitSquads(command.Ids, owner);
-                return;
+                return IssueSplitSquads(command.Ids, owner) > 0;
             case CommandKind.DestroyRoad:
-                if (command.Hexes.Length < 2) return;
-                IssueDestroyRoad(owner, new HexEdge(ToHex(command.Hexes[0]), ToHex(command.Hexes[1])));
-                return;
+                if (command.Hexes.Length < 2) return false;
+                return IssueDestroyRoad(owner, new HexEdge(ToHex(command.Hexes[0]), ToHex(command.Hexes[1])));
+            default:
+                return false;
         }
     }
 
-    private void ApplyCreateShipment(GameCommand command, Faction owner)
+    private bool ApplyCreateShipment(GameCommand command, Faction owner)
     {
-        if (command.Values.Length < 6) return;
+        if (command.Values.Length < 6) return false;
         RouteEndpoint source = command.Values[0] != 0
             ? RouteEndpoint.FromExtractor(command.Values[1])
             : RouteEndpoint.FromBuilding(command.Values[1]);
-        TryCreateShipment(
+        return TryCreateShipment(
             owner, source, command.Values[2], command.Values[3],
             (ShipmentPriority)command.Values[4], (CutPolicy)command.Values[5],
             command.Hexes.Select(ToHex).ToList(), out _, out _);
     }
 
-    private void ApplyUpdateShipment(GameCommand command, Faction owner)
+    private bool ApplyUpdateShipment(GameCommand command, Faction owner)
     {
-        if (command.Values.Length < 4) return;
-        TryUpdateShipment(
+        if (command.Values.Length < 4) return false;
+        return TryUpdateShipment(
             owner, command.Values[0], command.Values[1],
             (ShipmentPriority)command.Values[2], (CutPolicy)command.Values[3],
             command.Hexes.Select(ToHex).ToList(), out _);

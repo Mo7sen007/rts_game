@@ -94,10 +94,8 @@ public sealed partial class LogisticsView : Node2D
     /// <summary>Click score over the extractor model column (tile base to badge).</summary>
     public static float PickScore(MapProjection projection, Extractor extractor, Vector2 screen)
     {
-        Vector2 baseCenter = projection.HexToScreen(extractor.Position, 0.10f);
-        Vector2 badge = ExtractorBadgeScreen(projection, extractor);
-        float radius = Mathf.Max(24f, projection.ScreenHexRadius * 0.55f);
-        return BuildingView.SegmentDistance(screen, baseCenter, badge) / radius;
+        return ScreenGeometry.PickScore(
+            projection, extractor.Position, ExtractorBadgeScreen(projection, extractor), 24f, screen);
     }
 
     private bool ExtractorNeedsRoute(Extractor extractor)

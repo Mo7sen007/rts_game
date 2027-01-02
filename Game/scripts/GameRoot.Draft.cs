@@ -27,30 +27,18 @@ public sealed partial class GameRoot
         var result = new List<Hex>();
         if (_sim is null) return result;
 
-        foreach (Extractor extractor in _sim.Extractors)
+        foreach (RouteEndpoint source in _sim.ValidShipmentSources(_localFaction))
         {
-            if (_sim.IsValidShipmentSource(_localFaction, RouteEndpoint.FromExtractor(extractor.Id)))
-                result.Add(extractor.Position);
-        }
-        foreach (Building building in _sim.Buildings)
-        {
-            if (_sim.IsValidShipmentSource(_localFaction, RouteEndpoint.FromBuilding(building.Id)))
-                result.Add(building.Position);
+            if (EndpointPosition(source) is { } hex)
+                result.Add(hex);
         }
         return result;
     }
 
     private List<Building> ValidDestinationBuildings(RouteEndpoint source)
     {
-        var result = new List<Building>();
-        if (_sim is null) return result;
-
-        foreach (Building building in _sim.Buildings)
-        {
-            if (_sim.IsValidShipmentDestination(_localFaction, source, building))
-                result.Add(building);
-        }
-        return result;
+        if (_sim is null) return new List<Building>();
+        return new List<Building>(_sim.ValidShipmentDestinations(_localFaction, source));
     }
 
     private void BeginRouteCreation()
