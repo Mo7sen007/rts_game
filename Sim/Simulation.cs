@@ -190,7 +190,7 @@ public sealed class Simulation
     // ------------------------------------------------------------ path queries
 
     /// <summary>
-    /// Cached path query used by orders, combat chase, guards, wagon legs and
+    /// Cached path query used by orders, combat chase, wagon legs and
     /// shipment routing. The road topology revision invalidates all entries;
     /// terrain and balance are immutable for the lifetime of a simulation.
     /// </summary>
@@ -594,10 +594,6 @@ public sealed class Simulation
             case CommandKind.Retreat:
                 IssueRetreat(command.Ids, owner);
                 return;
-            case CommandKind.GuardRoad:
-                if (command.Hexes.Length < 2) return;
-                IssueGuardOrder(command.Ids, new HexEdge(ToHex(command.Hexes[0]), ToHex(command.Hexes[1])), owner);
-                return;
             case CommandKind.SetRally:
                 if (command.Values.Length < 2) return;
                 SetRallyPoint(command.Values[0],
@@ -811,9 +807,6 @@ public sealed class Simulation
             h.AddInt(squad.SlowTicksRemaining);
             h.AddInt(squad.DamageMilliCarry);
             h.AddInt(squad.EatCounter);
-            h.AddInt(squad.GuardIndex);
-            h.AddInt(squad.GuardTargets.Count);
-            foreach (Hex guard in squad.GuardTargets) AddHex(h, guard);
         }
 
         foreach (Shipment shipment in _shipments)
@@ -1043,14 +1036,6 @@ public sealed class Simulation
                 squad.SetHoldingForCombat(hold);
             }
 
-            // Guarding squads stop patrolling to fight enemies in range or an
-            // attacker they are engaging; they resume the patrol afterwards.
-            bool guardEngaged = squad.IsGuarding &&
-                (squad.EngageTargetId > 0 || EnemyInEngagementRange(squad));
-            if (squad.IsGuarding && guardEngaged && !squad.IsChasingCombatTarget &&
-                squad.IsMoving && squad.MoveMode == SquadMoveMode.Idle)
-                ClearGroupPaths(squad);
-
             bool advanced = false;
             if (squad.IsMoving && !squad.HoldingForCombat)
             {
@@ -1067,10 +1052,6 @@ public sealed class Simulation
                 squad.ClearMoveOrder();
             if (!squad.IsMoving && squad.IsChasingCombatTarget)
                 squad.ClearCombatChase();
-
-            if (squad.IsAlive && squad.IsGuarding && !squad.IsMoving &&
-                !guardEngaged && !squad.IsChasingCombatTarget)
-                ContinueGuardPatrol(squad);
         }
 
         perfStart = PerfEnabled ? Stopwatch.GetTimestamp() : 0;
@@ -1400,7 +1381,7 @@ public sealed class Simulation
                     if (GroupAnyMoving(squad)) ClearGroupPaths(squad);
                     chasing = true;
                 }
-                else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
+                else if (!squad.IsMoving && TickCount >= squad.NextFocusPathTick)
                 {
                     // Chase a focused building; retry at most once a second so an
                     // unreachable target cannot trigger A* every tick. The id
@@ -1448,7 +1429,7 @@ public sealed class Simulation
                         if (GroupAnyMoving(squad)) ClearGroupPaths(squad);
                         chasing = true;
                     }
-                    else if (!squad.IsMoving && !squad.IsGuarding && TickCount >= squad.NextFocusPathTick)
+                    else if (!squad.IsMoving && TickCount >= squad.NextFocusPathTick)
                     {
                         // Chase a focused target that has moved out of range.
                         squad.NextFocusPathTick = NextStaggeredPathRetryTick(squad.Id);
@@ -1637,7 +1618,7 @@ public sealed class Simulation
                 target.ApplySlow(Balance.Combat.VolleySlowTicks);
 
             // Being attacked pulls a squad into the fight: engage the attacker,
-            // stop a plain Move / guard patrol / out-of-range focus chase, while
+            // stop a plain Move / out-of-range focus chase, while
             // Attack-move keeps its order when the attacker is in range and an
             // active combat chase is not cleared by every hit.
             if (target.IsAlive && !target.IsRouting && !target.IsRetreating)
@@ -1667,15 +1648,9 @@ public sealed class Simulation
                 else if (!alreadyEngagingAttacker && !wasChasing)
                 {
                     bool outOfReach = !GroupInSquadRange(target, attacker.Position);
-                    bool mustStop = target.MoveMode == SquadMoveMode.Move ||
-                                    outOfReach ||
-                                    target.IsGuarding;
+                    bool mustStop = target.MoveMode == SquadMoveMode.Move || outOfReach;
                     if (mustStop)
                         ClearGroupPaths(target);
-                }
-                else if (target.IsGuarding && !wasChasing)
-                {
-                    ClearGroupPaths(target); // stop a guard patrol; chase paths stay
                 }
             }
 
@@ -2368,7 +2343,6 @@ public sealed class Simulation
             {
                 member.SetFocusTarget(target.Id);
                 member.ClearEngageTarget();
-                member.ClearGuardOrder();
                 member.IsHeadingToSupply = false;
                 if (anyInRange)
                 {
@@ -2420,7 +2394,6 @@ public sealed class Simulation
             {
                 member.SetFocusBuilding(target.Id);
                 member.ClearEngageTarget();
-                member.ClearGuardOrder();
                 member.IsHeadingToSupply = false;
                 if (anyInRange)
                 {
@@ -2450,7 +2423,6 @@ public sealed class Simulation
             Building? destination = FindFriendlyFallback(squad, out PathResult? path);
             if (destination is null || path is null) continue;
 
-            squad.ClearGuardOrder();
             squad.ClearFocusTarget();
             squad.ClearEngageTarget();
             squad.ClearFocusBuilding();
@@ -2501,14 +2473,6 @@ public sealed class Simulation
                     if (FindFriendlyFallback(squad, out _) is not null) count++;
                 }
                 return count;
-            }
-            case CommandKind.GuardRoad:
-            {
-                if (command.Hexes.Length < 2) return 0;
-                Hex a = ToHex(command.Hexes[0]);
-                Hex b = ToHex(command.Hexes[1]);
-                if (!Map.IsPassable(a) && (!Map.IsPassable(b) || b == a)) return 0;
-                return CountControllable(command.Ids, owner);
             }
             case CommandKind.CombineSquads:
                 return PlanCombine(command.Ids, owner).Count;
@@ -3045,28 +3009,7 @@ public sealed class Simulation
         return changed;
     }
 
-    // ------------------------------------------------------------ sabotage / guards
-
-    /// <summary>True while a guarding squad of the road's owner covers this edge.</summary>
-    public bool IsEdgeGuarded(HexEdge edge)
-    {
-        RoadSegment? segment = Roads.SegmentAt(edge);
-        if (segment is null) return false;
-        return IsGuarded(edge, segment.Owner);
-    }
-
-    private bool IsGuarded(HexEdge edge, Faction roadOwner)
-    {
-        int radius = Balance.Road.GuardRadius;
-        foreach (Squad squad in _squads)
-        {
-            if (!squad.IsAlive || squad.Owner != roadOwner || !squad.IsGuarding) continue;
-            if (squad.Position.DistanceTo(edge.A) <= radius ||
-                squad.Position.DistanceTo(edge.B) <= radius)
-                return true;
-        }
-        return false;
-    }
+    // ------------------------------------------------------------ sabotage
 
     private bool TickSabotage()
     {
@@ -3108,9 +3051,6 @@ public sealed class Simulation
                 segment.SabotageProgress = 0;
                 continue;
             }
-
-            if (IsGuarded(segment.Edge, segment.Owner))
-                continue; // a guarding squad freezes capture progress
 
             segment.SabotageProgress++;
             if (segment.SabotageProgress < segment.SabotageTicks)
@@ -3166,59 +3106,6 @@ public sealed class Simulation
             AddAlert(AlertKind.RoadDestroyed, $"Road destroyed near ({col},{row})", at);
         }
         return true;
-    }
-
-    /// <summary>
-    /// Orders squads to patrol the stretch of road containing <paramref name="edge"/>.
-    /// They alternate between the passable endpoints; a guarding squad blocks
-    /// enemy sabotage on segments within the guard radius of its position.
-    /// </summary>
-    internal bool IssueGuardOrder(IEnumerable<int> squadIds, HexEdge edge, Faction owner)
-    {
-        var targets = new List<Hex>();
-        if (Map.IsPassable(edge.A)) targets.Add(edge.A);
-        if (Map.IsPassable(edge.B) && edge.B != edge.A) targets.Add(edge.B);
-        if (targets.Count == 0) return false;
-        targets.Sort();
-
-        List<Squad> selected = ExpandSquadGroups(squadIds, owner);
-        if (selected.Count == 0) return false;
-
-        var units = BuildOrderUnits(selected);
-        for (int i = 0; i < units.Count; i++)
-        {
-            int startIndex = i % targets.Count;
-            foreach (Squad squad in units[i])
-            {
-                squad.ClearPath();
-                squad.ClearFocusTarget();
-                squad.ClearEngageTarget();
-                squad.ClearFocusBuilding();
-                squad.SetGuardOrder(targets, startIndex);
-                ContinueGuardPatrol(squad);
-            }
-        }
-        return true;
-    }
-
-    private void ContinueGuardPatrol(Squad squad)
-    {
-        if (!squad.IsGuarding) return;
-        int count = squad.GuardTargets.Count;
-        if (count == 0) return;
-
-        Hex target = squad.GuardTargets[squad.GuardIndex % count];
-        if (squad.Position == target)
-        {
-            if (count == 1) return; // hold the single guarded hex
-            squad.GuardIndex = (squad.GuardIndex + 1) % count;
-            target = squad.GuardTargets[squad.GuardIndex];
-        }
-
-        PathResult? path = FindCachedPath(squad.Position, target, wagon: false);
-        if (path is null || path.Path.Count == 0) return;
-        squad.SetPath(path.Path, SquadProgressCost);
-        squad.IsHeadingToSupply = IsHeadingToSupply(squad);
     }
 
     // ------------------------------------------------------------ shipments
@@ -5140,7 +5027,6 @@ public sealed class Simulation
         foreach ((Squad squad, PathResult? path) in plan)
         {
             squad.SetGroupId(groupId);
-            squad.ClearGuardOrder();
             squad.ClearFocusTarget();
             squad.ClearEngageTarget();
             squad.ClearFocusBuilding();
@@ -5215,7 +5101,7 @@ public sealed class Simulation
     /// target; the rest are assigned deterministic free slots within one or two
     /// hexes. Every member is capped to the slowest member's speed so the group
     /// arrives together; Move holds fire, AttackMove stops to fight in range.
-    /// A move order replaces any Guard road order. Returns true if at least one
+    /// A move order replaces any prior ground order. Returns true if at least one
     /// squad received a path.
     /// </summary>
     internal bool IssueGroupMove(
@@ -5234,7 +5120,6 @@ public sealed class Simulation
             Squad squad = entry.Squad;
             bool wasInMelee = mode == SquadMoveMode.Move && IsInMelee(squad);
 
-            squad.ClearGuardOrder();
             squad.ClearFocusTarget();
             squad.ClearEngageTarget();
             squad.ClearFocusBuilding();

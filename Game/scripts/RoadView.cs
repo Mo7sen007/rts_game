@@ -7,8 +7,8 @@ namespace BreadAndPowder.Game;
 
 /// <summary>
 /// Screen-space road overlay: dashed under-construction and destroyed segments,
-/// sabotage progress bars, guard marks, the road drag preview and the Guard road
-/// highlight. Active road ribbons themselves are 3D meshes drawn by WorldView3D.
+/// sabotage progress bars and the road drag preview. Active road ribbons
+/// themselves are 3D meshes drawn by WorldView3D.
 /// </summary>
 public sealed partial class RoadView : Node2D
 {
@@ -20,7 +20,6 @@ public sealed partial class RoadView : Node2D
     private int _lastViewRev = -1;
     private MapProjection? _projection;
     private RoadPreview? _preview;
-    private HexEdge? _guardEdge;
     private HashSet<HexEdge> _focusedEdges = new();
 
     public void Initialize(Simulation sim, MapProjection projection)
@@ -45,13 +44,6 @@ public sealed partial class RoadView : Node2D
         if (_focusedEdges.SetEquals(focusedEdges)) return;
         _focusedEdges.Clear();
         _focusedEdges.UnionWith(focusedEdges);
-        QueueRedraw();
-    }
-
-    public void SetGuardHighlight(HexEdge? edge)
-    {
-        if (_guardEdge == edge) return;
-        _guardEdge = edge;
         QueueRedraw();
     }
 
@@ -80,9 +72,6 @@ public sealed partial class RoadView : Node2D
 
         if (_preview is not null)
             DrawPreview(_preview);
-
-        if (_guardEdge is { } edge)
-            DrawGuardHighlight(edge);
     }
 
     private Vector2 Screen(Hex hex) => _projection!.HexToScreen(hex, RoadLift);
@@ -139,12 +128,6 @@ public sealed partial class RoadView : Node2D
                 {
                     Vector2 mid = (a + b) * 0.5f;
                     DrawProgressBar(mid, a.DirectionTo(b), (float)segment.SabotageFraction, TokenArt.Danger, 36f, 7f);
-                }
-                if (_sim.IsEdgeGuarded(segment.Edge))
-                {
-                    Vector2 mid = (a + b) * 0.5f;
-                    DrawCircle(mid, 5.5f, TokenArt.Ink);
-                    DrawCircle(mid, 3.6f, TokenArt.Gold);
                 }
                 break;
             }
@@ -246,20 +229,4 @@ public sealed partial class RoadView : Node2D
 
     private void DrawRoadLine(Vector2 a, Vector2 b, Color color, float width, float capRadius) =>
         DrawRoadLine(this, a, b, color, width, capRadius);
-
-    private void DrawGuardHighlight(HexEdge edge)
-    {
-        if (_projection is null) return;
-
-        Vector2 a = Screen(edge.A);
-        Vector2 b = Screen(edge.B);
-        var glow = new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.30f);
-        DrawLine(a, b, glow, 20f, true);
-        DrawLine(a, b, TokenArt.Ink, 12f, true);
-        DrawLine(a, b, TokenArt.Gold, 6.5f, true);
-        DrawCircle(a, 7.5f, TokenArt.Ink);
-        DrawCircle(a, 5.2f, TokenArt.Gold);
-        DrawCircle(b, 7.5f, TokenArt.Ink);
-        DrawCircle(b, 5.2f, TokenArt.Gold);
-    }
 }

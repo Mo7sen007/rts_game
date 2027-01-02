@@ -99,11 +99,6 @@ public sealed class Squad
     private int _damageMilliCarry;
     internal int DamageMilliCarry => _damageMilliCarry;
 
-    private readonly List<Hex> _guardTargets = new();
-    public IReadOnlyList<Hex> GuardTargets => _guardTargets;
-    public int GuardIndex { get; internal set; }
-    /// <summary>True while this squad patrols a guarded stretch of road.</summary>
-    public bool IsGuarding => _guardTargets.Count > 0;
 
     /// <summary>Shared group identifier for combined squads; 0 means independent.</summary>
     public int GroupId { get; private set; }
@@ -187,19 +182,6 @@ public sealed class Squad
 
     internal bool Advance(Func<Hex, Hex, int> progressCost, Func<Hex, Hex, int> speedForStep) =>
         _mover.Advance(progressCost, speedForStep);
-
-    internal void SetGuardOrder(IReadOnlyList<Hex> targets, int startIndex)
-    {
-        _guardTargets.Clear();
-        _guardTargets.AddRange(targets);
-        GuardIndex = _guardTargets.Count == 0 ? 0 : startIndex % _guardTargets.Count;
-    }
-
-    internal void ClearGuardOrder()
-    {
-        _guardTargets.Clear();
-        GuardIndex = 0;
-    }
 
     internal void SetGroupId(int groupId) => GroupId = Math.Max(0, groupId);
 
@@ -301,7 +283,6 @@ public sealed class Squad
         CombatTargetId = 0;
         EngageTargetId = 0;
         ChargeHexesMoved = 0;
-        ClearGuardOrder();
     }
 
     internal void ClearRout()

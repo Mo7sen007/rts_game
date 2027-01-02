@@ -68,14 +68,6 @@ public static class Commands
         Hexes = new[] { H(edge.A), H(edge.B) },
     };
 
-    public static GameCommand GuardRoad(Faction owner, IEnumerable<int> squadIds, HexEdge edge) => new()
-    {
-        Kind = (int)CommandKind.GuardRoad,
-        Owner = (int)owner,
-        Ids = Ids(squadIds),
-        Hexes = new[] { H(edge.A), H(edge.B) },
-    };
-
     public static GameCommand SetRally(Faction owner, int townId, Hex? target) => new()
     {
         Kind = (int)CommandKind.SetRally,

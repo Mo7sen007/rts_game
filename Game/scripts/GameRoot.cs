@@ -88,7 +88,7 @@ public sealed partial class GameRoot : Node2D
     private readonly HashSet<int> _focusedShipmentsScratch = new();
     private readonly HashSet<HexEdge> _focusedRoadsScratch = new();
     private (long Tick, int SelectedShipment, int HoveredShipment, int SelectedBuilding,
-        int EditingShipment, HexEdge? HoveredRoad, bool GuardMode, HexEdge? GuardEdge) _lastFocusKey;
+        int EditingShipment, HexEdge? HoveredRoad) _lastFocusKey;
     private bool _hasFocusKey;
     private bool _rangesVisible = true;
     private bool _autoSlowEnabled;
@@ -125,9 +125,6 @@ public sealed partial class GameRoot : Node2D
     // Route draft
     private RouteDraft? _draft;
 
-    // Guard road mode
-    private bool _guardMode;
-    private HexEdge? _guardHoverEdge;
 
     // Rally point mode
     private bool _rallyMode;
@@ -1191,8 +1188,6 @@ public sealed partial class GameRoot : Node2D
             UpdateDraftOverlay();
             UpdateDraftTooltip();
         }
-        else if (_guardMode)
-            UpdateGuardPreview();
         else if (_rallyMode)
             UpdateRallyPreview();
 
@@ -1265,7 +1260,7 @@ public sealed partial class GameRoot : Node2D
 
         var key = (_sim.TickCount, _selectedShipmentId, _hoveredShipmentId,
             _selectedBuildingId, _draft?.EditingShipmentId ?? 0,
-            _hoveredRoadEdge, _guardMode, _guardHoverEdge);
+            _hoveredRoadEdge);
         if (_hasFocusKey && key == _lastFocusKey) return;
         _hasFocusKey = true;
         _lastFocusKey = key;
@@ -1297,7 +1292,6 @@ public sealed partial class GameRoot : Node2D
                 focusedRoads.Add(edge);
         }
         if (_hoveredRoadEdge is { } hoverEdge) focusedRoads.Add(hoverEdge);
-        if (_guardMode && _guardHoverEdge is { } guardEdge) focusedRoads.Add(guardEdge);
 
         _shipmentView?.SetFocus(_hoveredShipmentId, focusedShipments);
         _roadView?.SetFocus(focusedRoads);
@@ -1388,7 +1382,6 @@ public sealed partial class GameRoot : Node2D
                 if (command.Ids.Length > 0)
                     target = _sim.GetSquad(command.Ids[0])?.Position;
                 break;
-            case CommandKind.GuardRoad:
             case CommandKind.SetRally:
             case CommandKind.PlaceBuilding:
             case CommandKind.PlaceExtractor:
@@ -1669,7 +1662,7 @@ public sealed partial class GameRoot : Node2D
 
     // ------------------------------------------------------------- hover / tooltip
 
-    private bool IsAnyModal => _buildDef is not null || _extractorDef is not null || _dropMode || _roadMode || _draft is not null || _guardMode || _rallyMode;
+    private bool IsAnyModal => _buildDef is not null || _extractorDef is not null || _dropMode || _roadMode || _draft is not null || _rallyMode;
 
     private bool IsPlacementMode => _buildDef is not null || _extractorDef is not null || _dropMode;
 
@@ -2052,8 +2045,7 @@ public sealed partial class GameRoot : Node2D
             }
             else if (segment.IsSabotaged)
             {
-                details.Append($"\nRoad {segment.SabotageProgress}/{segment.SabotageTicks} toward destruction" +
-                               (_sim.IsEdgeGuarded(segment.Edge) ? "  ·  guarded" : string.Empty));
+                details.Append($"\nRoad {segment.SabotageProgress}/{segment.SabotageTicks} toward destruction");
             }
         }
 
@@ -2225,8 +2217,6 @@ public sealed partial class GameRoot : Node2D
         }
         else
             state = squad.IsSupported ? "supplied from field" : "supplied";
-
-        if (squad.IsGuarding) state += ", guarding";
 
         return $"{squad.Name} ({SquadOwnerLabel(squad.Owner)}, {squad.Def.Name}, {state}, " +
                $"food {squad.CarriedFood}/{squad.MaxCarriedFood}" +
@@ -2614,12 +2604,6 @@ public sealed partial class GameRoot : Node2D
                 BeginDraftWaypointDrag();
             return;
         }
-        if (_guardMode)
-        {
-            TryPickGuardEdge();
-            return;
-        }
-
         BeginLeftDrag(shift);
     }
 
@@ -2663,12 +2647,6 @@ public sealed partial class GameRoot : Node2D
             {
                 CancelActiveModal();
             }
-            return;
-        }
-
-        if (_guardMode)
-        {
-            CancelActiveModal();
             return;
         }
 
@@ -3291,11 +3269,7 @@ public sealed partial class GameRoot : Node2D
             Squad squad = selected[0];
             _hud.SetSelection(
                 squad.Name.ToUpperInvariant(),
-                SquadCardLine(squad, includeName: false),
-                "Guard road",
-                squad.IsInGroup
-                    ? "Combined group. V splits them; R retreats."
-                    : "Patrols this road stretch. R retreats; select more squads to combine (C).");
+                SquadCardLine(squad, includeName: false));
             _hud.SetRetreatAvailable(!squad.IsRouting && !squad.IsRetreating);
             return;
         }
@@ -3303,9 +3277,7 @@ public sealed partial class GameRoot : Node2D
         IEnumerable<string> lines = selected.Select(squad => SquadCardLine(squad, includeName: true));
         _hud.SetSelection(
             $"{selected.Count} SQUADS",
-            string.Join("\n", lines),
-            "Guard road",
-            "Guard road patrols the selected stretch. C combines · V splits · R retreats.");
+            string.Join("\n", lines));
         _hud.SetRetreatAvailable(selected.Any(squad => !squad.IsRouting && !squad.IsRetreating));
     }
 
@@ -3772,8 +3744,6 @@ public sealed partial class GameRoot : Node2D
             return;
         }
 
-        if (_selectedIds.Count > 0)
-            EnterGuardMode();
     }
 
     private void OnUpgradePressed()
@@ -3815,7 +3785,6 @@ public sealed partial class GameRoot : Node2D
     {
         int tps = _sim?.Balance.TicksPerSecond ?? 10;
         if (squad.IsRetreating) return "Retreating";
-        if (squad.IsGuarding) return "Guarding road";
         if (squad.IsStarving) return "Starving";
         if (squad.IsHungry)
         {
@@ -3891,10 +3860,6 @@ public sealed partial class GameRoot : Node2D
         _draft = null;
         _hud?.HideDraft();
         _shipmentView?.SetDraft(null);
-
-        _guardMode = false;
-        _guardHoverEdge = null;
-        _roadView?.SetGuardHighlight(null);
 
         _rallyMode = false;
         _rallyTownId = 0;
@@ -5529,17 +5494,7 @@ public sealed partial class GameRoot : Node2D
         _ => "Cannot create that shipment.",
     };
 
-    // ------------------------------------------------------------- guard road mode
-
-    private void EnterGuardMode()
-    {
-        if (_sim is null || _hud is null || _selectedIds.Count == 0) return;
-
-        CancelAllModes();
-        _guardMode = true;
-        _guardHoverEdge = null;
-        UpdateGuardPreview();
-    }
+    // ------------------------------------------------------------- road hover helpers
 
     private IEnumerable<HexEdge> AllActiveRoadEdges()
     {
@@ -5570,56 +5525,6 @@ public sealed partial class GameRoot : Node2D
             }
         }
         return best;
-    }
-
-    private void UpdateGuardPreview()
-    {
-        if (_hud is null || _sim is null || _projection is null || !_guardMode) return;
-
-        if (IsPointerOverHud())
-        {
-            _guardHoverEdge = null;
-            _roadView?.SetGuardHighlight(null);
-            _hud.HideTooltip();
-            return;
-        }
-
-        _guardHoverEdge = NearestRoadEdge(GetViewport().GetMousePosition());
-        _roadView?.SetGuardHighlight(_guardHoverEdge);
-
-        string body = _guardHoverEdge is not null
-            ? "Click to patrol this road stretch with the selected squads.\n" +
-              "Guarding stops enemies from destroying road segments within 1 hex of the guard.\n" +
-              "Esc / right-click cancels."
-            : "Move the cursor over a road segment and click to guard it.\nEsc / right-click cancels.";
-        _hud.SetTooltip("Guard road", body, _guardHoverEdge is not null ? TokenArt.Gold : BuildWarnColor);
-    }
-
-    private void TryPickGuardEdge()
-    {
-        if (_sim is null || _projection is null || _selectedIds.Count == 0) return;
-
-        HexEdge? edge = NearestRoadEdge(GetViewport().GetMousePosition());
-        if (edge is null)
-        {
-            ShowNotice("Move over a road segment and click to guard it.", NoticeColor, 1.8);
-            return;
-        }
-
-        GameCommand guardCommand = Commands.GuardRoad(_localFaction, _selectedIds, edge.Value);
-        int count = _sim.PreviewAcceptedCount(guardCommand);
-        if (count == 0)
-        {
-            ShowNotice("No squad accepted the guard order.", NoticeColor, 1.8);
-            return;
-        }
-        Submit(guardCommand);
-        ShowNotice($"Guard order sent · {count} squad{(count == 1 ? "" : "s")}", ConfirmColor, 2.0);
-        CancelAllModes();
-        RefreshToolbar();
-        RefreshSelectionPanel();
-        RefreshHoverPanel();
-        _squadView?.QueueRedraw();
     }
 
     // ------------------------------------------------------------- events / notices

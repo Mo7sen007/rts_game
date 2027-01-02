@@ -1031,7 +1031,7 @@ public sealed class Balance
                 value.Expand >= 0 && value.Defend >= 0 && value.Raid >= 0 && value.Siege >= 0 &&
                 value.Recruit >= 0 && value.BuildRoad >= 0 && value.RepairRoad >= 0 &&
                 value.Shipment >= 0 && value.BuildBuilding >= 0 && value.Upgrade >= 0 &&
-                value.Guard >= 0 && value.Pikeman >= 0 && value.Cavalry >= 0 &&
+                value.Pikeman >= 0 && value.Cavalry >= 0 &&
                 value.Archer >= 0 && value.Catapult >= 0,
                 $"ai.profiles[{key}] weights must not be negative.");
             Require(value.TargetWarehouses >= 0,
@@ -1039,7 +1039,7 @@ public sealed class Balance
             aiProfiles[profile] = new AiProfileWeights(
                 value.Expand, value.Defend, value.Raid, value.Siege, value.Recruit,
                 value.BuildRoad, value.RepairRoad, value.Shipment, value.BuildBuilding,
-                value.Upgrade, value.Guard, value.Pikeman, value.Cavalry, value.Archer,
+                value.Upgrade, value.Pikeman, value.Cavalry, value.Archer,
                 value.Catapult, value.TargetWarehouses);
         }
 
@@ -1290,7 +1290,6 @@ public sealed class Balance
         public int Shipment { get; set; } = 1000;
         public int BuildBuilding { get; set; } = 1000;
         public int Upgrade { get; set; } = 1000;
-        public int Guard { get; set; } = 800;
         public int Pikeman { get; set; } = 1000;
         public int Cavalry { get; set; } = 1000;
         public int Archer { get; set; } = 1000;

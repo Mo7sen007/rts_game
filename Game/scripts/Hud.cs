@@ -898,8 +898,8 @@ public sealed partial class Hud : CanvasLayer
     }
 
     /// <summary>
-    /// Squad selection card (no bars). An optional action button (for example
-    /// "Guard road") is shown with a short hint under it. Empty title hides it.
+    /// Squad selection card (no bars). An optional action button is shown with
+    /// a short hint under it. Empty title hides it.
     /// </summary>
     public void SetSelection(string title, string body, string? actionText = null, string? actionHint = null)
     {
@@ -1505,7 +1505,6 @@ public sealed partial class Hud : CanvasLayer
             ("Siege Workshop (6)", "Unlocks catapult recruiting; requires a completed Warehouse"),
             ("Right-click (draft)", "Remove the last waypoint; with none, cancel the draft"),
             ("Enter (draft)", "Confirm the shipment"),
-            ("Guard road", "Select squads, click the card button, then click a road segment"),
             ("Shift + drag / click", "Build several roads or buildings in a row"),
             ("B / Esc", "Toggle the last building tool / cancel the current mode"),
             ("U", "Upgrade the hovered camp, depot or warehouse (warehouse → town)"),

@@ -11,7 +11,6 @@ public enum CommandKind
     FocusSquad = 2,
     AttackBuilding = 3,
     Retreat = 4,
-    GuardRoad = 5,
     SetRally = 6,
     Recruit = 7,
     CancelRecruit = 8,
@@ -45,7 +44,6 @@ public readonly record struct HexDto(int Q, int R)
 /// - FocusSquad: Ids = squad ids, Values = [target squad id]
 /// - AttackBuilding: Ids = squad ids, Values = [building id]
 /// - Retreat: Ids = squad ids
-/// - GuardRoad: Ids = squad ids, Hexes = [edge A, edge B]
 /// - SetRally: Values = [town id, hasHex], Hexes = [hex] when hasHex != 0
 /// - Recruit: Values = [town id, squad type]
 /// - CancelRecruit: Values = [town id]

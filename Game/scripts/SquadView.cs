@@ -160,9 +160,7 @@ public sealed partial class SquadView : Node2D
         foreach (Squad squad in _sim.Squads)
         {
             if (!_selected.Contains(squad.Id)) continue;
-            if (squad.IsGuarding)
-                DrawGuardPatrol(squad);
-            else if (squad.IsMoving)
+            if (squad.IsMoving)
                 DrawSquadPath(squad);
 
             DrawFocusLine(squad);
@@ -244,25 +242,6 @@ public sealed partial class SquadView : Node2D
                     }
                 }
             }
-        }
-    }
-
-    private void DrawGuardPatrol(Squad squad)
-    {
-        if (_projection is null || squad.GuardTargets.Count == 0) return;
-
-        Vector2 first = _projection.HexToScreen(squad.GuardTargets[0], TokenLift);
-        if (squad.GuardTargets.Count > 1)
-        {
-            Vector2 second = _projection.HexToScreen(squad.GuardTargets[1], TokenLift);
-            TokenArt.DrawDashedCircle(this, first, 15f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.8f), 2f, 10);
-            TokenArt.DrawDashedCircle(this, second, 15f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.8f), 2f, 10);
-            var points = new[] { first, second };
-            DrawPolyline(points, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.55f), 2.6f, true);
-        }
-        else
-        {
-            TokenArt.DrawDashedCircle(this, first, 16f, new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.85f), 2.2f, 10);
         }
     }
 
@@ -406,11 +385,6 @@ public sealed partial class SquadView : Node2D
         else if (rep.IsRetreating)
         {
             TokenArt.DrawDashedCircle(this, position, radius + 4f * ui, TokenArt.Warning, 2.2f * ui, 12);
-        }
-        else if (rep.IsGuarding)
-        {
-            TokenArt.DrawDashedCircle(this, position, radius + 4f * ui,
-                new Color(TokenArt.Gold.R, TokenArt.Gold.G, TokenArt.Gold.B, 0.9f), 2f * ui, 12);
         }
 
         // Solid team-coloured disc with dark rim, large white unit symbol.

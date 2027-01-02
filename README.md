@@ -12,8 +12,8 @@ army limits, rally points, building hit points and destruction, the Siege
 Workshop and catapults. **Stage 3 Step 1** adds a fair, deterministic AI
 opponent (Builder by default) that runs its economy: shipments, roads/repairs,
 warehouses/workshop placement, upgraded depots, iron mines, recruiting, rally
-points, road guards, tactics, raids and siege — always through the same commands
-and costs a player has.
+points, expansion, capture, tactics, raids and siege — always through the
+same commands and costs a player has.
 
 The map now renders as a 3D Kenney hex-tile world under a fixed, slightly tilted
 orthographic camera. Rules and controls are unchanged; overlays project onto the
@@ -85,7 +85,6 @@ to launch. A local .NET 10 SDK is installed at `~/.dotnet10`; `run.sh` and
 | Siege Workshop (`6`) | Build it after a completed Warehouse to unlock catapults |
 | Right-click in route draft | Remove the last waypoint (cancels the draft if none) |
 | `Enter` in route draft | Confirm the shipment |
-| Guard road | Select squads → card button → click a road segment |
 | `B` | Re-open the last building/drop tool, or cancel placement |
 | Right-click / `Esc` in a mode | Cancel the current mode |
 | `U` | Upgrade the hovered camp or depot (same as the card's Upgrade button) |
@@ -203,7 +202,7 @@ can use them without referencing the simulation.
   before hashing and never use `System.HashCode`. They cover buildings,
   extractors, squads, shipments, wagons, roads/projects, loot, economies,
   capture progress and the combat RNG state.
-- Determinism fixes in this pass: AI road/guard iteration is sorted, AI plans
+- Determinism fixes in this pass: AI road iteration is sorted, AI plans
   have a unique sequence tie-breaker, the town-definition fallback is sorted,
   and `Hex.Line` uses integer cube rounding instead of doubles.
 - The simulation remains integer-based; the only floats are presentation
@@ -286,11 +285,9 @@ BP_NET_ROLE=join BP_NAME=Bob BP_ROOM=XXXX BP_LAG_MS=120 ./run.sh
   segments accumulates sabotage. After 5 s (10 s for a bridge) the segment is
   destroyed; the progress bar is drawn on the segment and the owner gets an
   alert. Standing off the segment resets the progress.
-- **Repair** needs no enemy nearby; **Guard road** (squad card button, then click
-  a road segment) sends the selected squads to patrol between the segment's
-  passable endpoints. A guarding squad of the owner freezes enemy sabotage on
-  every segment with an endpoint within 1 hex of the guard's current hex, and a
-  gold dot marks guarded segments.
+- **Repair** is ordered with the Road tool and pauses while enemies are near;
+  there is no Guard road command. Squads can instead be ordered onto a road to
+  contest or capture it.
 
 ## Shipments
 
@@ -407,25 +404,28 @@ be sabotaged.
 
 The enemy is controlled by a deterministic plain-C# `AiController` that only
 issues the same commands a player can, at the same costs. Strategy runs every
-**5 s**; stance (`Expand`/`Defend`) is held for at least **20 s** unless the
-town is threatened, which forces `Defend` immediately. Candidate jobs —
-shipments, roads, repairs, buildings, upgrades, recruiting, guards, rally —
-are scored by profile weights, value, cost, distance and risk, and the best are
-executed within an operation budget (path caching and per-strategy candidate
-caps spread the work; decisions never depend on wall-clock time).
+**5 s**; stance (`Expand`/`Defend`/`Raid`/`Siege`) is held for at least **20 s**
+unless the town is threatened. Candidate jobs — shipments, roads, repairs,
+buildings, depots and forward bases, extractors, upgrades, wagon purchases,
+recruiting, rally — are scored by profile weights, value, cost, distance and
+risk, and the best are executed within an operation budget (path caching and
+per-strategy candidate caps spread the work; decisions never depend on
+wall-clock time).
 
-In Step 1 the AI links extractors and supply buildings with shipments, builds
-roads when the time saved over a 20-trip horizon beats the timber cost, repairs
-destroyed segments on its own routes, places warehouses and a Siege Workshop, builds an Iron Mine on a nearby free
-vein when iron is below its reserve, and recruits iron-gated units when the pool
-allows it,
-upgrades depots, keeps the town queue recruiting, sets a rally point and guards
-critical (especially bridge) segments. Combat tactics, raids, siege and capture
-are Step 2; the headless AI-vs-AI runner and F4 overlay are Step 3. Three
-profiles (**Builder** default, **Raider**, **Rusher**) differ only by weights
-and warehouse targets in `balance.json`. `BP_AI_PROFILE=raider|rusher` selects
-one for testing and `BP_NO_AI=1` disables the AI; `F3` shows its stance, task
-count and operation usage.
+The AI links extractors and supply buildings with shipments, builds roads when
+the time saved over a 20-trip horizon beats the timber cost, repairs destroyed
+segments on its own routes, places warehouses, forward depots and a Siege
+Workshop, expands its farm/logging network, builds Iron Mines on nearby veins,
+buys extra wagons when the pool is full and recruits iron-gated units when the
+pool allows it. It upgrades depots, keeps the town queue recruiting, sets a
+rally point, sends mobile squads to capture neutral/enemy extractors and
+buildings, recalls them to defend the capital, focuses/counter-picks within
+combat range, reinforces battles, raids enemy roads in Raid stance and presses
+the enemy capital in Siege stance. The headless AI-vs-AI runner and F4 overlay
+are still pending. Three profiles (**Builder** default, **Raider**, **Rusher**)
+differ only by weights and warehouse targets in `balance.json`.
+`BP_AI_PROFILE=raider|rusher` selects one for testing and `BP_NO_AI=1` disables
+the AI; `F3` shows its stance, task count and operation usage.
 
 ## Alerts
 
@@ -511,7 +511,7 @@ edge-triggered per situation:
   hovered, being edited, or attached to the selected building) are bold with a
   gold halo when selected. Roads are faded and thinner by default and become
   full strength when they are committed by a focused route, hovered, used by the
-  Road tool preview, or targeted by Guard road. Construction, repair, sabotage
+  Road tool preview, or used by the hovered road focus. Construction, repair, sabotage
   and destroyed-road marks stay readable regardless. Unfocused route warnings
   collapse to a small `!` icon; the full reason text appears when the route is
   selected, hovered or related. Wagon tokens and moving carts stay fully visible
@@ -529,8 +529,7 @@ shrinkage, 5% band rounding, hysteresis, full vs effective coverage, per-faction
 lost/linked precedence, edge-squad support across band changes, drop-point
 micro-fields, roads extending both fields), roads
 (costs by terrain/bridge, sequential construction, repair at 40% pausing near
-enemies, sabotage timers and alerts, Guard road stopping sabotage, roads
-stretching fields), shipments (endpoint/pool/wagon validation, loading and
+enemies, sabotage timers and alerts, roads stretching fields), shipments (endpoint/pool/wagon validation, loading and
 partial-load planning, arrival-tick delivery and unload timing, road and
 off-road speeds, priority ordering, source-empty and destination-full warnings, edit/pause/delete, pool growth and buying wagons,
 wait-policy cut blocking + unlink + repair resume, detour re-routing over cut roads
@@ -705,9 +704,8 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 4. **Only opposing squads sabotage roads owned by Player/Enemy**; neutral map
    roads are permanent. The Step 1 AI repairs destroyed segments on its own
    committed routes; there is no automatic repair elsewhere.
-5. **Guard road patrols between the selected segment's passable endpoints**
-   (a bridge over water is guarded from its land end). Guarding freezes enemy
-   sabotage progress on segments with an endpoint within 1 hex of the guard.
+5. **There is no Guard road command.** Squads contest roads by standing on
+   them and capturing them; guarding them is handled by normal combat/movement.
 6. **Priority** decides which shipment loads first when stock is short; wagons
    still belong to the shipment that allocated them. Editing cannot exceed the
    shared pool; deleting or shrinking a shipment returns its wagons at once.
@@ -746,8 +744,8 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
     With the 60% coverage reduction the drop point's 0.4-hex reach covers only
     its own hex at full and effective stock.
 17. **Routes/roads fade unless focused** (selected, hovered, edited, or attached
-    to the selected building; roads also focus on hover/guard target/selected
-    route commits). Unfocused warnings show as `!` icons; full text needs focus.
+    to the selected building; roads also focus on hover or selected route
+    commits). Unfocused warnings show as `!` icons; full text needs focus.
 18. **“Supplied” means fed** (the normal hunger state), whether the food came
     from a linked building's field or from carried rations. Hungry/starving
     squads get their penalties instead.
@@ -799,31 +797,31 @@ The map is a 3D world viewed through a fixed-angle orthographic camera
 32. **Town walls:** a defender within 1 hex of a living friendly town takes 25%
     less damage. The bonus stops immediately when the town is destroyed.
 33. **AI fairness:** the controller only calls the same public commands a player
-    can (build, road, shipment, recruit, rally, upgrade, guard, focus, retreat,
-    drop) and pays the same costs from its own stocks. It is registered per
-    faction, so Step 3's headless runner can give it either side verbatim.
+    can (build, road, shipment, recruit, rally, upgrade, focus, retreat,
+    drop, move, attack) and pays the same costs from its own stocks. It is
+    registered per faction, so a headless runner can give it either side verbatim.
 34. **AI cadence and budgets:** strategy runs every 5 s with an operation budget
     (`ai.maxOpsPerTick`) counted in candidate/path operations, a path cache
     keyed by road-network revision, and at most a few road candidates per
     strategy tick. Decisions never use wall-clock time, so a seed replays
     exactly. Stance is locked for 20 s unless the town is threatened.
-35. **Step 1 scope:** economy and roads only — shipments, road building/repair,
-    warehouses/workshop placement, depot upgrades, basic recruiting, rally
-    points and guards. Combat tactics, raids, siege/capture are Step 2; the
-    headless runner, report and F4 overlay are Step 3. Spawning falls back to a
-    friendly building hex when every adjacent hex is built on.
+35. **AI scope:** economy, logistics, extractor and forward-base expansion,
+    recruiting, movement objectives, capture, tactics, raids and siege; the
+    headless AI-vs-AI runner, report and F4 overlay remain pending. Spawning
+    falls back to a friendly building hex when every adjacent hex is built on.
 36. **Extractors:** farms go only on **grass**, logging posts only on
     **forest**, and iron mines only on a neutral **iron vein** in the contested
     regions (60 timber, 30 s). Map farms/lumber camps keep their starting
     buffer of 60. A hex with an extractor cannot also hold a building, and vice
     versa. Every extractor has a finite reserve; exhausted sites stay spent.
-    The AI builds iron mines but does not expand its farm/logging network yet.
+    The AI builds iron mines and expands its farm/logging network once it has a
+    logistics building.
 37. **Performance:** overlays redraw on tick/camera/selection changes instead
     of every frame (moving squads still interpolate); combat, battle clustering
     and shipment ordering reuse buffers/caches; unreachable focus/wagon targets
     repath at most once a second; supply tints diff per hex. AI strategy work
-    is chunked over consecutive ticks (shipments → roads → buildings →
-    recruit/guard/rally → execute). `BP_PERF=1` timing is measurement-only and
+    is chunked over consecutive ticks (shipments → roads → buildings/extractors →
+    recruit/rally → execute). `BP_PERF=1` timing is measurement-only and
     never influences decisions.
 
 ## Publishing

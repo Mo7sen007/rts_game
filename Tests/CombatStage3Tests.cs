@@ -161,34 +161,6 @@ public sealed class CombatStage3Tests
     }
 
     [Fact]
-    public void GuardingArcherStopsPatrolToShootInsteadOfWalkingPast()
-    {
-        var sim = TestData.MakeSimulation(
-            new[] { new string('G', 8), new string('G', 8) },
-            typedSquads: new[] { ("Guard", 0, 0, "archer") },
-            typedEnemySquads: new[] { ("Target", 2, 0, "pikeman") });
-        Squad guard = Player(sim, "Guard");
-        Squad target = Enemy(sim, "Target");
-
-        Assert.True(sim.IssueGuardOrder(
-            new[] { guard.Id }, new HexEdge(H(0, 0), H(1, 0)), Faction.Player));
-        Assert.True(guard.IsGuarding);
-
-        bool fired = false;
-        for (int i = 0; i < 40; i++)
-        {
-            sim.Step();
-            if (sim.StrikesThisTick.Any(s =>
-                    s.AttackerId == guard.Id && s.Kind == CombatAttackKind.Arrow))
-                fired = true;
-        }
-
-        Assert.Equal(H(0, 0), guard.Position); // held instead of patrolling through the enemy
-        Assert.True(fired); // guard archers actually shoot
-        Assert.True(target.HealthPermille < 1000);
-    }
-
-    [Fact]
     public void GroupAttackMoveIntoEnemyOccupiedHexesOrdersEverySquad()
     {
         var sim = TestData.MakeSimulation(

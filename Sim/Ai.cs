@@ -25,8 +25,8 @@ public enum AiTaskKind
     UpgradeBuilding,
     BuildExtractor,
     Recruit,
-    Guard,
     Rally,
+    BuyWagon,
 }
 
 /// <summary>One scored candidate job from the latest strategy tick (debug/tests).</summary>
@@ -57,7 +57,6 @@ public sealed class AiProfileWeights
     public int Shipment { get; }
     public int BuildBuilding { get; }
     public int Upgrade { get; }
-    public int Guard { get; }
     public int Pikeman { get; }
     public int Cavalry { get; }
     public int Archer { get; }
@@ -66,7 +65,7 @@ public sealed class AiProfileWeights
 
     internal AiProfileWeights(
         int expand, int defend, int raid, int siege, int recruit, int buildRoad,
-        int repairRoad, int shipment, int buildBuilding, int upgrade, int guard,
+        int repairRoad, int shipment, int buildBuilding, int upgrade,
         int pikeman, int cavalry, int archer, int catapult, int targetWarehouses)
     {
         Expand = expand;
@@ -79,7 +78,6 @@ public sealed class AiProfileWeights
         Shipment = shipment;
         BuildBuilding = buildBuilding;
         Upgrade = upgrade;
-        Guard = guard;
         Pikeman = pikeman;
         Cavalry = cavalry;
         Archer = archer;
